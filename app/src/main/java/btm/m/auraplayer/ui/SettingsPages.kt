@@ -464,7 +464,7 @@ internal fun InlineSettingControl(key: InlineSettingKey, model: AuraViewModel) {
             }
             InlineSettingKey.NAVIGATION_STYLE -> {
                 val navOptions = listOf(
-                    NavigationStyle.HYPER_OS to tr("nav_hyper_glass", "HyperOS 底部导航栏"),
+                    NavigationStyle.HYPER_OS to tr("nav_hyper_glass", "Alive 材质"),
                     NavigationStyle.LIQUID_GLASS to tr("nav_liquid", "液态玻璃导航栏"),
                 )
                 val navigation = NavigationStyle.fromPreference(value.navigation)

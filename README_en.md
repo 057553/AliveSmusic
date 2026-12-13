@@ -38,10 +38,23 @@ See [NOTICE.md](NOTICE.md) and the in-app open-source notices for full attributi
 
 ## Overview
 
-AliveSmusic (`btm.m.auraplayer`) is a music player for Android 13 (API 33) and above. It uses MIUIX components, glass materials from Backdrop, Mochi Compose, and SoftGlass, and the Media3 audio engine.
+AliveSmusic (`btm.m.auraplayer`) is a music player for Android 13 (API 33) and above. It uses MIUIX components, glass materials from Backdrop and Mochi Compose, and the Media3 audio engine.
 
 AliveSmusic is a derivative of [AuraPlayer](https://github.com/ColdP/AuraPlayer), distributed under AGPL-3.0-or-later; upstream copyright remains with ColdP and its contributors.
 
+
+## Changes in this fork
+
+The following changes are AliveSmusic's own modifications over upstream Aura Player, limited to what the current build still uses:
+
+- **Brand and icon**: renamed to AliveSmusic, new launcher icon (white background, thin arc lettering), and an AliveSmusic brand card on the About page.
+- **Alive Material**: the former "HyperOS bottom navigation bar" in **Settings → Appearance → Material** is now officially **Alive Material**. It keeps the HyperOS bottom-bar metrics, follow-the-finger indicator and edge squeeze, and adds inner glow, follow light, touch warp, smooth fusion and idle breathing. The parameter page exposes blur, tint, inner glow, follow light, rim highlight, fusion, warp, selection capsule and shadow, with a fusion demo.
+- **Unified material**: settings cards, search and dialogs follow the bottom-bar material instead of maintaining separate material sets.
+- **Settings rework**: Theme & Material merged into one group, duplicate entries removed, and the About entry restored.
+- **New / rebuilt pages**: About page (brand card, version and device info, GitHub and Coolapk links, upstream credits and open-source notice), Alive Material parameter page, Kugou login page plus Kugou home, search and charts.
+- **Motion**: buffer-state morph on the play button, glowing volume keys on the player, unified press scale for lists and filter chips, follow-the-finger indicator and edge squeeze on the bottom bar, and idle breathing / touch warp for Alive Material.
+- **Playback stability**: automatic quality downgrade on failure, automatic skip on failure, next-track preloading and network options.
+- **Open-source docs**: trilingual README, NOTICE and in-app open-source notice updated with the fork statement and upstream credits.
 
 See `versionName` in [app/build.gradle.kts](app/build.gradle.kts) for the source version. APK downloads and release notes are available on [GitHub Releases](https://github.com/1989930042-pixel/AliveSmusic/releases).
 
@@ -100,7 +113,8 @@ Earlier changes are documented in the [1.0.2 release notes](RELEASE_NOTES_1.0.2.
 ### Visual Customization and Localization
 
 - Three interface styles (**Hyper**, **Material**, and **One**) built across MIUIX 0.9.5-rc03, Material 3 Expressive, and OneUI_Kit; light, dark, and system themes, Monet color generation (Classic 2021 / Expressive 2025 specs, Monet curve theming, app-wide Oklab color mode, per-theme player color themes, One UI CIELAB semantic tones, multiple palettes, and custom colors), animated OOBE onboarding cards, and a global **Disable advanced materials** solid-color fallback switch.
-- Bottom navigation styles include the HyperOS bottom bar, floating HyperOS, Soft Glass, floating HarmonyOS, Liquid Glass, Material, and One UI. The Soft Glass navigation bar uses the floating HyperOS layout and interactions with a SoftGlass capsule background. Choose Hyper Glass, Liquid Glass, or Soft Glass as the global material in **Settings → Appearance → Theme & material**. Liquid Glass offers versions 26 (Backdrop, default) and 27 (Mochi Compose). With version 26, floating HyperOS, floating HarmonyOS, and Liquid Glass offer adjustable blur, opacity, refraction, highlight, and dispersion. Version 27 uses Mochi's optical presets and supports adjusting background opacity.
+- Only two materials remain: **Alive Material** (formerly the HyperOS bottom navigation bar) and **Liquid Glass**. Alive Material keeps the HyperOS bottom-bar layout, follow-the-finger indicator and edge squeeze, and adds inner glow, follow light, touch warp, smooth fusion and idle breathing; the parameter page exposes blur, tint, inner glow, follow light, rim highlight, fusion, warp, selection capsule and shadow.
+- Liquid Glass keeps versions 26 (Backdrop, default) and 27 (Mochi Compose); version 26 exposes blur, opacity, refraction, highlight and dispersion, while version 27 exposes background opacity.
 - Adjust translucency separately for each glass navigation style. Advanced parameter mode lets you adjust blur and background opacity independently on Liquid Glass 27 navigation bars as well.
 - In **Settings → Appearance → Gestures & display**, choose an interface scale preset or set a custom scale from 40% to 200%. Scaling applies to the interface and Now Playing lyrics.
 - Theme colors can follow the current cover art, and bottom navigation tabs can be shown or hidden. Search Settings to jump to a preference, or open the Performance Monitor for rendering and memory metrics.

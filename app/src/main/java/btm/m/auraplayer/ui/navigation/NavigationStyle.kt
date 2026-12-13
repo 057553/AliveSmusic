@@ -4,7 +4,7 @@ package btm.m.auraplayer.ui.navigation
 
 enum class NavigationStyle(val preferenceValue: String, val displayName: String) {
     LIQUID_GLASS("liquid_glass", "液态玻璃底部导航栏"),
-    HYPER_OS("hyper_os", "HyperOS 底部导航栏"),
+    HYPER_OS("hyper_os", "Alive 材质"),
     HYPER_OS_FLOATING("hyper_os_floating", "HyperOS 悬浮导航栏"),
     HARMONY_OS_FLOATING("harmony_os_floating", "Harmony 悬浮导航栏"),
     MATERIAL("material", "Material 导航栏"),
@@ -13,7 +13,7 @@ enum class NavigationStyle(val preferenceValue: String, val displayName: String)
     COUI("coui", "ColorOS 胶囊导航栏"),
     ALIVE("alive", "Alive 活体玻璃导航栏");
 
-    /** 只保留两套材质：HyperOS 底部与液态玻璃，其余旧值统一落到 HyperOS 底部。 */
+    /** 只保留两套材质：Alive 材质（原 HyperOS 底部，内部值保持不变以兼容旧设置）与液态玻璃。 */
     val layoutStyle: NavigationStyle
         get() = if (this == LIQUID_GLASS) LIQUID_GLASS else HYPER_OS
 

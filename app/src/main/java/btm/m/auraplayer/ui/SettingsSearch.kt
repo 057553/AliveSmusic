@@ -238,7 +238,11 @@ internal fun buildSettingsSearchEntries(
 
     val navigation = NavigationStyle.fromPreference(settings.navigation)
     val navMaterialVisible = navigation in NavigationMaterialSettings.styles
-    val glassMaterialSummary = settings.appGlassMaterial.label()
+    val glassMaterialSummary = if (settings.navigation == "liquid_glass") {
+        tr("nav_liquid", "液态玻璃导航栏")
+    } else {
+        tr("nav_hyper_glass", "Alive 材质")
+    }
     val cutoutSummary = if (cutoutRingState.enabled) {
         when (cutoutRingState.content) {
             CutoutRingContent.SONG_PROGRESS -> tr("cutout_ring_content_progress", "歌曲进度")
@@ -367,17 +371,10 @@ internal fun buildSettingsSearchEntries(
                 path = listOf(appearance),
                 keywords = listOf(
                     appearance,
-                    "glass", "blur", "材质", "液态玻璃",
-                    tr("app_glass_material_glass", "Liquid Glass"),
-                    tr("app_glass_material_soft", "柔光玻璃"),
+                    "glass", "blur", "材质",
                     tr("alive_material_title", "Alive 材质"),
-                    tr("nav_hyper", "HyperOS 悬浮导航栏"),
-                    tr("nav_soft_glass", "柔光玻璃导航栏"),
-                    tr("nav_hyper_glass", "HyperOS 底部导航栏"),
-                    tr("nav_harmony", "HarmonyOS 悬浮导航栏"),
+                    tr("nav_hyper_glass", "Alive 材质"),
                     tr("nav_liquid", "液态玻璃导航栏"),
-                    tr("nav_material", "Material 导航栏"),
-                    tr("nav_one", "One UI 导航栏"),
                     "navigation", "navbar", "bottom bar",
                 ),
                 target = SettingsSearchTarget.Route("appearance_settings"),
@@ -422,11 +419,8 @@ internal fun buildSettingsSearchEntries(
                     path = listOf(appearance),
                     keywords = listOf(
                         appearance,
-                        tr("nav_material_hyper", "HyperOS"),
-                        tr("nav_material_harmony", "HarmonyOS"),
                         tr("nav_material_liquid", "液态玻璃"),
-                        tr("nav_hyper_glass", "HyperOS 底部导航栏"),
-                        tr("nav_soft_glass", "柔光玻璃导航栏"),
+                        tr("nav_hyper_glass", "Alive 材质"),
                         "blur", "refraction", "模糊", "折射", "材质",
                     ),
                     target = SettingsSearchTarget.Route("navigation_material"),
