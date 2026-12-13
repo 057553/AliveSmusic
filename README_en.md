@@ -4,7 +4,7 @@
 
 <h1 align="center"><strong>AliveSmusic</strong></h1>
 
-<p align="center">An open-source Android player for offline music, NetEase Cloud Music, and QQ Music.</p>
+<p align="center">An open-source Android player for offline music, NetEase Cloud Music, QQ Music, and Kugou Music.</p>
 
 <p align="center">
   <a href="README.md">简体中文</a> |

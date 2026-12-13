@@ -4,7 +4,7 @@
 
 <h1 align="center"><strong>AliveSmusic</strong></h1>
 
-<p align="center">オフライン再生、NetEase Cloud Music、QQ Music に対応するオープンソースの Android プレイヤー。</p>
+<p align="center">オフライン再生、NetEase Cloud Music、QQ Music、Kugou Music に対応するオープンソースの Android プレイヤー。</p>
 
 <p align="center">
   <a href="README.md">简体中文</a> |

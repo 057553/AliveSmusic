@@ -4,7 +4,7 @@
 
 <h1 align="center"><strong>AliveSmusic</strong></h1>
 
-<p align="center">支持离线播放、网易云音乐和 QQ 音乐的开源 Android 播放器。</p>
+<p align="center">支持离线播放、网易云音乐、QQ 音乐与酷狗音乐的开源 Android 播放器。</p>
 
 <p align="center">
   <strong>简体中文</strong> |
