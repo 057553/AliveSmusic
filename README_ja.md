@@ -26,6 +26,16 @@
   <img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-yellow?style=flat-square" alt="ライセンス">
 </p>
 
+## このフォークについて
+
+AliveSmusic は ColdP 氏の [Aura Player](https://github.com/ColdP/AuraPlayer) を**二次改変したフォーク**であり、オリジナルプロジェクトではありません。上流は AGPL-3.0-or-later で公開されており、本フォークも同じライセンスを継承します。上流コードの著作権は ColdP 氏と各貢献者に帰属し、本フォークは独自の変更部分のみを主張します。
+
+主な変更点：AliveSmusic へのブランド変更と新しいランチャーアイコン、Coolapk リンクを含む「このアプリについて」画面の再構築、md3Music の Rust API サーバーを内蔵した酷狗（Kugou）音楽への対応、再生失敗処理・マテリアル・モーション・ホーム・設定の調整、2.x からの独自バージョン管理。
+
+謝辞：上流および参考プロジェクトの [Aura Player](https://github.com/ColdP/AuraPlayer)（AGPL-3.0-or-later）、[HyperChanger](https://github.com/ColdP/HyperChanger)、[md3Music](https://github.com/zzyoxml/md3Music)（AGPL-3.0）、[HyperMusicCover](https://github.com/zyl6932/HyperMusicCover)（AGPL-3.0）、[HyperLyrics Enhanced](https://github.com/juren233/HyperLyrics-Enhanced)（GPL-3.0 / Apache-2.0）、[Retro Music](https://github.com/RetroMusicPlayer/RetroMusicPlayer)（GPL-3.0）、[MIUIX](https://github.com/compose-miuix-ui/miuix)、[Backdrop / Shapes](https://github.com/Kyant0/AndroidLiquidGlass)、[Mochi Compose](https://github.com/feice11/mochi-compose)、[SoftGlass](https://github.com/HaoZai000/SoftGlass)（Apache-2.0）、[COUI-Kit](https://github.com/ItosEO/COUI-Kit)（MPL-2.0）、[OneUI_Kit](https://github.com/TGP258/OneUI_Kit)（MIT）、[NeteaseCloudMusicApiEnhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced)（MIT）、[QQMusicApi](https://github.com/jsososo/QQMusicApi)（GPL-3.0）。
+
+詳細な帰属情報とライセンス全文は [NOTICE.md](NOTICE.md) とアプリ内の「オープンソース声明」を参照してください。
+
 ## 概要
 
 AliveSmusic（パッケージ名 `btm.m.auraplayer`）は、Android 13（API 33）以上向けの音楽プレイヤーです。MIUIX の UI コンポーネント、Backdrop・Mochi Compose・SoftGlass のガラスマテリアル、Media3 オーディオエンジンを使用しています。

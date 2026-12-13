@@ -55,6 +55,7 @@ import top.yukonga.miuix.kmp.icon.symbol.CloudFill
 import top.yukonga.miuix.kmp.icon.symbol.ExpandLess
 import top.yukonga.miuix.kmp.icon.symbol.ExpandMore1
 import top.yukonga.miuix.kmp.icon.symbol.Financial
+import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.MyDevice
 import top.yukonga.miuix.kmp.icon.symbol.PptNotes
 import top.yukonga.miuix.kmp.icon.symbol.RearScreen
@@ -280,6 +281,14 @@ fun SettingsPage(
                         startAction = iconSlot(MiuixIcons.Symbol.RearScreen.toImageVector(), hyperGreen),
                     ) { open("rear_screen") }
                 }
+            }
+        }
+        item {
+            SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
+                Preference(
+                    title = tr("about", "关于"),
+                    startAction = iconSlot(MiuixIcons.Symbol.Info.toImageVector(), hyperGray),
+                ) { open("about") }
             }
         }
     }

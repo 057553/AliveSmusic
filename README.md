@@ -26,6 +26,26 @@
   <img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-yellow?style=flat-square" alt="许可证">
 </p>
 
+## 关于本项目（二次修改说明）
+
+AliveSmusic 是 [Aura Player](https://github.com/ColdP/AuraPlayer)（作者 ColdP）的**二次修改版本**，并非原创项目。上游以 AGPL-3.0-or-later 开源，本项目沿用同一许可证；上游代码的版权归 ColdP 及各位贡献者所有，本项目仅对修改部分主张权利。
+
+本项目的实际改动包括：AliveSmusic 品牌名与全新启动图标；关于页重构（酷安入口、设备信息与开源声明）；接入酷狗音乐音源（内置 md3Music 的 Rust 协议服务）；播放失败处理、材质与动效、首页与设置等细节调整；版本号自 2.x 起独立维护。
+
+### 上游与参考项目致谢
+
+- [Aura Player](https://github.com/ColdP/AuraPlayer) — ColdP，AGPL-3.0-or-later：本项目的基础框架与绝大部分功能来源。
+- [HyperChanger](https://github.com/ColdP/HyperChanger) — btm_m，AGPL-3.0-or-later：玻璃材质、导航动画、关于/捐赠页布局。
+- [md3Music](https://github.com/zzyoxml/md3Music) — AGPL-3.0：`libkugou_server.so` 内置酷狗 API 服务（Rust）。
+- [HyperMusicCover](https://github.com/zyl6932/HyperMusicCover) — AGPL-3.0：逐字歌词与动态封面。
+- [HyperLyrics Enhanced](https://github.com/juren233/HyperLyrics-Enhanced) — GPL-3.0 / Apache-2.0：歌词匹配与 QRC 解密。
+- [Retro Music](https://github.com/RetroMusicPlayer/RetroMusicPlayer) — GPL-3.0：首页结构与媒体库排序参考。
+- 界面与材质：[MIUIX](https://github.com/compose-miuix-ui/miuix)（Apache-2.0）、[Backdrop / Shapes](https://github.com/Kyant0/AndroidLiquidGlass)（Apache-2.0）、[Mochi Compose](https://github.com/feice11/mochi-compose)（Apache-2.0）、[SoftGlass](https://github.com/HaoZai000/SoftGlass)（Apache-2.0）、[COUI-Kit](https://github.com/ItosEO/COUI-Kit)（MPL-2.0）、[OneUI_Kit](https://github.com/TGP258/OneUI_Kit)（MIT）。
+- 云端接口：[NeteaseCloudMusicApiEnhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced)（MIT）、[QQMusicApi](https://github.com/jsososo/QQMusicApi)（GPL-3.0）。
+- 其他依赖：[Jellyfin Media3 FFmpeg decoder](https://github.com/jellyfin/jellyfin-androidx-media)（GPL-3.0）、[jaudiotagger](https://github.com/Adonai/jaudiotagger-android)（LGPL-2.1）、[decent-player](https://github.com/Ma145/decent-player)（MIT）、[ONNX Runtime](https://github.com/microsoft/onnxruntime)（MIT）。
+
+完整的第三方归属、许可证文本与修改记录见 [NOTICE.md](NOTICE.md) 与应用内「设置 → 关于 → 开源代码声明」。
+
 ## 项目简介
 
 AliveSmusic（包名 `btm.m.auraplayer`）是一款面向 Android 13（API 33）及以上的音乐播放器，使用 MIUIX 界面组件、Backdrop、Mochi Compose 与 SoftGlass 玻璃材质，以及 Media3 音频引擎。

@@ -26,6 +26,16 @@
   <img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-yellow?style=flat-square" alt="License">
 </p>
 
+## About this fork
+
+AliveSmusic is a **modified fork** of [Aura Player](https://github.com/ColdP/AuraPlayer) by ColdP, not an original project. The upstream is licensed under AGPL-3.0-or-later and this fork keeps the same license; copyright in upstream code remains with ColdP and its contributors, while this fork claims only its own changes.
+
+Changes in this fork: AliveSmusic branding and a new launcher icon; rebuilt About page with a Coolapk link; Kugou Music support through an embedded Rust API server from md3Music; playback failure handling, material/motion, home and settings refinements; independent versioning from 2.x.
+
+Thanks to the upstream and referenced projects: [Aura Player](https://github.com/ColdP/AuraPlayer) (AGPL-3.0-or-later, the base of this project), [HyperChanger](https://github.com/ColdP/HyperChanger) and [md3Music](https://github.com/zzyoxml/md3Music) (AGPL-3.0), [HyperMusicCover](https://github.com/zyl6932/HyperMusicCover) (AGPL-3.0), [HyperLyrics Enhanced](https://github.com/juren233/HyperLyrics-Enhanced) (GPL-3.0 / Apache-2.0), [Retro Music](https://github.com/RetroMusicPlayer/RetroMusicPlayer) (GPL-3.0), [MIUIX](https://github.com/compose-miuix-ui/miuix), [Backdrop / Shapes](https://github.com/Kyant0/AndroidLiquidGlass), [Mochi Compose](https://github.com/feice11/mochi-compose), [SoftGlass](https://github.com/HaoZai000/SoftGlass) (Apache-2.0), [COUI-Kit](https://github.com/ItosEO/COUI-Kit) (MPL-2.0), [OneUI_Kit](https://github.com/TGP258/OneUI_Kit) (MIT), [NeteaseCloudMusicApiEnhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced) (MIT) and [QQMusicApi](https://github.com/jsososo/QQMusicApi) (GPL-3.0).
+
+See [NOTICE.md](NOTICE.md) and the in-app open-source notices for full attribution and license texts.
+
 ## Overview
 
 AliveSmusic (`btm.m.auraplayer`) is a music player for Android 13 (API 33) and above. It uses MIUIX components, glass materials from Backdrop, Mochi Compose, and SoftGlass, and the Media3 audio engine.
