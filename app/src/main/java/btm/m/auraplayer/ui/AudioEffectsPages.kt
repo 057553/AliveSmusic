@@ -621,6 +621,11 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
                 summary = tr("audio_anti_clipping_summary", "平滑抑制高响度音轨的真峰值削波与爆音；关闭以在原声直通下无损直出"),
                 checked = state.antiClipping,
             ) { store.audio(antiClipping = it) }
+            SwitchPreference(
+                title = tr("audio_auto_skip_on_error", "播放失败自动跳过"),
+                summary = tr("audio_auto_skip_on_error_summary", "网络异常或文件损坏导致无法播放时，自动跳到下一首；关闭后停留在当前歌曲并提示错误"),
+                checked = model.autoSkipOnError,
+            ) { model.changeAutoSkipOnError(it) }
             val decoderModes = AudioDecoderMode.entries
             val decoderModeLabels = listOf(
                 tr("audio_decoder_ffmpeg_first", "FFmpeg 优先（推荐）"),

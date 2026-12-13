@@ -6,10 +6,18 @@ import android.media.AudioManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.*
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -25,6 +33,8 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.layout.ContentScale
@@ -161,6 +171,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
     var settlingSwipe by remember { mutableStateOf(false) }
     var lyricMenuOpen by remember { mutableStateOf(false) }
     var actionsOpen by remember { mutableStateOf(false) }
+    var playlistPickerOpen by remember { mutableStateOf(false) }
     var actionsBusy by remember { mutableStateOf(false) }
     var shareOpening by remember { mutableStateOf(false) }
     val lyricShareTransition = LocalLyricShareTransition.current
@@ -481,9 +492,18 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                             try {
                                 miniSwipeOffset.snapTo(offset)
                                 miniDrag.reset()
-                                miniSwipeOffset.animateTo(if (changeTrack) direction * screenWidthPx else 0f,
-                                    tween(180, easing = FastOutSlowInEasing))
-                                if (changeTrack) { if (direction > 0) model.next() else model.previous() }
+                                if (changeTrack) {
+                                    // 只滑出 26% 宽度：整屏横飞一来幅度过大，二来 180ms 太快，观感很生硬。
+                                    miniSwipeOffset.animateTo(
+                                        direction * screenWidthPx * .26f,
+                                        tween(240, easing = FastOutSlowInEasing),
+                                    )
+                                    if (direction > 0) model.next() else model.previous()
+                                    miniSwipeOffset.snapTo(direction * screenWidthPx * .18f)
+                                    miniSwipeOffset.animateTo(0f, tween(260, easing = FastOutSlowInEasing))
+                                } else {
+                                    miniSwipeOffset.animateTo(0f, spring(dampingRatio = .9f, stiffness = 300f))
+                                }
                             } finally {
                                 miniDrag.reset()
                                 miniSwipeOffset.snapTo(0f)
@@ -612,7 +632,9 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                     alpha = 1f - dock
                     scaleX = 1f - dock
                     scaleY = 1f - dock
-                }.blur((dock * 12f).dp)) {
+                // dock 为 0 时也套 blur 会生成一个独立图层，按压光晕被裁成方块；
+                // 只在真正需要模糊时才加。
+                }.then(if (dock > .001f) Modifier.blur((dock * 12f).dp) else Modifier)) {
                     PlayerButton(R.drawable.ic_player_next, tr("next_track", "下一首"), miniColor,
                         38.dp * .8f * .92f, 40.dp, model::next)
                 }
@@ -636,14 +658,24 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
             LocalAuraOneUiPalette provides oneSheetPalette,
         ) {
             PlayerActionsSheet(model, actionsOpen, playerBackdrop, lyricSizeInMoreSheet = appearance.lyricSizeInMoreSheet,
+                onAddToPlaylist = { actionsOpen = false; playlistPickerOpen = true },
                 dismiss = { actionsOpen = false }, openPage = openPage, closePlayer = { onOpenChange(false) },
                 onBusy = { actionsBusy = it }, expressive = activeExpressive)
+            if (playlistPickerOpen) model.current?.let { song ->
+                SongPlaylistPicker(model, song, show = true, backdrop = playerBackdrop,
+                    dismiss = { playlistPickerOpen = false }, onDismissFinished = { playlistPickerOpen = false })
+            }
         }
     } else {
         CompositionLocalProvider(LocalDialogBackdrop provides playerBackdrop) {
             PlayerActionsSheet(model, actionsOpen, playerBackdrop, lyricSizeInMoreSheet = appearance.lyricSizeInMoreSheet,
+                onAddToPlaylist = { actionsOpen = false; playlistPickerOpen = true },
                 dismiss = { actionsOpen = false }, openPage = openPage, closePlayer = { onOpenChange(false) },
                 onBusy = { actionsBusy = it }, expressive = activeExpressive)
+            if (playlistPickerOpen) model.current?.let { song ->
+                SongPlaylistPicker(model, song, show = true, backdrop = playerBackdrop,
+                    dismiss = { playlistPickerOpen = false }, onDismissFinished = { playlistPickerOpen = false })
+            }
         }
     }
 }
@@ -1386,6 +1418,10 @@ private fun FullPlayerArtworkLayer(
     model: AuraViewModel,
 ) {
     val immGeom = m.immGeom
+    val pausedScale by animateFloatAsState(
+        if (model.playbackRequested) 1f else 0.92f,
+        tween(220, easing = FastOutSlowInEasing), label = "coverPauseScale",
+    )
     if (immGeom != null) {
         val topLeftDisplayCorner = rememberBottomScreenCornerRadius(0.dp, android.view.RoundedCorner.POSITION_TOP_LEFT)
         val topRightDisplayCorner = rememberBottomScreenCornerRadius(0.dp, android.view.RoundedCorner.POSITION_TOP_RIGHT)
@@ -1427,14 +1463,28 @@ private fun FullPlayerArtworkLayer(
         }
         val immCurBottomEndRadius = immersiveCoverBottomCornerRadius(miniCorner, 9.dp, m.e, m.effLyricsProgress)
         val immFeather = (m.e * (1f - m.effLyricsProgress)).coerceIn(0f, 1f)
+        // 迷你态切歌：封面淡入 + 轻微回弹放大，和文字那套淡入位移保持同一个节奏。
+        val miniArtFade = remember { Animatable(1f) }
+        val miniArtScale = remember { Animatable(1f) }
+        LaunchedEffect(song.key) {
+            if (m.e < .45f) {
+                miniArtFade.snapTo(.30f)
+                miniArtScale.snapTo(.86f)
+                launch { miniArtScale.animateTo(1f, spring(dampingRatio = .78f, stiffness = 520f)) }
+                miniArtFade.animateTo(1f, tween(280, easing = FastOutSlowInEasing))
+            }
+        }
         Cover(
             uri = song.artwork,
             modifier = Modifier
                 .offset(immCurX, immCurY)
                 .size(immCurW, immCurH)
                 .graphicsLayer {
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                    scaleX = pausedScale * miniArtScale.value
+                    scaleY = pausedScale * miniArtScale.value
                     translationX = m.miniShift
-                    this.alpha = m.miniAlpha * (1f - m.coverflowReveal) * m.shareChromeAlpha
+                    this.alpha = m.miniAlpha * miniArtFade.value * (1f - m.coverflowReveal) * m.shareChromeAlpha
                 }
                 .then(if (m.shareChromeBlur > 0.dp) Modifier.blur(m.shareChromeBlur, BlurredEdgeTreatment.Unbounded) else Modifier)
                 .playerTrackSwipe(appearance.swipeTracks && active && m.p < .01f && !m.coverflowActive, model::next, model::previous),
@@ -1523,6 +1573,17 @@ private fun FullPlayerArtworkLayer(
         }
         val cornerProgress = if (m.landscapeGeom != null) m.showSmallLandscapeCover else m.p
         val sharedRadius = lerp(13.dp * m.miniScale, stageCoverHeroRadius + (9.dp - stageCoverHeroRadius) * cornerProgress, m.e)
+        // 迷你态切歌：封面淡入 + 轻微回弹，和标题/歌手的淡入位移同一节奏。
+        val miniArtFade = remember { Animatable(1f) }
+        val miniArtScale = remember { Animatable(1f) }
+        LaunchedEffect(song.key) {
+            if (m.e < .45f) {
+                miniArtFade.snapTo(.35f)
+                miniArtScale.snapTo(.88f)
+                launch { miniArtScale.animateTo(1f, spring(dampingRatio = .78f, stiffness = 520f)) }
+                miniArtFade.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
+            }
+        }
         val portraitSlideDistancePx = if (m.landscapeGeom == null) {
             with(m.density) { (m.w - m.coverX).toPx() }
         } else {
@@ -1539,7 +1600,13 @@ private fun FullPlayerArtworkLayer(
                     scaleY = sharedScale
                     translationX = m.miniShift
                     val portraitFullscreenHidden = m.fullscreen && !m.landscape && !m.coverflowActive
-                    this.alpha = m.miniAlpha * (if (portraitFullscreenHidden) 1f - m.e * (1f - m.p) else 1f) * m.coverflowSharedVis * m.shareChromeAlpha
+                    this.alpha = m.miniAlpha * (if (portraitFullscreenHidden) 1f - m.e * (1f - m.p) else 1f) * m.coverflowSharedVis * m.shareChromeAlpha * miniArtFade.value
+                }
+                // 暂停缩小始终以封面中心为基准，不改变封面位置。
+                .graphicsLayer {
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                    scaleX = pausedScale * miniArtScale.value
+                    scaleY = pausedScale * miniArtScale.value
                 }
                 .then(if (m.shareChromeBlur > 0.dp) Modifier.blur(m.shareChromeBlur, BlurredEdgeTreatment.Unbounded) else Modifier)
                 .playerTrackSwipe(appearance.swipeTracks && active && m.p < .01f && !m.fullscreen && !m.coverflowActive, model::next, model::previous),
@@ -1559,6 +1626,7 @@ private fun FullPlayerArtworkLayer(
             motionOverlayAlpha = m.motionOverlayAlpha * m.coverflowSharedVis,
         )
     }
+
 }
 
 @Composable
@@ -2245,6 +2313,16 @@ private fun FullPlayerMetadataAndActionsLayer(
     val mixToAlpha = mixProgress?.coerceIn(0f, 1f) ?: 0f
     val sharedMetaVis = if (m.usesStageDock) m.coverflowSharedVis else 1f
     val landscapeMetaChrome = (if (landscapeGeom != null) 1f - m.e * m.p * (1f - m.controlsVisibility) else 1f) * sharedMetaVis
+    val trackFade = remember { Animatable(1f) }
+    val trackShift = remember { Animatable(0f) }
+    LaunchedEffect(song.key) {
+        if (mixVisual == null) {
+            trackFade.snapTo(0f)
+            trackShift.snapTo(10f)
+            launch { trackShift.animateTo(0f, tween(560, easing = FastOutSlowInEasing)) }
+            trackFade.animateTo(1f, tween(560, easing = FastOutSlowInEasing))
+        }
+    }
     Box(
         Modifier
             .offset(lerp(miniTextX, fullTextX, m.e), miniTextY + (fullTextY - miniTextY) * m.e)
@@ -2265,7 +2343,8 @@ private fun FullPlayerMetadataAndActionsLayer(
                     transformOrigin = TransformOrigin(0f, 0f)
                     scaleX = textScale
                     scaleY = textScale
-                    this.alpha = m.miniAlpha * if (mixVisual == null) 1f else mixFromAlpha
+                    translationY = if (mixVisual == null) trackShift.value.dp.toPx() else 0f
+                    this.alpha = m.miniAlpha * if (mixVisual == null) trackFade.value else mixFromAlpha
                 }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -2283,14 +2362,11 @@ private fun FullPlayerMetadataAndActionsLayer(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                mixVisual?.fromArtist ?: song.artist,
+            MiniLyricLine(
+                text = mixVisual?.fromArtist ?: if (m.e < 0.5f) model.currentLyricLine.ifBlank { song.artist } else song.artist,
                 color = artistColor,
                 fontSize = 16.sp * metadataSize,
                 lineHeight = 21.sp * metadataSize,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         if (mixVisual != null) {
@@ -2466,32 +2542,9 @@ private fun FullPlayerMetadataAndActionsLayer(
         } else {
             m.seekY - 50.dp
         }
-        val tabletMenu = tabletActionCenterX != null
-        val lyricButtonSize = if (tabletMenu) CoverThemeHeaderVisualSize * (1f - .08f * m.p) else 44.dp
-        val menuAnchorX = tabletActionCenterX?.minus(lyricButtonSize / 2) ?: lowerMenuAnchorX
-        val menuAnchorY = if (tabletMenu) {
-            tabletActionTop + (m.buttonSize + lyricButtonSize) / 2 + 8.dp
-        } else {
-            lowerMenuAnchorY
-        }
+        // The small floating lyric-options puck was removed; lyric size and
+        // translation live in the player's overflow sheet now.
         val menuMaxTop = if (landscapeGeom != null) landscapeGeom.usableTop else m.effectiveStatus + 8.dp
-        LyricOptionsMenu(
-            model,
-            miuixBackdrop,
-            menuTint,
-            menuAnchorX,
-            menuAnchorY,
-            m.w,
-            menuMaxTop,
-            showLyricSize = !appearance.lyricSizeInMoreSheet,
-            modifier = Modifier
-                .graphicsLayer { this.alpha = m.alpha * m.p * m.controlsVisibility * m.shareChromeAlpha }
-                .blur(((1f - m.p + 1f - m.controlsVisibility) * 14f).dp + m.shareChromeBlur),
-            onExpandedChange = onLyricMenuExpanded,
-            expandDownTo = landscapeGeom?.usableBottom?.takeIf { tabletMenu },
-            expandLeftTo = landscapeGeom?.leftPaneX ?: 0.dp,
-            buttonSize = lyricButtonSize,
-        )
         val singAnchorX = if (landscapeGeom != null) {
             landscapeGeom.rightPaneX + landscapeGeom.rightPaneWidth - 44.dp
         } else {
@@ -2628,56 +2681,36 @@ internal fun PlayerProgressSection(
             val usbStatus by model.app.effects.usbStatus.collectAsState()
             val usbExclusivePrefix = if (usbStatus is UsbExclusiveStatus.Active) "${tr("player_usb_exclusive_badge", "USB 独占")} · " else ""
             if (appearance.showAudioInfo && song.cloud) {
-                val qualityItems = buildList {
-                    if (model.qualityLoading) add(DropdownItem(tr("loading", "加载中…"), enabled = false))
-                    if (model.qualityError) add(DropdownItem(tr("quality_retry", "获取音质失败，点击重试"), onClick = model::refreshQualities))
-                    val menuQualities = model.availableQualities.ifEmpty { actualQuality?.let { listOf(it) }.orEmpty() }
-                    menuQualities.forEach { item ->
-                        add(DropdownItem(qualityName(item, song.isQq), selected = item == (actualQuality ?: model.quality), onClick = { model.selectQuality(item) }))
-                    }
-                    if (isEmpty()) add(DropdownItem(tr("quality_unavailable", "此歌曲暂无可用音质"), enabled = false))
+                // Quality is display-only now. The old dropdown both refreshed
+                // and changed the stream; keep the badge but remove the trigger.
+                val badgeShape = RoundedCornerShape(if (expressive != null || oneUi != null) 50.dp else 8.dp)
+                val badgeBg = when {
+                    expressive != null -> expressive.tertiaryContainer
+                    oneUi != null -> oneUi.cardAlt
+                    else -> null
                 }
-                GlassIconDropdownMenu(
-                    entry = DropdownEntry(qualityItems),
-                    backdrop = backdrop,
-                    modifier = Modifier.align(Alignment.Center),
-                    enabled = !queueOpen,
-                    onExpandedChange = onQualityMenuExpanded,
-                    trigger = { toggle, enabled ->
-                        val badgeShape = RoundedCornerShape(if (expressive != null || oneUi != null) 50.dp else 8.dp)
-                        val badgeBg = when {
-                            expressive != null -> expressive.tertiaryContainer
-                            oneUi != null -> oneUi.cardAlt
-                            else -> null
-                        }
-                        val badgeFg = when {
-                            expressive != null -> expressive.onTertiaryContainer
-                            oneUi != null -> oneUi.accentDeep
-                            else -> timeColor
-                        }
-                        Box(
-                            Modifier
-                                .clip(badgeShape)
-                                .then(if (badgeBg != null) Modifier.background(badgeBg) else Modifier)
-                                .clickable(enabled = enabled) {
-                                    model.refreshQualities()
-                                    toggle()
-                                }
-                                .padding(horizontal = if (badgeBg != null) 11.dp else 7.dp, vertical = 2.dp),
-                        ) {
-                            Text(
-                                usbExclusivePrefix + qualityName(actualQuality ?: model.quality, song.isQq),
-                                color = badgeFg,
-                                fontSize = 11.sp,
-                                lineHeight = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    },
-                    content = {},
-                )
+                val badgeFg = when {
+                    expressive != null -> expressive.onTertiaryContainer
+                    oneUi != null -> oneUi.accentDeep
+                    else -> timeColor
+                }
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .clip(badgeShape)
+                        .then(if (badgeBg != null) Modifier.background(badgeBg) else Modifier)
+                        .padding(horizontal = if (badgeBg != null) 11.dp else 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        usbExclusivePrefix + qualityName(actualQuality ?: model.quality, song.isQq),
+                        color = badgeFg,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             } else if (appearance.showAudioInfo) {
                 Text(
                     usbExclusivePrefix + localAudioText(model),
@@ -2920,10 +2953,13 @@ private fun PlayerMoreActionButton(
                 onClick = onMore,
             )
             else -> {
+                val ink = LocalPlayerSurfaceStyle.current.activeInk
                 val interactionSource = remember { MutableInteractionSource() }
                 Box(
                     Modifier
-                        .fillMaxSize()
+                        .size(CoverThemeHeaderVisualSize)
+                        .playerHyperPress(interactionSource, ink)
+                        .clip(CircleShape)
                         .clickable(
                             enabled = enabled,
                             interactionSource = interactionSource,
@@ -2933,22 +2969,12 @@ private fun PlayerMoreActionButton(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val ink = LocalPlayerSurfaceStyle.current.activeInk
-                    Box(
-                        Modifier
-                            .size(CoverThemeHeaderVisualSize)
-                            .playerMenuMaterial(miuixBackdrop, menuTint, 50.dp)
-                            .clip(CircleShape)
-                            .indication(interactionSource, LocalIndication.current),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Image(
-                            AuraMoreHorizontalIcon,
-                            tr("more", "更多"),
-                            Modifier.size(24.dp * PlayerIconScale * .92f),
-                            colorFilter = ColorFilter.tint(ink),
-                        )
-                    }
+                    Image(
+                        AuraMoreHorizontalIcon,
+                        tr("more", "更多"),
+                        Modifier.size(24.dp * PlayerIconScale * .92f),
+                        colorFilter = ColorFilter.tint(ink),
+                    )
                 }
             }
         }
@@ -3736,9 +3762,46 @@ private fun Modifier.playerSurfaceClick(onClick: () -> Unit, shape: Shape = Rect
 
 @Composable
 internal fun PlayerButton(icon: Int, label: String, color: Color, iconSize: Dp, touchSize: Dp, onClick: () -> Unit) {
-    Box(Modifier.size(touchSize).clip(RoundedCornerShape(50)).clickable(role = Role.Button, onClick = onClick)
-        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .size(touchSize)
+            .playerHyperPress(interactionSource, color)
+            .clip(RoundedCornerShape(50))
+            .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
         Image(painterResource(icon), null, Modifier.size(iconSize * PlayerIconScale), colorFilter = ColorFilter.tint(color))
+    }
+}
+
+@Composable
+private fun MiniLyricLine(text: String, color: Color, fontSize: androidx.compose.ui.unit.TextUnit, lineHeight: androidx.compose.ui.unit.TextUnit) {
+    // 单行歌词：进出都是小幅上滑 + 柔和淡入淡出，模糊只做轻微柔化。
+    // 位移过大会和整块淡入叠加，看起来像两个图层在互相推挤。
+    AnimatedContent(
+        targetState = text,
+        transitionSpec = {
+            (slideInVertically(tween(520, easing = FastOutSlowInEasing)) { it / 3 } + fadeIn(tween(520)))
+                .togetherWith(slideOutVertically(tween(420, easing = FastOutSlowInEasing)) { -it / 4 } + fadeOut(tween(380)))
+        },
+        label = "miniLyricLine",
+    ) { line ->
+        val blur by transition.animateFloat(
+            transitionSpec = { tween(520, easing = FastOutSlowInEasing) },
+            label = "miniLyricBlur",
+        ) { state -> if (state == EnterExitState.Visible) 0f else 7f }
+        Text(
+            line,
+            color = color,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.blur(blur.dp),
+        )
     }
 }
 
@@ -3748,25 +3811,40 @@ private fun PillSlider(value: Float, label: String, modifier: Modifier, onChange
                        inkColor: Color = LocalPlayerSurfaceStyle.current.activeInk) {
     val isDark = LocalPlayerSurfaceStyle.current.isDark
     val change by rememberUpdatedState(onChange); val finish by rememberUpdatedState(onFinished)
+    var dragging by remember { mutableStateOf(false) }
+    val hyperGlow by animateFloatAsState(if (dragging) 1f else 0f, tween(160, easing = FastOutSlowInEasing), label = "volumeHyperGlow")
     Canvas(modifier.semantics {
         contentDescription = label; progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(0f, 1f), 0f..1f)
         if (enabled) setProgress { change(it.coerceIn(0f, 1f)); finish(); true } else disabled()
     }.pointerInput(enabled) {
         if (enabled) awaitEachGesture {
-            val down = awaitFirstDown(); down.consume(); change((down.position.x / size.width).coerceIn(0f, 1f))
+            val down = awaitFirstDown(); down.consume(); dragging = true; change((down.position.x / size.width).coerceIn(0f, 1f))
             var pressed = true
             while (pressed) {
                 val event = awaitPointerEvent(); val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
                 pointer.consume(); change((pointer.position.x / size.width).coerceIn(0f, 1f)); pressed = pointer.pressed
             }
+            dragging = false
             finish()
         }
     }) {
         val thickness = min(8.dp.toPx(), size.height)
         val top = (size.height - thickness) / 2
-        drawRoundRect(inkColor.copy(alpha = if (isDark) .32f else .18f), Offset(0f, top), Size(size.width, thickness), CornerRadius(thickness / 2))
-        val fill = size.width * value.coerceIn(0f, 1f)
-        if (fill > 0) drawRoundRect(inkColor.copy(alpha = if (isDark) .82f else .78f), Offset(0f, top), Size(fill, thickness), CornerRadius(thickness / 2))
+        if (hyperGlow > 0.02f) {
+            // 拖动时套用歌曲进度条同款 HYPER 炫光。
+            drawHyperGlowProgress(
+                fraction = value.coerceIn(0f, 1f),
+                dragging = true,
+                thicknessPx = thickness,
+                accentColor = inkColor,
+                trackColor = inkColor.copy(alpha = if (isDark) .32f else .18f),
+                isLightSurface = !isDark,
+            )
+        } else {
+            drawRoundRect(inkColor.copy(alpha = if (isDark) .32f else .18f), Offset(0f, top), Size(size.width, thickness), CornerRadius(thickness / 2))
+            val fill = size.width * value.coerceIn(0f, 1f)
+            if (fill > 0) drawRoundRect(inkColor.copy(alpha = if (isDark) .82f else .78f), Offset(0f, top), Size(fill, thickness), CornerRadius(thickness / 2))
+        }
     }
 }
 
@@ -3811,19 +3889,21 @@ private fun VolumeControl(modifier: Modifier) {
     }
     val displayedVolume = if (usbActive) (if (adjusting) volume else effectsState.usbVolume) else volume
     val sliderEnabled = usbActive || !manager.isVolumeFixed
+    val volumeDownInteraction = remember { MutableInteractionSource() }
+    val volumeUpInteraction = remember { MutableInteractionSource() }
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         Speaker(
             loud = false,
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .clickable(enabled = sliderEnabled, role = Role.Button) {
-                    if (usbActive) {
-                        volume = effects.stepUsbVolume(increase = false, showHud = false)
-                    } else {
-                        volume = stepMediaVolume(manager, max, increase = false)
-                    }
-                },
+            modifier = Modifier.size(40.dp),
+            interactionSource = volumeDownInteraction,
+            enabled = sliderEnabled,
+            onClick = {
+                if (usbActive) {
+                    volume = effects.stepUsbVolume(increase = false, showHud = false)
+                } else {
+                    volume = stepMediaVolume(manager, max, increase = false)
+                }
+            },
         )
         PillSlider(displayedVolume, tr("media_volume", "媒体音量"), Modifier.weight(1f).height(44.dp), onChange = {
             adjusting = true
@@ -3836,27 +3916,43 @@ private fun VolumeControl(modifier: Modifier) {
         }, onFinished = { adjusting = false }, enabled = sliderEnabled)
         Speaker(
             loud = true,
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .clickable(enabled = sliderEnabled, role = Role.Button) {
-                    if (usbActive) {
-                        volume = effects.stepUsbVolume(increase = true, showHud = false)
-                    } else {
-                        volume = stepMediaVolume(manager, max, increase = true)
-                    }
-                },
+            modifier = Modifier.size(40.dp),
+            interactionSource = volumeUpInteraction,
+            enabled = sliderEnabled,
+            onClick = {
+                if (usbActive) {
+                    volume = effects.stepUsbVolume(increase = true, showHud = false)
+                } else {
+                    volume = stepMediaVolume(manager, max, increase = true)
+                }
+            },
         )
     }
 }
 
 @Composable
-private fun Speaker(loud: Boolean, modifier: Modifier) {
+private fun Speaker(
+    loud: Boolean,
+    modifier: Modifier,
+    interactionSource: MutableInteractionSource,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
     val ink = LocalPlayerSurfaceStyle.current.activeInk
     Image(
         painter = painterResource(if (loud) R.drawable.ic_player_volume_full else R.drawable.ic_player_volume_muted),
         contentDescription = if (loud) tr("volume_up", "增大音量") else tr("volume_down", "减小音量"),
-        modifier = modifier.padding(10.dp).size(24.dp * PlayerIconScale),
+        modifier = modifier
+            .pressBloom(interactionSource, CircleShape, ink, .30f, 1.12f)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(10.dp)
+            .size(24.dp * PlayerIconScale),
         colorFilter = ColorFilter.tint(ink.copy(alpha = .72f)),
     )
 }

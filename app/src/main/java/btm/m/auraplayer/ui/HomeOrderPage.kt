@@ -562,4 +562,12 @@ private fun homeSectionTitle(target: HomeSectionTarget, sectionId: String): Stri
         "discover_albums" -> tr("discover_albums", "发现专辑")
         else -> sectionId
     }
+    HomeSectionTarget.KUGOU -> when (sectionId) {
+        "daily_radar" -> tr("daily_recommend", "每日推荐")
+        // 酷狗首页第二块实际是「新歌速递」，标题与首页保持一致，排序时才不至于对不上。
+        "singles" -> tr("new_songs", "新歌速递")
+        "playlists" -> tr("recommended_playlists", "推荐歌单")
+        "charts" -> tr("charts", "排行榜")
+        else -> sectionId
+    }
 }

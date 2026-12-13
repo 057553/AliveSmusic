@@ -69,9 +69,10 @@ fun AppearanceSettingsPage(
     HandleSettingsHighlightScroll(listState) { targetId ->
         when (targetId) {
             "theme_mode" -> 0
-            "theme", "app_glass_material", "settings_icon_style" -> 1
-            "navigation_style", "navigation_material", "bottom_navigation_content",
-            "navigation_labels", "nav_vertical_offset",
+            "theme", "settings_icon_style" -> 1
+            "app_glass_material", "navigation_style", "liquid_glass_version", "navigation_material",
+            "bottom_navigation_content", "navigation_labels", "nav_vertical_offset",
+            "alive_material", "alive_material_nav",
             -> 2
             "predictive_back", "back_maximum", "adapt_irregular_covers", "select_language", "ui_scale" -> 3
             else -> null
@@ -124,27 +125,26 @@ fun AppearanceSettingsPage(
                 }
             }
         }
-        item(key = "appearance_theme_and_material") {
-            Group(tr("appearance_theme_and_material", "主题与材质")) {
+        item(key = "appearance_theme") {
+            Group(tr("theme", "主题")) {
                 SettingsHighlightItem("theme") {
                     Preference(tr("theme_color", "主题与颜色")) { open("theme") }
-                }
-                InlineSettingControl(InlineSettingKey.APP_GLASS_MATERIAL, model)
-                if (value.appGlassMaterial == AppGlassMaterial.GLASS) {
-                    InlineSettingControl(InlineSettingKey.LIQUID_GLASS_VERSION, model)
                 }
                 InlineSettingControl(InlineSettingKey.SETTINGS_ICON_STYLE, model)
             }
         }
-        item(key = "appearance_bottom_navigation") {
-            Group(tr("appearance_bottom_navigation", "底部导航栏")) {
+        item(key = "appearance_material") {
+            Group(tr("app_glass_material", "材质")) {
                 InlineSettingControl(InlineSettingKey.NAVIGATION_STYLE, model)
+                if (value.appGlassMaterial == AppGlassMaterial.GLASS) {
+                    InlineSettingControl(InlineSettingKey.LIQUID_GLASS_VERSION, model)
+                }
                 BlurAnimatedVisibility(
                     visible = navigation in NavigationMaterialSettings.styles,
                     label = "nav-material-setting",
                 ) {
                     SettingsHighlightItem("navigation_material") {
-                        Preference(tr("nav_material_title", "底部导航栏材质参数调整")) {
+                        Preference(tr("nav_material_title", "材质参数调整")) {
                             open("navigation_material")
                         }
                     }

@@ -284,13 +284,15 @@ internal object WidgetUpdateCoordinator {
             placeholderBg = palette.placeholderBgColor,
             placeholderIconColor = palette.placeholderIconColor,
             brandDrawable = brandDrawable,
+            glowColor = palette.accentColor,
+            glowPaddingPx = coverSizePx * 0.10f,
         )
         views.setImageViewBitmap(R.id.widget_cover, coverBitmap)
 
         val title = snapshot.current?.title?.takeIf { it.isNotBlank() }
             ?: widgetText(lang, "暂无播放歌曲", "Nothing Playing", "再生中の曲はありません")
         val artist = snapshot.current?.artist?.takeIf { it.isNotBlank() }
-            ?: widgetText(lang, "轻触打开 Aura Player", "Tap to open Aura Player", "タップして Aura Player を開く")
+            ?: widgetText(lang, "轻触打开 AliveSmusic", "Tap to open AliveSmusic", "タップして AliveSmusic を開く")
 
         views.setTextViewText(R.id.widget_title, title)
         views.setTextViewText(R.id.widget_artist, artist)
@@ -421,13 +423,15 @@ internal object WidgetUpdateCoordinator {
             placeholderBg = palette.placeholderBgColor,
             placeholderIconColor = palette.placeholderIconColor,
             brandDrawable = brandDrawable,
+            glowColor = palette.accentColor,
+            glowPaddingPx = 420 * 0.08f,
         )
         views.setImageViewBitmap(R.id.widget_cover, coverBitmap)
 
         val title = snapshot.current?.title?.takeIf { it.isNotBlank() }
             ?: widgetText(lang, "暂无播放歌曲", "Nothing Playing", "再生中の曲はありません")
         val artist = snapshot.current?.artist?.takeIf { it.isNotBlank() }
-            ?: widgetText(lang, "轻触打开 Aura Player", "Tap to open Aura Player", "タップして Aura Player を開く")
+            ?: widgetText(lang, "轻触打开 AliveSmusic", "Tap to open AliveSmusic", "タップして AliveSmusic を開く")
 
         views.setTextViewText(R.id.widget_title, title)
         views.setTextViewText(R.id.widget_artist, artist)
@@ -914,6 +918,8 @@ internal object WidgetUpdateCoordinator {
             placeholderBg = palette.placeholderBgColor,
             placeholderIconColor = palette.placeholderIconColor,
             brandDrawable = brandDrawable,
+            glowColor = palette.accentColor,
+            glowPaddingPx = 96 * 0.06f,
         )
         views.setImageViewBitmap(coverId, coverBitmap)
         val title = track.title.ifBlank { widgetText(lang, "未知歌曲", "Unknown Track", "不明な曲") }

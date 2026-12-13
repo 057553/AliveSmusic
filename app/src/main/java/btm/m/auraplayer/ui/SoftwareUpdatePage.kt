@@ -244,7 +244,7 @@ fun SoftwareUpdatePage(
             return
         }
         val request = DownloadManager.Request(Uri.parse(info.apkUrl)).apply {
-            setTitle("Aura Player v${info.versionName}")
+            setTitle("AliveSmusic v${info.versionName}")
             setDescription(tr("update_downloading_description", "下载更新"))
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             setDestinationInExternalFilesDir(
@@ -311,7 +311,7 @@ fun SoftwareUpdatePage(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "Aura Player v${if (hasUpdate) updateInfo?.versionName else BuildConfig.VERSION_NAME}",
+                            "AliveSmusic v${if (hasUpdate) updateInfo?.versionName else BuildConfig.VERSION_NAME}",
                             style = MiuixTheme.textStyles.body1.copy(fontSize = MiuixTheme.textStyles.body1.fontSize * 1.2f),
                             fontWeight = FontWeight.Bold,
                         )

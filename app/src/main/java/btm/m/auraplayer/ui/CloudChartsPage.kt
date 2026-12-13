@@ -63,6 +63,7 @@ import btm.m.auraplayer.data.NeteaseChartCatalog
 import btm.m.auraplayer.data.NeteaseChartGroup
 import btm.m.auraplayer.data.NeteaseChartItem
 import btm.m.auraplayer.data.NeteaseChartTrackPreview
+import btm.m.auraplayer.data.KugouChart
 import btm.m.auraplayer.data.QqChart
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -136,6 +137,11 @@ internal fun NeteaseChartItem.toChartCard(model: AuraViewModel): CloudChartCard 
 internal fun QqChart.toChartCard(model: AuraViewModel) = CloudChartCard(
     playlist.id.toString(), playlist.name, playlist.artwork, frequency, tracks, accentHex,
     open = { model.openQqChart(this) }, play = { model.playQqChart(this) },
+)
+
+internal fun KugouChart.toChartCard(model: AuraViewModel) = CloudChartCard(
+    id, name, artwork, updateText, tracks, 0xFF269C74,
+    open = { model.openKugouChart(this) }, play = { model.playKugouChart(this) },
 )
 
 private data class CloudChartGroup(
@@ -336,21 +342,44 @@ internal fun CloudChartsPage(
     padding: PaddingValues,
     selectedTab: Int,
     isQq: Boolean = false,
+    isKugou: Boolean = false,
 ) {
     val qqGroups = model.qqCharts
-    val groups = if (isQq) qqGroups.mapIndexed { index, group ->
-        CloudChartGroup("qq_$index", qqChartGroupTitle(group.title), group.charts.map { it.toChartCard(model) }, featured = index == 0)
-    } else NeteaseChartGroup.entries.map { group ->
-        val charts = model.cloudChartsByGroup[group] ?: NeteaseChartCatalog.specsByGroup[group].orEmpty().map { NeteaseChartItem(it) }
-        CloudChartGroup(group.name, chartGroupTitle(group), charts.map { it.toChartCard(model) }, group == NeteaseChartGroup.FEATURED)
+    val groups = when {
+        isKugou -> listOf(
+            CloudChartGroup("kugou_0", tr("charts", "排行榜"), model.kugouCharts.map { it.toChartCard(model) }, featured = true),
+        )
+        isQq -> qqGroups.mapIndexed { index, group ->
+            CloudChartGroup("qq_$index", qqChartGroupTitle(group.title), group.charts.map { it.toChartCard(model) }, featured = index == 0)
+        }
+        else -> NeteaseChartGroup.entries.map { group ->
+            val charts = model.cloudChartsByGroup[group] ?: NeteaseChartCatalog.specsByGroup[group].orEmpty().map { NeteaseChartItem(it) }
+            CloudChartGroup(group.name, chartGroupTitle(group), charts.map { it.toChartCard(model) }, group == NeteaseChartGroup.FEATURED)
+        }
     }
-    val failed = if (isQq) model.qqChartsFailed else model.cloudChartsFailed
-    val loading = if (isQq) model.qqChartsLoading else model.cloudChartsLoading
-    val userId = if (isQq) model.qqAccount?.userId else model.account?.userId
+    val failed = when {
+        isKugou -> model.kugouChartsFailed
+        isQq -> model.qqChartsFailed
+        else -> model.cloudChartsFailed
+    }
+    val loading = when {
+        isKugou -> model.kugouChartsLoading
+        isQq -> model.qqChartsLoading
+        else -> model.cloudChartsLoading
+    }
+    val userId = when {
+        isKugou -> model.kugouAccount?.userId
+        isQq -> model.qqAccount?.userId
+        else -> model.account?.userId
+    }
     fun refresh(force: Boolean) {
-        if (isQq) model.refreshQqCharts(force) else model.refreshCloudCharts(force)
+        when {
+            isKugou -> model.refreshKugouCharts(force)
+            isQq -> model.refreshQqCharts(force)
+            else -> model.refreshCloudCharts(force)
+        }
     }
-    LaunchedEffect(isQq, userId, model.app.qqEndpoint) { refresh(false) }
+    LaunchedEffect(isQq, isKugou, userId, model.app.qqEndpoint) { refresh(false) }
 
     val pullToRefreshState = rememberPullToRefreshState()
     var isRefreshing by remember { mutableStateOf(false) }
@@ -359,7 +388,7 @@ internal fun CloudChartsPage(
         val start = System.currentTimeMillis()
         try {
             refresh(true)
-            snapshotFlow { if (isQq) model.qqChartsLoading else model.cloudChartsLoading }.first { !it }
+            snapshotFlow { loading }.first { !it }
             val elapsed = System.currentTimeMillis() - start
             if (elapsed < 320L) delay(320L - elapsed)
         } finally {
@@ -488,8 +517,9 @@ private fun CloudChartFeaturedCard(
     val title = chart.title
     val frequency = chartFrequencyText(chart.updateFrequency)
     val dark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
-    val artworkTheme = if (chart.artwork.isNotBlank()) rememberHomeBannerTheme(chart.artwork).takeIf { it.isCustom } else null
-    val accentColor = artworkTheme?.accent ?: Color(chart.accentHex)
+    // Do not extract a palette from every chart cover while scrolling; the API already
+    // supplies a stable accent and this was the main source of chart-list jank.
+    val accentColor = Color(chart.accentHex)
     val baseSurface = when (LocalAppUiStyle.current) {
         AppUiStyle.MATERIAL -> rememberActiveExpressiveScheme().surfaceContainerLow
         AppUiStyle.ONE -> Color(rememberActiveOneUiPalette().card)
@@ -511,35 +541,19 @@ private fun CloudChartFeaturedCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(13.dp),
         ) {
-            val thumbBackdrop = rememberLayerBackdrop {
-                drawRect(cardColor)
-                drawContent()
-            }
             Box(Modifier.size(84.dp)) {
-                Box(Modifier.fillMaxSize().layerBackdrop(thumbBackdrop)) {
-                    CloudChartArtwork(
-                        chart = chart,
-                        title = title,
-                        artworkUri = chart.artwork,
-                        modifier = Modifier.fillMaxSize(),
-                        cornerRadius = 16.dp,
-                        showEditorialOverlay = false,
-                    )
-                }
+                CloudChartArtwork(
+                    chart = chart,
+                    title = title,
+                    artworkUri = chart.artwork,
+                    modifier = Modifier.fillMaxSize(),
+                    cornerRadius = 16.dp,
+                    showEditorialOverlay = false,
+                )
                 val playShape = SmoothRoundedCornerShape(10.dp)
-                val playBg = if (LocalAdvancedMaterialEnabled.current) {
-                    Modifier.drawAppGlassPlainBackdrop(
-                        backdrop = thumbBackdrop,
-                        shape = { playShape },
-                        effects = {
-                            vibrancy()
-                            backdropBlur(12.dp.toPx())
-                        },
-                        onDrawSurface = { drawRect(Color.Black.copy(alpha = 0.24f)) },
-                    )
-                } else {
-                    Modifier.background(Color.Black.copy(alpha = 0.50f), playShape)
-                }
+                // Static scrim instead of a nested backdrop blur: chart lists can have
+                // dozens of cards and each extra sample layer shows up as scroll jank.
+                val playBg = Modifier.background(Color.Black.copy(alpha = 0.42f), playShape)
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -698,41 +712,23 @@ private fun CloudChartGridCard(
         onClick = chart.open,
     ) {
         val coverShape = SmoothRoundedCornerShape(14.dp)
-        val tagBackdrop = rememberLayerBackdrop {
-            drawRect(cardColor)
-            drawContent()
-        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(coverShape),
         ) {
-            Box(Modifier.fillMaxSize().layerBackdrop(tagBackdrop)) {
-                CloudChartArtwork(
-                    chart = chart,
-                    title = title,
-                    artworkUri = coverUri,
-                    modifier = Modifier.fillMaxSize(),
-                    cornerRadius = 14.dp,
-                    showEditorialOverlay = usesTopSongCover,
-                )
-            }
+            CloudChartArtwork(
+                chart = chart,
+                title = title,
+                artworkUri = coverUri,
+                modifier = Modifier.fillMaxSize(),
+                cornerRadius = 14.dp,
+                showEditorialOverlay = usesTopSongCover,
+            )
             if (frequency.isNotBlank()) {
                 val pillShape = RoundedCornerShape(999.dp)
-                val pillBg = if (LocalAdvancedMaterialEnabled.current) {
-                    Modifier.drawAppGlassPlainBackdrop(
-                        backdrop = tagBackdrop,
-                        shape = { pillShape },
-                        effects = {
-                            vibrancy()
-                            backdropBlur(12.dp.toPx())
-                        },
-                        onDrawSurface = { drawRect(Color.Black.copy(alpha = 0.24f)) },
-                    )
-                } else {
-                    Modifier.background(Color.Black.copy(alpha = 0.46f), pillShape)
-                }
+                val pillBg = Modifier.background(Color.Black.copy(alpha = 0.40f), pillShape)
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -751,19 +747,7 @@ private fun CloudChartGridCard(
                 }
             }
             val playShape = SmoothRoundedCornerShape(12.dp)
-            val playBg = if (LocalAdvancedMaterialEnabled.current) {
-                Modifier.drawAppGlassPlainBackdrop(
-                    backdrop = tagBackdrop,
-                    shape = { playShape },
-                    effects = {
-                        vibrancy()
-                        backdropBlur(12.dp.toPx())
-                    },
-                    onDrawSurface = { drawRect(Color.Black.copy(alpha = 0.24f)) },
-                )
-            } else {
-                Modifier.background(Color.Black.copy(alpha = 0.48f), playShape)
-            }
+            val playBg = Modifier.background(Color.Black.copy(alpha = 0.42f), playShape)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

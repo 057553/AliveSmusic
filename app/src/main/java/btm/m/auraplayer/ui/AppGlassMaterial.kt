@@ -22,11 +22,15 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import btm.m.auraplayer.data.AppGlassMaterial
 import btm.m.auraplayer.ui.navigation.NavigationMaterial
+import btm.m.auraplayer.ui.navigation.alive.aliveSurface
+import btm.m.auraplayer.ui.navigation.alive.rememberAliveMaterialSettings
 import btm.m.auraplayer.data.LiquidGlassVersion
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.BackdropEffectScope
@@ -46,22 +50,42 @@ import top.yukonga.miuix.kmp.material.GlassShadow
 import top.yukonga.miuix.kmp.material.GlassShadows
 import top.yukonga.miuix.kmp.material.GlassShape
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.min
 
 internal val LocalAppGlassMaterial = staticCompositionLocalOf { AppGlassMaterial.GLASS }
 internal val LocalLiquidGlassVersion = staticCompositionLocalOf { LiquidGlassVersion.V26 }
 
-@Composable
-@ReadOnlyComposable
-internal fun usesHyperGlass(): Boolean = LocalAppGlassMaterial.current == AppGlassMaterial.HYPER_GLASS
+/** 材质家族：Alive 复用液态玻璃的组件分支，纯色复用 Hyper Glass 的纯色回退。 */
+internal val AppGlassMaterial.renderFamily: AppGlassMaterial
+    get() = when (this) {
+        AppGlassMaterial.ALIVE -> AppGlassMaterial.GLASS
+        AppGlassMaterial.SOLID -> AppGlassMaterial.HYPER_GLASS
+        else -> this
+    }
 
 @Composable
 @ReadOnlyComposable
-internal fun usesSoftGlass(): Boolean = LocalAppGlassMaterial.current == AppGlassMaterial.SOFT_GLASS
+internal fun usesHyperGlass(): Boolean = LocalAppGlassMaterial.current.renderFamily == AppGlassMaterial.HYPER_GLASS
+
+@Composable
+@ReadOnlyComposable
+internal fun usesSoftGlass(): Boolean = LocalAppGlassMaterial.current.renderFamily == AppGlassMaterial.SOFT_GLASS
+
+@Composable
+@ReadOnlyComposable
+internal fun usesAliveGlass(): Boolean = LocalAppGlassMaterial.current == AppGlassMaterial.ALIVE
+
+@Composable
+@ReadOnlyComposable
+internal fun usesSolidGlass(): Boolean = LocalAppGlassMaterial.current == AppGlassMaterial.SOLID
 
 internal fun AppGlassMaterial.label(): String = when (this) {
     AppGlassMaterial.GLASS -> tr("app_glass_material_glass", "Liquid Glass")
     AppGlassMaterial.HYPER_GLASS -> tr("app_glass_material_hyper", "Hyper Glass")
     AppGlassMaterial.SOFT_GLASS -> tr("app_glass_material_soft", "柔光玻璃")
+    AppGlassMaterial.ALIVE -> tr("alive_material_title", "Alive 材质")
+    AppGlassMaterial.SOLID -> tr("search_material_solid", "纯色")
 }
 
 @Composable
@@ -122,6 +146,36 @@ internal fun GlassMaterial.translucentHyperGlass(navigationMaterial: NavigationM
         )
     }
 
+/** 取形状的主圆角（像素）。圆形与胶囊取短边一半。 */
+internal fun Shape.aliveCornerRadiusPx(size: Size, density: Density): Float = when (this) {
+    CircleShape -> min(size.width, size.height) / 2f
+    is CornerBasedShape -> topStart.toPx(size, density)
+    else -> 0f
+}
+
+/** 材质选择 Alive 时，玻璃表面改走 Alive 单表面渲染。 */
+@Composable
+internal fun Modifier.aliveAwareGlassSurface(
+    backdrop: Backdrop?,
+    shape: Shape,
+    fill: Color,
+    modifier: Modifier = Modifier,
+): Modifier? {
+    val settings = rememberAliveMaterialSettings()
+    if (!usesAliveGlass()) return null
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val dark = MiuixTheme.colorScheme.surface.luminance() < .5f
+    return modifier.aliveSurface(
+        backdrop = backdrop,
+        shape = shape,
+        radius = { size -> shape.aliveCornerRadiusPx(size, density) },
+        dark = dark,
+        accent = MiuixTheme.colorScheme.primary,
+        material = settings.material(),
+        fallback = fill,
+    )
+}
+
 @Composable
 internal fun Modifier.hyperGlassSurface(
     backdrop: Backdrop?,
@@ -132,6 +186,7 @@ internal fun Modifier.hyperGlassSurface(
     fill: Color = GlassFloatingToolbarDefaults.fill(),
     alpha: Float = 1f,
 ): Modifier {
+    aliveAwareGlassSurface(backdrop, shape, fill, this)?.let { return it }
     val source = if (backdrop != null && LocalAdvancedMaterialEnabled.current && isRuntimeShaderSupported()) {
         remember(backdrop) { MiuixBackdropSource(backdrop) }
     } else null
@@ -157,6 +212,7 @@ internal fun Modifier.miuixHyperGlassSurface(
             else -> GlassShape(CornerSize(50), CornerSize(50), CornerSize(50), CornerSize(50))
         }
     }
+    if (usesSolidGlass()) return background(fill.copy(alpha = 1f), shape)
     if (!LocalAdvancedMaterialEnabled.current || backdrop == null || !isRuntimeShaderSupported()) {
         return background(fill.copy(alpha = alpha), shape)
     }
@@ -183,6 +239,27 @@ internal fun Modifier.drawAppGlassBackdrop(
     layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
     onDrawSurface: (DrawScope.() -> Unit)? = null,
 ): Modifier {
+    val aliveSettings = rememberAliveMaterialSettings()
+    if (usesAliveGlass()) {
+        val aliveOutline = shape()
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val aliveDark = MiuixTheme.colorScheme.surface.luminance() < .5f
+        return aliveSurface(
+            backdrop = backdrop,
+            shape = aliveOutline,
+            radius = { size -> aliveOutline.aliveCornerRadiusPx(size, density) },
+            dark = aliveDark,
+            accent = MiuixTheme.colorScheme.primary,
+            material = aliveSettings.material(),
+            fallback = MiuixTheme.colorScheme.surfaceContainer,
+        )
+    }
+    if (usesSolidGlass()) {
+        val solidOutline = shape()
+        return background(MiuixTheme.colorScheme.surfaceContainer, solidOutline)
+            .clip(solidOutline)
+            .drawBehind { onDrawSurface?.invoke(this) }
+    }
     if (!usesHyperGlass()) {
         return drawLiquidGlassBackdrop(
             backdrop = backdrop,
@@ -209,6 +286,27 @@ internal fun Modifier.drawAppGlassPlainBackdrop(
     effects: BackdropEffectScope.() -> Unit,
     onDrawSurface: DrawScope.() -> Unit,
 ): Modifier {
+    val aliveSettings = rememberAliveMaterialSettings()
+    if (usesAliveGlass()) {
+        val aliveOutline = shape()
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val aliveDark = MiuixTheme.colorScheme.surface.luminance() < .5f
+        return aliveSurface(
+            backdrop = backdrop,
+            shape = aliveOutline,
+            radius = { size -> aliveOutline.aliveCornerRadiusPx(size, density) },
+            dark = aliveDark,
+            accent = MiuixTheme.colorScheme.primary,
+            material = aliveSettings.material(),
+            fallback = MiuixTheme.colorScheme.surfaceContainer,
+        ).clip(aliveOutline).drawBehind(onDrawSurface)
+    }
+    if (usesSolidGlass()) {
+        val solidOutline = shape()
+        return background(MiuixTheme.colorScheme.surfaceContainer, solidOutline)
+            .clip(solidOutline)
+            .drawBehind(onDrawSurface)
+    }
     if (usesSoftGlass()) {
         return softGlassSurface(backdrop, shape(), highlight = false, shadow = null, onDrawSurface = onDrawSurface)
     }
@@ -239,7 +337,7 @@ internal fun AuraCapsuleGlassFloatingToolbar(
     val capsuleShape = remember {
         GlassShape(CornerSize(50), CornerSize(50), CornerSize(50), CornerSize(50))
     }
-    if (usesHyperGlass()) {
+    if (usesHyperGlass() && !usesSolidGlass()) {
         GlassFloatingToolbar(
             modifier = modifier,
             backdrop = rememberMiuixBackdropFromKyant(backdrop),

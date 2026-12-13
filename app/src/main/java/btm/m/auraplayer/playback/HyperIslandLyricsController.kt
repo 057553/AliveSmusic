@@ -335,7 +335,7 @@ class HyperIslandLyricsController(
         }
 
         val sampleMain = tr("island_lyrics_sample_line", "风吹过夏夜的星海，旋律在此刻停驻")
-        val sampleSub = tr("island_lyrics_sample_sub", "Aura Player · 超级岛歌词预览")
+        val sampleSub = tr("island_lyrics_sample_sub", "AliveSmusic · 超级岛歌词预览")
 
         val summaryText = resolveSummaryText(config, song, activeLine) ?: sampleMain
         val expandedTitle = activeLine?.text?.takeIf { it.isNotBlank() }
@@ -528,9 +528,9 @@ class HyperIslandLyricsController(
         val progressBucket = if (usesProgressUi) (progressPercent / 2) * 2 else 0
 
         val summaryText = resolveSummaryText(config, song, activeLine)
-            ?: song.title.ifBlank { "Aura Player" }
+            ?: song.title.ifBlank { "AliveSmusic" }
         val expandedTitle = activeLine?.text?.takeIf { it.isNotBlank() }
-            ?: song.title.ifBlank { "Aura Player" }
+            ?: song.title.ifBlank { "AliveSmusic" }
         val expandedContent = resolveExpandedContent(config, song, activeLine)
             ?: formatTrackSubtitle(song)
         val shortTitle = song.title.ifBlank { "Aura" }
@@ -763,7 +763,7 @@ class HyperIslandLyricsController(
             artist.isNotEmpty() && title.isNotEmpty() -> "$artist · $title"
             artist.isNotEmpty() -> artist
             title.isNotEmpty() -> title
-            else -> "Aura Player"
+            else -> "AliveSmusic"
         }
     }
 

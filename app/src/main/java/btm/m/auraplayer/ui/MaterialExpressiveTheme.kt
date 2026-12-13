@@ -52,6 +52,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
@@ -113,11 +114,15 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import btm.m.auraplayer.AuraApplication
 import btm.m.auraplayer.data.Appearance
+import btm.m.auraplayer.data.AppGlassMaterial
 import btm.m.auraplayer.data.ColorExtractionMode
 import btm.m.auraplayer.ui.navigation.DampedDragAnimation
 import btm.m.auraplayer.ui.navigation.HostTab
+import btm.m.auraplayer.ui.navigation.NavigationMaterialSettings
 import btm.m.auraplayer.ui.navigation.NavigationScaleSettings
+import btm.m.auraplayer.ui.navigation.NavigationStyle
 import btm.m.auraplayer.ui.player.PlayerExpressiveColors
 import btm.m.auraplayer.ui.player.rememberSmoothArtworkColorSeed
 import com.materialkolor.dynamiccolor.ColorSpec
@@ -504,6 +509,10 @@ internal fun ProvideAuraAppTheme(
     content: @Composable () -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val app = context.applicationContext as AuraApplication
+    val navigationMaterials by app.navigationMaterial.state.collectAsState()
+    val softGlassRecipe = navigationMaterials[NavigationStyle.HYPER_OS]
+        ?: NavigationMaterialSettings.defaults(NavigationStyle.HYPER_OS)
     val systemSeed = MonetTones.seedOf(context).takeIf { it != 0 }
         ?: context.getColor(android.R.color.system_accent1_500)
     val coverSeed = if (settings.dynamicColorEnabled && settings.color == "cover") {
@@ -555,8 +564,9 @@ internal fun ProvideAuraAppTheme(
     }
     CompositionLocalProvider(
         LocalDensity provides density,
-        LocalAdvancedMaterialEnabled provides !settings.disableAdvancedMaterial,
+        LocalAdvancedMaterialEnabled provides (!settings.disableAdvancedMaterial && settings.appGlassMaterial != AppGlassMaterial.SOLID),
         LocalAppGlassMaterial provides settings.appGlassMaterial,
+        LocalSoftGlassNavigationMaterial provides softGlassRecipe,
         LocalLiquidGlassVersion provides settings.liquidGlassVersion,
         LocalAdaptIrregularCovers provides settings.adaptIrregularCovers,
         LocalAuraColorStyle provides colorStyle,
@@ -1228,6 +1238,7 @@ internal fun MaterialExpressiveSegmentedTabs(
                 val isSelected = index == selected
                 val interactionSource = remember { MutableInteractionSource() }
                 val pressed by interactionSource.collectIsPressedAsState()
+                val pressScaleModifier = Modifier.pressScale(interactionSource, pressedScale = .96f)
                 val bgColor by animateColorAsState(
                     targetValue = if (isSelected) scheme.primary else Color.Transparent,
                     animationSpec = m3ExpressiveEffectsSpring(),
@@ -1245,9 +1256,10 @@ internal fun MaterialExpressiveSegmentedTabs(
                 )
                 Box(
                     modifier = (if (scrollable) Modifier else Modifier.weight(1f))
+                        .then(pressScaleModifier)
                         .clip(RoundedCornerShape(itemCorner))
                         .background(bgColor)
-                        .clickable(interactionSource = interactionSource, indication = androidx.compose.foundation.LocalIndication.current, role = Role.Tab) {
+                        .clickable(interactionSource = interactionSource, indication = null, role = Role.Tab) {
                             if (!isSelected) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelected(index)
                         }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,10 +28,12 @@ import androidx.compose.ui.draw.blur as contentBlur
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -50,6 +53,8 @@ import btm.m.auraplayer.data.SearchSettingsConfig
 import btm.m.auraplayer.ui.navigation.InteractiveHighlight
 import btm.m.auraplayer.ui.navigation.DampedDragAnimation
 import btm.m.auraplayer.ui.navigation.NavigationMaterial
+import btm.m.auraplayer.ui.navigation.LocalCouiChromeBackdrop
+import btm.m.auraplayer.ui.navigation.couiChromeSurface
 import btm.m.auraplayer.ui.navigation.NavigationStyle
 import btm.m.auraplayer.ui.navigation.HyperOsGlassSearchButton
 import com.kyant.backdrop.Backdrop
@@ -95,9 +100,7 @@ internal data class HomeSearchResult(
     val onClick: () -> Unit,
 )
 
-private data class SearchResultsState(val query: String, val searching: Boolean, val results: List<HomeSearchResult>) {
-    val contentKey = Triple(query, searching, results.map { it.key })
-}
+private data class SearchResultsState(val query: String, val searching: Boolean, val results: List<HomeSearchResult>)
 
 internal fun searchBackgroundOpacity(opacityPercent: Int): Float {
     val defaultOpacity = .26f
@@ -128,6 +131,8 @@ internal fun HomeSearchOverlay(
     autoFocus: Boolean = true,
     emptyHint: String? = null,
     searchHistory: List<String> = emptyList(),
+    suggestions: List<String> = emptyList(),
+    onSelectSuggestion: (String) -> Unit = {},
     onSubmitQuery: () -> Unit = {},
     onSelectHistory: (String) -> Unit = {},
     onRemoveHistory: (String) -> Unit = {},
@@ -169,14 +174,12 @@ internal fun HomeSearchOverlay(
     }
     val resultsBackdrop = rememberLayerBackdrop()
     val foregroundBackdrop = rememberCombinedBackdrop(base, resultsBackdrop)
-    val headerBlur = 3.6.dp * config.fullScreenBlurScale
-    val deviceCorner = rememberBottomScreenCornerRadius(0.dp, android.view.RoundedCorner.POSITION_BOTTOM_RIGHT)
+    val headerBlur = 7.2.dp * config.fullScreenBlurScale
     BoxWithConstraints(
         Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow() }
             .semantics { paneTitle = searchTitle },
     ) {
         val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val fieldTop = topInset + 64.dp
         val filterRows = (if (showScopeTabs) 1 else 0) + (if (showCategoryTabs) 1 else 0)
         val filtersHeight = when {
@@ -186,19 +189,20 @@ internal fun HomeSearchOverlay(
         }
         val resultsTop = fieldTop + 76.dp + filtersHeight
         val resultsFadeEnd = resultsTop - 4.dp
-        val fieldWidth = minOf(maxWidth - 32.dp, 560.dp)
-        val fieldLeft = (maxWidth - fieldWidth) / 2
         val source = anchorInWindow.translate(-origin)
         val buttonSize = with(density) { source.minDimension.toDp() }
-        // Same concentric-radius rule as the contributor card, applied to a circle.
-        // Preserve a safe inset when the window has square corners or no corner metadata.
-        val cornerInset = maxOf(18.dp, navInset, deviceCorner - buttonSize / 2)
-        val targetLeft = maxWidth - cornerInset - buttonSize
-        val targetTop = maxHeight - cornerInset - buttonSize
+        // 「取消」停在搜索框右侧的右上角：搜索框让出按钮宽度，两者同一行。
+        val fieldMargin = 16.dp
+        val buttonGap = 8.dp
+        val fieldWidth = minOf(maxWidth - fieldMargin * 2 - buttonSize - buttonGap, 560.dp)
+        val fieldLeft = maxWidth - fieldMargin - buttonSize - buttonGap - fieldWidth
+        val targetLeft = fieldLeft + fieldWidth + buttonGap
+        val fieldHeight = 56.dp
+        val targetTop = fieldTop + (fieldHeight - buttonSize) / 2
         val sourceLeft = with(density) { source.center.x.toDp() } - buttonSize / 2
         val sourceTop = with(density) { source.center.y.toDp() } - buttonSize / 2
         Box(Modifier.fillMaxSize()
-            .background(backgroundTint)
+            .drawBehind { drawRect(backgroundTint) }
             .clickable(enabled = interactionEnabled, interactionSource = null, indication = null, onClick = onDismiss)
             .clearAndSetSemantics {})
         // The scroll viewport starts at the screen top. Padding sets the initial position;
@@ -226,26 +230,42 @@ internal fun HomeSearchOverlay(
             .layerBackdrop(resultsBackdrop)) {
             AnimatedContent(
                 targetState = resultsState,
-                contentKey = { it.contentKey },
+                // Only animate real phase changes. Typing updates the same phase
+                // constantly; re-running the old query+results key animated the
+                // whole list on every keystroke and was the main source of lag.
+                contentKey = {
+                    when {
+                        it.query.isBlank() -> "idle"
+                        it.searching -> "searching"
+                        it.results.isEmpty() -> "empty"
+                        else -> "results"
+                    }
+                },
                 modifier = Modifier.fillMaxSize(),
                 transitionSpec = {
-                    (fadeIn(tween(260)) + slideInVertically(tween(320, easing = FastOutSlowInEasing)) { with(density) { 18.dp.roundToPx() } })
-                        .togetherWith(fadeOut(tween(180)) + slideOutVertically(tween(240, easing = FastOutSlowInEasing)) { with(density) { -8.dp.roundToPx() } })
-                        .using(SizeTransform(clip = false))
+                    fadeIn(tween(170)) togetherWith fadeOut(tween(120))
                 }, label = "searchResults",
             ) { snapshot ->
                 val listState = rememberLazyListState()
-                val resultBlur by transition.animateFloat(transitionSpec = { tween(260) }, label = "searchResultBlur") {
-                    if (it == EnterExitState.Visible) 0f else 6f
-                }
                 LazyColumn(
-                    Modifier.fillMaxSize().imePadding().contentBlur(resultBlur.dp),
+                    Modifier.fillMaxSize().imePadding(),
                     state = listState,
                     userScrollEnabled = expanded && contentAlpha > .98f,
                     contentPadding = PaddingValues(start = fieldLeft, end = fieldLeft,
                         top = resultsTop, bottom = 144.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    if (snapshot.query.isNotBlank() && suggestions.isNotEmpty() && !snapshot.searching) {
+                        item("suggestions") {
+                            SearchGlassCard(base, navigationStyle, material, dark, colorStyle) {
+                                SearchSuggestionSection(
+                                    suggestions = suggestions,
+                                    enabled = interactionEnabled && expanded && contentAlpha > .98f,
+                                    onSelect = onSelectSuggestion,
+                                )
+                            }
+                        }
+                    }
                     if (snapshot.searching && snapshot.query.isNotBlank()) {
                         item("searching") {
                             SearchGlassCard(base, navigationStyle, material, dark, colorStyle) {
@@ -280,7 +300,7 @@ internal fun HomeSearchOverlay(
                             }
                         }
                     } else if (!snapshot.searching) items(snapshot.results, key = { it.key }) { result ->
-                        SearchGlassCard(base, navigationStyle, material, dark, colorStyle) {
+                        SearchGlassCard(base, navigationStyle, material, dark, colorStyle, plain = true) {
                             SearchResultPreference(
                                 result = result,
                                 enabled = interactionEnabled && (enabled || !result.requiresService) && expanded && contentAlpha > .98f && snapshot.query == query,
@@ -336,10 +356,9 @@ internal fun HomeSearchOverlay(
         NavigationAppSearchField(
             query = query, onQueryChange = onQueryChange,
             modifier = Modifier.offset(fieldLeft, fieldTop).width(fieldWidth)
-                .searchContentMotion(contentAlpha)
-                .searchGlass(foregroundBackdrop, RoundedCornerShape(50), surface, navigationStyle, material, dark, colorStyle),
+                .searchContentMotion(contentAlpha),
             hint = tr("category_search_placeholder", "搜索歌曲、艺术家或专辑"),
-            floating = false, drawSurface = false,
+            floating = false, drawSurface = true, surfaceBackdrop = foregroundBackdrop,
             requestFocus = autoFocus && interactionEnabled && expanded && progress > .96f,
             enabled = interactionEnabled && expanded && progress > .96f,
             onSubmit = onSubmitQuery,
@@ -351,21 +370,68 @@ internal fun HomeSearchOverlay(
         // Render it last so both its background and icon stay above every card.
         val buttonMotion = searchPhase(progress, 0f, 1f)
         val transitionBlur = sin(PI.toFloat() * progress).coerceAtLeast(0f)
+        val buttonLeft = sourceLeft + (targetLeft - sourceLeft) * buttonMotion
+        val buttonTop = sourceTop + (targetTop - sourceTop) * buttonMotion
+        // Draw the elevation at the overlay root, above the field and below the button.
+        // The glass button records its own layer and can swallow a child shadow; a
+        // sibling canvas keeps the falloff on screen exactly like the navigation bar.
+        SearchButtonShadow(buttonLeft, buttonTop, buttonSize, dark)
         SearchRoundButton(
             backdrop = foregroundBackdrop, size = buttonSize, primary = primaryButton, navigationStyle = navigationStyle,
             miuixBackdrop = if (navigationStyle == NavigationStyle.HYPER_OS.preferenceValue && config.material == SearchMaterial.FOLLOW_GLOBAL) {
                 rememberMiuixBackdropFromKyant(foregroundBackdrop)
             } else null,
             useSearchMaterial = config.material != SearchMaterial.FOLLOW_GLOBAL,
+            forceSoftSurface = LocalAdvancedMaterialEnabled.current,
+            drawShadow = false,
             closeProgress = searchPhase(progress, .15f, .85f),
             motionAlpha = 1f - .25f * transitionBlur,
             motionBlur = (transitionBlur * 4f).dp,
-            modifier = Modifier.offset(
-                sourceLeft + (targetLeft - sourceLeft) * buttonMotion,
-                sourceTop + (targetTop - sourceTop) * buttonMotion,
-            ),
+            modifier = Modifier.offset(buttonLeft, buttonTop),
             enabled = interactionEnabled && expanded, onClick = onDismiss,
         )
+    }
+}
+
+@Composable
+private fun SearchSuggestionSection(
+    suggestions: List<String>,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Text(
+            tr("search_suggestion_title", "搜索建议"),
+            modifier = Modifier.padding(start = 20.dp, end = 16.dp, bottom = 4.dp),
+            style = MiuixTheme.textStyles.footnote1,
+            color = colors.onSurfaceVariantSummary,
+        )
+        suggestions.take(8).forEach { term ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = enabled) { onSelect(term) }
+                    .padding(start = 20.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    MiuixIcons.Symbol.Search.toImageVector(),
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = colors.onSurfaceVariantSummary.copy(alpha = if (enabled) .8f else .38f),
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    term,
+                    modifier = Modifier.weight(1f),
+                    style = MiuixTheme.textStyles.body2,
+                    color = colors.onSurface.copy(alpha = if (enabled) 1f else .38f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -530,6 +596,91 @@ private fun Modifier.searchContentMotion(alpha: Float): Modifier =
     graphicsLayer { this.alpha = alpha; translationY = (1f - alpha) * 18.dp.toPx() }
         .contentBlur(((1f - alpha) * 6f).dp)
 
+/** A real soft halo behind the action button. Compose's shadow is sometimes lost
+ * inside the glass save-layer, so this paints the falloff explicitly in the
+ * padded layer that already exists for unbounded blur. */
+/** Gives the HyperOS/glass icon button the same padded, non-clipped shadow
+ * stage as the regular search surface. */
+@Composable
+private fun SearchActionShadowHost(
+    size: Dp,
+    dark: Boolean,
+    modifier: Modifier,
+    drawShadow: Boolean = true,
+    content: @Composable (Modifier) -> Unit,
+) {
+    val shadow = if (drawShadow) {
+        Modifier.shadow(
+            elevation = 16.dp,
+            shape = CircleShape,
+            clip = false,
+            ambientColor = Color.Black.copy(alpha = if (dark) .42f else .20f),
+            spotColor = Color.Black.copy(alpha = if (dark) .52f else .28f),
+        )
+    } else Modifier
+    Box(modifier.requiredSize(size).then(shadow), contentAlignment = Alignment.Center) {
+        content(Modifier.matchParentSize())
+    }
+}
+
+/**
+ * Bottom-bar-style elevation for the circular search / close button.
+ *
+ * Uses the exact same tight recipe as the soft navigation bar: a 2dp circular
+ * shadow on a real-size sibling. The previous radial canvas halo spread far
+ * beyond the button and read as a dirty grey cloud, especially over the dimmed
+ * search backdrop.
+ */
+@Composable
+internal fun SearchOrbElevation(
+    left: Dp,
+    top: Dp,
+    size: Dp,
+    dark: Boolean,
+    elevation: Dp = 6.dp,
+) {
+    val shadowColor = Color.Black.copy(alpha = if (dark) .16f else .075f)
+    val density = LocalDensity.current
+    val blurPx = with(density) { (elevation * 0.52f).toPx() }
+    val buttonRadiusPx = with(density) { size.toPx() / 2f }
+    val offsetY = with(density) { 1.dp.toPx() }
+    // A slightly larger sibling gives the falloff room to breathe; drawing it on a
+    // button-sized node clips the outer edge back into a hard circle.
+    val padding = (elevation * 0.9f) + 2.dp
+    Box(
+        Modifier
+            .offset(x = left - padding, y = top - padding)
+            .size(size + padding * 2)
+            // Compose's coloured elevation can leave a rectangular layer edge on some
+            // devices. Paint a tight circular falloff instead: it hugs the button and
+            // cannot spread into the dirty cloud seen in the screenshots.
+            .drawBehind {
+                val c = center + Offset(0f, offsetY)
+                val outer = buttonRadiusPx + blurPx
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0f to shadowColor,
+                            0.86f to shadowColor,
+                            1f to Color.Transparent,
+                        ),
+                        center = c,
+                        radius = outer,
+                    ),
+                    radius = outer,
+                    center = c,
+                )
+            },
+    )
+}
+
+/** Bottom-bar-style floating shadow, painted as a sibling above the field. */
+@Composable
+private fun SearchButtonShadow(left: Dp, top: Dp, size: Dp, dark: Boolean) {
+    // Slightly tighter than the home orb: this sits over a dimmed backdrop.
+    SearchOrbElevation(left = left, top = top, size = size, dark = dark, elevation = 4.dp)
+}
+
 /** Fixed square measurement and one circular surface for every search/close action. */
 @Composable
 internal fun SearchRoundButton(
@@ -546,46 +697,56 @@ internal fun SearchRoundButton(
     motionBlur: Dp = 0.dp,
     miuixBackdrop: MiuixBackdrop? = null,
     useSearchMaterial: Boolean = false,
+    forceSoftSurface: Boolean = false,
+    drawShadow: Boolean = true,
     onClick: () -> Unit,
 ) {
-    if (!useSearchMaterial && navigationStyle == NavigationStyle.HYPER_OS.preferenceValue) {
-        HyperOsGlassSearchButton(
-            backdrop = miuixBackdrop,
-            size = size,
-            closeProgress = closeProgress,
-            modifier = modifier,
-            enabled = enabled,
-            motionAlpha = motionAlpha,
-            motionBlur = motionBlur,
-            onClick = onClick,
-        )
+    if (!forceSoftSurface && !useSearchMaterial && navigationStyle == NavigationStyle.HYPER_OS.preferenceValue) {
+        val hostDark = MiuixTheme.colorScheme.surface.luminance() < .5f
+        SearchActionShadowHost(size, hostDark, modifier, drawShadow) { buttonModifier ->
+            HyperOsGlassSearchButton(
+                backdrop = miuixBackdrop,
+                size = size,
+                closeProgress = closeProgress,
+                modifier = buttonModifier,
+                enabled = enabled,
+                motionAlpha = motionAlpha,
+                motionBlur = motionBlur,
+                onClick = onClick,
+            )
+        }
         return
     }
     val chromeStyle = resolveBottomBarChromeUiStyle(navigationStyle)
-    if (!useSearchMaterial && iconRes == null && chromeStyle == AppUiStyle.ONE) {
-        OneUiSearchButton(
-            size = size,
-            primary = primary,
-            closeProgress = closeProgress,
-            icon = icon,
-            modifier = modifier,
-            enabled = enabled,
-            motionAlpha = motionAlpha,
-            onClick = onClick,
-        )
+    val branchDark = MiuixTheme.colorScheme.surface.luminance() < .5f
+    if (!forceSoftSurface && !useSearchMaterial && iconRes == null && chromeStyle == AppUiStyle.ONE) {
+        SearchActionShadowHost(size, branchDark, modifier, drawShadow) { buttonModifier ->
+            OneUiSearchButton(
+                size = size,
+                primary = primary,
+                closeProgress = closeProgress,
+                icon = icon,
+                modifier = buttonModifier,
+                enabled = enabled,
+                motionAlpha = motionAlpha,
+                onClick = onClick,
+            )
+        }
         return
     }
-    if (!useSearchMaterial && iconRes == null && chromeStyle == AppUiStyle.MATERIAL) {
-        MaterialExpressiveSearchButton(
-            size = size,
-            primary = primary,
-            closeProgress = closeProgress,
-            icon = icon,
-            modifier = modifier,
-            enabled = enabled,
-            motionAlpha = motionAlpha,
-            onClick = onClick,
-        )
+    if (!forceSoftSurface && !useSearchMaterial && iconRes == null && chromeStyle == AppUiStyle.MATERIAL) {
+        SearchActionShadowHost(size, branchDark, modifier, drawShadow) { buttonModifier ->
+            MaterialExpressiveSearchButton(
+                size = size,
+                primary = primary,
+                closeProgress = closeProgress,
+                icon = icon,
+                modifier = buttonModifier,
+                enabled = enabled,
+                motionAlpha = motionAlpha,
+                onClick = onClick,
+            )
+        }
         return
     }
     val material = rememberModuleNavigationMaterial(navigationStyle)
@@ -602,7 +763,7 @@ internal fun SearchRoundButton(
     })
     val scope = rememberCoroutineScope()
     val drag = remember(scope) {
-        DampedDragAnimation(scope, 0f, -1f..1f, .001f, 1f, 1.08f,
+        DampedDragAnimation(scope, 0f, -1f..1f, .001f, 1f, 1.1f,
             onDragStopped = { animateToValue(0f) },
             onDrag = { size, amount -> updateValue((targetValue + amount.x / size.width.coerceAtLeast(1)).coerceIn(-1f, 1f)) })
     }
@@ -622,25 +783,32 @@ internal fun SearchRoundButton(
         else -> (if (dark) Color.Black else Color(0xFFF5F5F5))
             .copy(alpha = if (harmony) { if (dark) .36f else .48f } else { if (dark) .30f else .42f })
     }
+    val couiChrome = LocalCouiChromeBackdrop.current != null && android.os.Build.VERSION.SDK_INT >= 34
     val surfaceTransform: GraphicsLayerScope.() -> Unit = {
         scaleX = drag.scaleX
         scaleY = drag.scaleY
         translationX = drag.value * 5.dp.toPx()
     }
     @Composable
-    fun buttonSurface(glassBackdrop: Backdrop): Modifier = if (useSearchMaterial) {
+    fun buttonSurface(glassBackdrop: Backdrop): Modifier = if (couiChrome) {
+        Modifier.couiChromeSurface(CircleShape, dark, interactive = true)
+    } else if (forceSoftSurface && LocalAdvancedMaterialEnabled.current && isRuntimeShaderSupported()) {
+        Modifier.graphicsLayer(surfaceTransform).searchGlass(
+            backdrop, CircleShape,
+            if (primary) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.surfaceContainer,
+            navigationStyle, material, dark,
+            LocalAppInterfaceStyle.current == AppInterfaceStyle.COLOR,
+            shadow = null,
+        )
+    } else if (useSearchMaterial) {
         Modifier.graphicsLayer(surfaceTransform).searchGlass(
             backdrop, CircleShape, MiuixTheme.colorScheme.surfaceContainer, navigationStyle, material, dark,
             LocalAppInterfaceStyle.current == AppInterfaceStyle.COLOR,
-        )
-    } else if (style == NavigationStyle.SOFT_GLASS) {
-        Modifier.softGlassSurface(
-            backdrop = backdrop,
-            shape = CircleShape,
-            fill = if (primary) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.surfaceContainer,
-            layerBlock = surfaceTransform,
-            dark = dark,
-            navigationMaterial = material,
+            shadow = if (drawShadow) {
+                { SearchMaterialTokens.shadow(SearchMaterialTokens.Button, dark) }
+            } else {
+                null
+            },
         )
     } else if (useEffects) Modifier.drawLiquidGlassBackdrop(
         backdrop = glassBackdrop, shape = { CircleShape },
@@ -656,21 +824,32 @@ internal fun SearchRoundButton(
                 depthEffect = !liquid, chromaticAberration = material.dispersion ?: false)
         },
         highlight = { Highlight.Default.copy(alpha = highlightAlpha) },
-        shadow = { Shadow.Default }, innerShadow = null,
+        shadow = if (drawShadow) ({ Shadow.Default }) else null, innerShadow = null,
         layerBlock = surfaceTransform,
         onDrawSurface = { drawRect(baseTint.copy(alpha = material.alpha(baseTint.alpha))) },
     ) else Modifier.background(baseTint, CircleShape)
-    val outerShadow = if (floating && !useSearchMaterial) Modifier.shadow(
-        elevation = 6.dp, shape = CircleShape, clip = false,
-        ambientColor = Color.Black.copy(alpha = .35f), spotColor = Color.Black.copy(alpha = .35f),
-    ) else Modifier
+    // The explicit halo above is the single source of the button shadow. Keeping a
+    // second Modifier.shadow here produced an almost invisible rectangular edge.
+    val outerShadow = Modifier
     val iconColor = if (primary) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface
     val iconBlur = sin(PI.toFloat() * closeProgress).coerceAtLeast(0f) * 5f
     // Unbounded blur still records its input within the layer's rectangular bounds.
     // Reserve space BEFORE that recording for Shadow.Default (24dp blur, 4dp offset)
     // and the animated blur. Keep the measured anchor and interactive circle unchanged.
     val shadowSpace = 64.dp
-    Box(modifier.requiredSize(size)) {
+    // Draw a real circular elevation on the measured 48-52dp node. Applying
+    // Modifier.shadow to the padded/blurred layer turns its square bounds into
+    // a large rectangular smear, which was the visible bug on the home bar.
+    val buttonShadow = if (drawShadow) {
+        Modifier.shadow(
+            elevation = 16.dp,
+            shape = CircleShape,
+            clip = false,
+            ambientColor = Color.Black.copy(alpha = if (dark) .42f else .20f),
+            spotColor = Color.Black.copy(alpha = if (dark) .52f else .28f),
+        )
+    } else Modifier
+    Box(modifier.requiredSize(size).then(buttonShadow)) {
         val glassBackdrop = if (!useSearchMaterial && liquid && usesMochiGlass(followAppGlassMaterial = false)) {
             NavigationBlurredBackdrop(backdrop, material.blur, size, size, Modifier.matchParentSize())
         } else backdrop
@@ -708,7 +887,19 @@ private fun Modifier.searchGlass(
     material: NavigationMaterial,
     dark: Boolean,
     colorStyle: Boolean,
+    shadow: (() -> Shadow?)? = { SearchMaterialTokens.shadow(SearchMaterialTokens.Card, dark) },
 ): Modifier {
+    if (LocalAdvancedMaterialEnabled.current && isRuntimeShaderSupported()) {
+        return softGlassSurface(
+            backdrop = backdrop,
+            shape = shape,
+            fill = surfaceColor,
+            dark = dark,
+            navigationMaterial = material,
+            shadow = shadow,
+        )
+    }
+    Modifier.aliveAwareGlassSurface(backdrop, shape, surfaceColor)?.let { return it }
     if (usesHyperGlass()) return hyperGlassSurface(backdrop, shape)
     if (usesSoftGlass()) return softGlassSurface(backdrop, shape, fill = surfaceColor, dark = dark)
     if (navigationStyle == "material") {
@@ -747,15 +938,39 @@ private fun SearchGlassCard(
     material: NavigationMaterial,
     dark: Boolean,
     colorStyle: Boolean,
+    plain: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val useUiStyle = !usesHyperGlass() && !usesSoftGlass()
+    if (plain) {
+        val shape = RoundedCornerShape(18.dp)
+        Card(
+            modifier = Modifier.fillMaxWidth()
+                .materialSurfaceShadow(
+                    shape,
+                    SearchMaterialTokens.shadow(SearchMaterialTokens.Card, dark),
+                    material.shadowScale(),
+                )
+                .border(0.8.dp, MiuixTheme.colorScheme.outline.copy(alpha = .12f), shape),
+            cornerRadius = 18.dp,
+            colors = CardDefaults.defaultColors(
+                color = MiuixTheme.colorScheme.surfaceContainer.copy(alpha = if (dark) .86f else .92f),
+            ),
+            content = content,
+        )
+        return
+    }
+    val useUiStyle = !LocalAdvancedMaterialEnabled.current && !usesHyperGlass() && !usesSoftGlass()
     if (useUiStyle && (navigationStyle == "one" || LocalAppUiStyle.current == AppUiStyle.ONE)) {
         val palette = rememberActiveOneUiPalette()
         val oneShape = RoundedCornerShape(OneUiCardRadius)
         Card(
             modifier = Modifier
                 .fillMaxWidth()
+                .materialSurfaceShadow(
+                    oneShape,
+                    SearchMaterialTokens.shadow(SearchMaterialTokens.Card, dark),
+                    material.shadowScale(),
+                )
                 .border(BorderStroke(0.75.dp, Color(palette.divider)), oneShape),
             cornerRadius = OneUiCardRadius,
             colors = CardDefaults.defaultColors(color = Color(palette.card)),
@@ -769,6 +984,11 @@ private fun SearchGlassCard(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
+                .materialSurfaceShadow(
+                    m3Shape,
+                    SearchMaterialTokens.shadow(SearchMaterialTokens.Card, dark),
+                    material.shadowScale(),
+                )
                 .border(BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = .28f)), m3Shape),
             cornerRadius = 24.dp,
             colors = CardDefaults.defaultColors(color = scheme.surfaceContainerLow),
@@ -782,7 +1002,13 @@ private fun SearchGlassCard(
         Offset(offset.x.coerceIn(0f, size.width), offset.y.coerceIn(0f, size.height))
     } }
     val surface = MiuixTheme.colorScheme.surfaceContainer
-    Card(modifier = Modifier.fillMaxWidth().searchGlass(backdrop, shape, surface, navigationStyle, material, dark, colorStyle)
+    Card(modifier = Modifier.fillMaxWidth()
+        .materialSurfaceShadow(
+            shape,
+            SearchMaterialTokens.shadow(SearchMaterialTokens.Card, dark),
+            material.shadowScale(),
+        )
+        .searchGlass(backdrop, shape, surface, navigationStyle, material, dark, colorStyle, shadow = null)
         .clip(shape).then(highlight.gestureModifier).then(highlight.modifier),
         cornerRadius = 22.5.dp, colors = CardDefaults.defaultColors(color = Color.Transparent), content = content)
 }

@@ -1,9 +1,12 @@
 package btm.m.auraplayer.playback
 
 import android.content.Context
+import btm.m.auraplayer.data.PROVIDER_KUGOU
+import btm.m.auraplayer.data.PROVIDER_QQ
 
 enum class StreamQuality(val level: String) { STANDARD("standard"), HIGHER("higher"), HIGH("exhigh"), LOSSLESS("lossless"), HIRES("hires"), SPATIAL("jyeffect"), SURROUND("sky"), DOLBY("dolby"), VIVID("vivid"), MASTER("jymaster") }
 enum class LyricTranslationSource { LLM, NETWORK }
+enum class NextTrackPreloadPolicy { OFF, WIFI_ONLY, WIFI_AND_CELLULAR }
 
 /** Kept separate from appearance/library preferences; shared with the playback service. */
 class PlaybackPreferences(context: Context) {
@@ -29,6 +32,18 @@ class PlaybackPreferences(context: Context) {
             ?: StreamQuality.STANDARD
         set(value) { prefs.edit().putString("qq_quality", value.level).apply() }
 
+    /** 酷狗音质：标准 128 / 高质 320 / 无损 flac 三档，默认标准。 */
+    var kugouQuality: StreamQuality
+        get() = StreamQuality.entries.firstOrNull { it.level == prefs.getString("kugou_quality", StreamQuality.STANDARD.level) }
+            ?: StreamQuality.STANDARD
+        set(value) { prefs.edit().putString("kugou_quality", value.level).apply() }
+
+    fun defaultQualityForProvider(provider: String): StreamQuality = when (provider) {
+        PROVIDER_QQ -> qqQuality
+        PROVIDER_KUGOU -> kugouQuality
+        else -> neteaseQuality
+    }
+
     fun defaultQualityFor(isQq: Boolean): StreamQuality = if (isQq) qqQuality else neteaseQuality
     /** Maximum stream quality allowed on metered (cellular) networks; null means follow [quality]. */
     var cellularQuality: StreamQuality?
@@ -46,6 +61,17 @@ class PlaybackPreferences(context: Context) {
     var audioCacheMaxMb: Int
         get() = prefs.getInt("audio_cache_max_mb", DEFAULT_AUDIO_CACHE_MAX_MB).coerceIn(512, 8192)
         set(value) { prefs.edit().putInt("audio_cache_max_mb", value.coerceIn(512, 8192)).apply() }
+    /** 播放失败时自动跳到下一首；默认开启，避免单曲故障卡住整个队列。 */
+    var autoSkipOnError: Boolean
+        get() = prefs.getBoolean("auto_skip_on_error", true)
+        set(value) { prefs.edit().putBoolean("auto_skip_on_error", value).apply() }
+
+    /** 下一首预加载策略；默认仅 Wi-Fi，避免移动网络下额外消耗流量。 */
+    var nextTrackPreload: NextTrackPreloadPolicy
+        get() = NextTrackPreloadPolicy.entries.firstOrNull {
+            it.name == prefs.getString("next_track_preload", NextTrackPreloadPolicy.WIFI_ONLY.name)
+        } ?: NextTrackPreloadPolicy.WIFI_ONLY
+        set(value) { prefs.edit().putString("next_track_preload", value.name).apply() }
 
     fun effectiveQuality(requested: StreamQuality, metered: Boolean): StreamQuality {
         if (!metered) return requested

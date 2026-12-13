@@ -20,11 +20,12 @@ import kotlin.math.ceil
 
 enum class ListeningSource(val key: String) {
     LOCAL("local"),
+    KUGOU("kugou"),
     NETEASE("netease"),
     QQ(PROVIDER_QQ);
 
     companion object {
-        val ALL_SET: Set<ListeningSource> = linkedSetOf(LOCAL, NETEASE, QQ)
+        val ALL_SET: Set<ListeningSource> = linkedSetOf(LOCAL, NETEASE, QQ, KUGOU)
 
         fun fromKey(raw: String?): ListeningSource? = entries.firstOrNull { it.key == raw }
     }
@@ -59,7 +60,11 @@ data class ListeningProfileRecord(
     val timestampMs: Long,
 ) {
     fun toSong(): Song = Song(
-        id = songId,
+        id = if (source == ListeningSource.KUGOU) {
+            songKey.substringAfterLast(':').hashCode().toLong()
+        } else {
+            songId
+        },
         title = title,
         artist = artist,
         album = album,
@@ -69,7 +74,11 @@ data class ListeningProfileRecord(
         uri = uri,
         artwork = artwork,
         cloud = source != ListeningSource.LOCAL,
-        provider = if (source == ListeningSource.QQ) PROVIDER_QQ else "",
+        provider = when (source) {
+            ListeningSource.KUGOU -> PROVIDER_KUGOU
+            ListeningSource.QQ -> PROVIDER_QQ
+            else -> ""
+        },
         albumRemoteId = albumRemoteId,
     )
 }
@@ -135,6 +144,15 @@ class ListeningProfileStore(private val storageFile: File) {
         }
         revision++
         return id
+    }
+
+    /** Most recently played distinct tracks, newest first. */
+    fun recentSongs(limit: Int = 100): List<Song> = synchronized(lock) {
+        ensureLoadedLocked()
+        entries.asReversed()
+            .distinctBy { it.songKey }
+            .take(limit.coerceIn(1, 300))
+            .map { it.toSong() }
     }
 
     fun allRecords(): List<ListeningProfileRecord> = synchronized(lock) {
@@ -291,8 +309,14 @@ internal object ListeningProfileAggregator {
         val trackedNeteaseTimes = HashMap<Long, MutableList<Long>>()
         val trackedLocalCounts = HashMap<String, Int>()
         for (record in profileRecords) {
-            if (record.source !in activeSources) continue
-            merged += record
+            // 早期版本把酷狗播放记到了 NETEASE 名下，切到 KUGOU 后把这类记录一并算进来，历史时长不断档。
+            val effectiveSource = if (record.source == ListeningSource.NETEASE && ListeningSource.KUGOU in activeSources && ListeningSource.NETEASE !in activeSources) {
+                ListeningSource.KUGOU
+            } else {
+                record.source
+            }
+            if (effectiveSource !in activeSources) continue
+            merged += if (effectiveSource != record.source) record.copy(source = effectiveSource) else record
             if (record.source == ListeningSource.NETEASE && record.songId > 0L) {
                 trackedNeteaseTimes.getOrPut(record.songId) { mutableListOf() }.add(record.timestampMs)
             } else if (record.source == ListeningSource.LOCAL) {

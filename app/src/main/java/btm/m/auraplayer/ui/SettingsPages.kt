@@ -7,7 +7,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -31,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.data.BottomNavigationTab
 import btm.m.auraplayer.data.CloudAccount
@@ -48,8 +52,9 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Audio
 import top.yukonga.miuix.kmp.icon.symbol.Camera1
 import top.yukonga.miuix.kmp.icon.symbol.CloudFill
+import top.yukonga.miuix.kmp.icon.symbol.ExpandLess
+import top.yukonga.miuix.kmp.icon.symbol.ExpandMore1
 import top.yukonga.miuix.kmp.icon.symbol.Financial
-import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.MyDevice
 import top.yukonga.miuix.kmp.icon.symbol.PptNotes
 import top.yukonga.miuix.kmp.icon.symbol.RearScreen
@@ -63,6 +68,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Update
 import top.yukonga.miuix.kmp.icon.symbol.WeatherForecastPlay
 import top.yukonga.miuix.kmp.icon.symbol.Widget
 import top.yukonga.miuix.kmp.symbol.toImageVector
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.roundToInt
 
@@ -112,8 +118,13 @@ fun SettingsPage(
         emptyList()
     }
 
+    val settingsBackground = if (MiuixTheme.colorScheme.surface.luminance() < .5f) {
+        Color(0xFF1C1C1E)
+    } else {
+        Color(0xFFF2F2F7)
+    }
     LazyColumn(
-        pageContentModifier().let { if (searchActive) it.imePadding() else it },
+        pageContentModifier().background(settingsBackground).let { if (searchActive) it.imePadding() else it },
         state = listState,
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -263,36 +274,12 @@ fun SettingsPage(
                     title = tr("desktop_widgets", "桌面小部件"),
                     startAction = iconSlot(MiuixIcons.Symbol.Widget.toImageVector(), hyperBlue),
                 ) { open("desktop_widget_settings") }
-                Preference(
-                    title = tr("cutout_ring", "挖孔光环"),
-                    startAction = iconSlot(MiuixIcons.Symbol.Camera1.toImageVector(), hyperYellow),
-                ) { open("cutout_ring") }
                 if (rearScreenSupported) {
                     Preference(
                         title = tr("rear_screen", "背屏"),
                         startAction = iconSlot(MiuixIcons.Symbol.RearScreen.toImageVector(), hyperGreen),
                     ) { open("rear_screen") }
                 }
-            }
-        }
-        item {
-            SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
-                Preference(
-                    title = tr("performance_monitor", "性能监控"),
-                    startAction = iconSlot(MiuixIcons.Symbol.SearchDevice.toImageVector(), hyperGreen),
-                ) { open("performance_monitor") }
-                Preference(
-                    title = tr("software_update", "软件更新"),
-                    startAction = iconSlot(MiuixIcons.Symbol.Update.toImageVector(), hyperBlue),
-                ) { open("software_update") }
-                Preference(
-                    title = tr("about", "关于"),
-                    startAction = iconSlot(MiuixIcons.Symbol.Info.toImageVector(), hyperGray),
-                ) { open("about") }
-                Preference(
-                    title = tr("donate", "捐赠"),
-                    startAction = iconSlot(MiuixIcons.Symbol.Financial.toImageVector(), hyperYellow),
-                ) { open("donate") }
             }
         }
     }
@@ -371,10 +358,65 @@ private fun SettingsEntryIcon(
 }
 
 @Composable
+private fun BottomNavOrderSection(model: AuraViewModel) {
+    val order = model.settings.value.visibleBottomNavigationTabs()
+    if (order.size < 2) return
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Preference(
+            tr("bottom_navigation_order", "导航栏顺序"),
+            order.joinToString(" · ") { bottomNavigationTabLabel(it) },
+        ) { expanded = !expanded }
+        AnimatedVisibility(expanded) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 10.dp)) {
+                order.forEachIndexed { index, tab ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(42.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            bottomNavigationTabLabel(tab),
+                            style = MiuixTheme.textStyles.body2,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OrderTextButton(tr("move_up", "上移"), enabled = index > 0) {
+                            model.updateSettings { it.copy(bottomNavigationOrder = it.moveBottomNavigationTab(tab, true)) }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        OrderTextButton(tr("move_down", "下移"), enabled = index < order.lastIndex) {
+                            model.updateSettings { it.copy(bottomNavigationOrder = it.moveBottomNavigationTab(tab, false)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OrderTextButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .height(28.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = if (enabled) 1f else .45f))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            fontSize = 12.sp,
+            color = MiuixTheme.colorScheme.primary,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
 internal fun InlineSettingControl(key: InlineSettingKey, model: AuraViewModel) {
     val value = model.settings.value
     val highlightId = when (key) {
-        InlineSettingKey.APP_GLASS_MATERIAL -> "app_glass_material"
         InlineSettingKey.LIQUID_GLASS_VERSION -> "liquid_glass_version"
         InlineSettingKey.SETTINGS_ICON_STYLE -> "settings_icon_style"
         InlineSettingKey.NAVIGATION_STYLE -> "navigation_style"
@@ -389,14 +431,6 @@ internal fun InlineSettingControl(key: InlineSettingKey, model: AuraViewModel) {
     }
     SettingsHighlightItem(highlightId) {
         when (key) {
-            InlineSettingKey.APP_GLASS_MATERIAL -> {
-                GlassDropdownPreference(
-                    tr("app_glass_material", "材质"),
-                    AppGlassMaterial.entries.map { it.label() },
-                    value.appGlassMaterial.ordinal,
-                    backdrop = LocalToolbarBackdrop.current,
-                ) { index -> model.updateSettings { it.copy(appGlassMaterial = AppGlassMaterial.entries[index]) } }
-            }
             InlineSettingKey.LIQUID_GLASS_VERSION -> {
                 GlassDropdownPreference(
                     tr("liquid_glass_version", "Liquid Glass 版本"),
@@ -421,17 +455,12 @@ internal fun InlineSettingControl(key: InlineSettingKey, model: AuraViewModel) {
             }
             InlineSettingKey.NAVIGATION_STYLE -> {
                 val navOptions = listOf(
-                    NavigationStyle.HYPER_OS_FLOATING to tr("nav_hyper", "HyperOS 悬浮导航栏"),
-                    NavigationStyle.SOFT_GLASS to tr("nav_soft_glass", "柔光玻璃导航栏"),
                     NavigationStyle.HYPER_OS to tr("nav_hyper_glass", "HyperOS 底部导航栏"),
-                    NavigationStyle.HARMONY_OS_FLOATING to tr("nav_harmony", "HarmonyOS 悬浮导航栏"),
                     NavigationStyle.LIQUID_GLASS to tr("nav_liquid", "液态玻璃导航栏"),
-                    NavigationStyle.MATERIAL to tr("nav_material", "Material 导航栏"),
-                    NavigationStyle.ONE to tr("nav_one", "One UI 导航栏"),
                 )
                 val navigation = NavigationStyle.fromPreference(value.navigation)
                 GlassDropdownPreference(
-                    tr("navigation_style", "底部导航栏样式"),
+                    tr("app_glass_material", "材质"),
                     navOptions.map { it.second },
                     navOptions.indexOfFirst { it.first == navigation },
                     backdrop = LocalToolbarBackdrop.current,
@@ -492,24 +521,27 @@ internal fun InlineSettingControl(key: InlineSettingKey, model: AuraViewModel) {
                 val tabs = BottomNavigationTab.entries
                 val tabLabels = tabs.map { bottomNavigationTabLabel(it) }
                 val selectedTabs = tabs.filter { it in value.bottomNavigationTabs }
-                GlassMultiSelectDropdownPreference(
-                    title = tr("bottom_navigation_content", "底部导航栏内容"),
-                    items = tabLabels,
-                    selectedIndices = selectedTabs.mapTo(mutableSetOf()) { it.ordinal },
-                    summaryText = selectedTabs.joinToString(" / ") { tabLabels[it.ordinal] },
-                    backdrop = LocalToolbarBackdrop.current,
-                    requireSelection = true,
-                ) { index ->
-                    val tab = tabs[index]
-                    val current = model.settings.value.bottomNavigationTabs
-                    val next = if (tab in current) current - tab else current + tab
-                    if (next.isNotEmpty()) model.updateSettings { it.copy(bottomNavigationTabs = next) }
+                Column(Modifier.fillMaxWidth()) {
+                    GlassMultiSelectDropdownPreference(
+                        title = tr("bottom_navigation_content", "底部导航栏内容"),
+                        items = tabLabels,
+                        selectedIndices = selectedTabs.mapTo(mutableSetOf()) { it.ordinal },
+                        summaryText = selectedTabs.joinToString(" / ") { tabLabels[it.ordinal] },
+                        backdrop = LocalToolbarBackdrop.current,
+                        requireSelection = true,
+                    ) { index ->
+                        val tab = tabs[index]
+                        val current = model.settings.value.bottomNavigationTabs
+                        val next = if (tab in current) current - tab else current + tab
+                        if (next.isNotEmpty()) model.updateSettings { it.copy(bottomNavigationTabs = next) }
+                    }
+                    BottomNavOrderSection(model)
                 }
             }
             InlineSettingKey.DISABLE_CLOUD -> {
                 SwitchPreference(
                     tr("disable_cloud", "关闭所有云端功能"),
-                    tr("disable_cloud_summary", "开启后隐藏并关闭网易云音乐、QQ音乐等所有云端功能，成为纯本地播放器"),
+                    tr("disable_cloud_summary", "开启后隐藏并关闭酷狗概念版云端功能，成为纯本地播放器"),
                     checked = value.cloudDisabled,
                     onCheckedChange = { checked -> model.updateSettings { it.copy(cloudDisabled = checked) } },
                 )
@@ -789,6 +821,7 @@ fun CloudSettingsPage(
             0 -> cloudGeneralItems(model)
             1 -> neteaseCloudItems(model, context, neteaseState, open, includeCachePreference = false)
             2 -> qqCloudItems(model, context, qqState, open)
+            3 -> kugouCloudItems(model, open)
         }
     }
 }
@@ -797,31 +830,32 @@ private fun LazyListScope.cloudGeneralItems(model: AuraViewModel) {
     item(key = "cloud_general_display") {
         val value = model.settings.value
         Group(tr("cloud_general_display", "内容与显示")) {
-            val cloudSources = listOf("netease", "qq", "all")
+            val providerValues = listOf("netease", "qq", "kugou", "all")
+            val providerLabels = listOf(
+                tr("netease", "网易云音乐"),
+                tr("qq_music", "QQ音乐"),
+                tr("kugou_music", "酷狗概念版"),
+                tr("all_cloud_sources", "全部（聚合）"),
+            )
+            val currentSource = value.cloudSource.takeIf { it in providerValues } ?: "kugou"
             GlassDropdownPreference(
-                tr("cloud_source", "云端内容显示"),
-                listOf(tr("netease", "网易云音乐"), tr("qq_music", "QQ音乐"), tr("cloud_source_all", "全部显示")),
-                cloudSources.indexOf(value.cloudSource).coerceAtLeast(0),
+                title = tr("default_music_service", "默认音乐服务"),
+                items = providerLabels,
+                selectedIndex = providerValues.indexOf(currentSource).coerceAtLeast(0),
                 backdrop = LocalToolbarBackdrop.current,
             ) { index ->
-                model.updateSettings { it.copy(cloudSource = cloudSources[index]) }
-            }
-            val searchSources = listOf("netease", "qq")
-            GlassDropdownPreference(
-                tr("cloud_search_source", "云端搜索内容"),
-                listOf(tr("netease", "网易云音乐"), tr("qq_music", "QQ音乐")),
-                searchSources.indexOf(value.cloudSearchSource).coerceAtLeast(0),
-                backdrop = LocalToolbarBackdrop.current,
-            ) { index ->
-                model.updateSettings { it.copy(cloudSearchSource = searchSources[index]) }
-            }
-            GlassDropdownPreference(
-                tr("home_content", "首页内容"),
-                listOf(tr("home_content_local", "本地"), tr("netease", "网易云音乐"), tr("qq_music", "QQ音乐")),
-                homeContentSources.indexOf(value.homeContent).coerceAtLeast(0),
-                backdrop = LocalToolbarBackdrop.current,
-            ) { index ->
-                model.updateSettings { it.copy(homeContent = homeContentSources[index]) }
+                val source = providerValues[index]
+                if (source == "all") {
+                    model.updateSettings {
+                        it.copy(
+                            cloudSource = "all",
+                            kugouOnly = false,
+                            cloudDisabled = false,
+                        )
+                    }
+                } else {
+                    model.selectMusicSource(source)
+                }
             }
             SwitchPreference(
                 title = tr("cloud_show_vip_level", "显示账号 VIP 等级"),
@@ -861,6 +895,20 @@ private fun LazyListScope.cloudGeneralItems(model: AuraViewModel) {
                 checked = model.wifiOnlyMotionCover,
                 onCheckedChange = model::changeWifiOnlyMotionCover,
             )
+            val preloadOptions = btm.m.auraplayer.playback.NextTrackPreloadPolicy.entries
+            val preloadLabels = listOf(
+                tr("next_track_preload_off", "关闭"),
+                tr("next_track_preload_wifi", "仅 Wi-Fi"),
+                tr("next_track_preload_all", "Wi-Fi 与移动网络"),
+            )
+            GlassDropdownPreference(
+                title = tr("next_track_preload", "下一首预加载"),
+                items = preloadLabels,
+                selectedIndex = preloadOptions.indexOf(model.nextTrackPreload).takeIf { it >= 0 } ?: 1,
+                backdrop = LocalToolbarBackdrop.current,
+            ) { index ->
+                model.changeNextTrackPreload(preloadOptions[index])
+            }
             val cacheOptions = btm.m.auraplayer.playback.PlaybackPreferences.AUDIO_CACHE_LIMIT_OPTIONS_MB
             val cacheLabels = cacheOptions.map { mb -> if (mb >= 1024) "${mb / 1024} GB" else "$mb MB" }
             GlassDropdownPreference(

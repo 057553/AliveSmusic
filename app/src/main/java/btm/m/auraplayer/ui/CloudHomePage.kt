@@ -15,6 +15,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.foundation.rememberScrollState
@@ -618,6 +619,47 @@ internal fun CloudRecommendedPage(model: AuraViewModel, padding: PaddingValues) 
                 }
                 Image(MiuixIcons.Symbol.ChevronForward.toImageVector(), null, Modifier.size(22.dp), colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.primary))
             }
+        }
+    }
+}
+
+/** 酷狗推荐歌单列表页（首页 / 我的 → 推荐歌单）。 */
+@Composable
+internal fun KugouRecommendedPage(model: AuraViewModel, padding: PaddingValues) {
+    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(model.kugouRecommended, key = { "kugou-rec-${it.id}" }) { item ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(MiuixTheme.colorScheme.surfaceContainer)
+                    .clickable { model.openCloudPlaylist(item) }
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Artwork(item.artwork, Modifier.size(64.dp), cornerRadius = 12.dp)
+                Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                    Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                    if (item.count > 0) {
+                        Text(
+                            "${item.count} ${tr("song_count", "首歌曲")}",
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+                Image(
+                    MiuixIcons.Symbol.ChevronForward.toImageVector(),
+                    null,
+                    Modifier.size(22.dp),
+                    colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.primary),
+                )
+            }
+        }
+        if (model.kugouRecommended.isEmpty()) item {
+            Text(
+                tr("no_kugou_playlists", "暂无推荐歌单"),
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(20.dp),
+            )
         }
     }
 }
@@ -1326,5 +1368,194 @@ private fun CloudAlbumRow(albums: List<CatalogAlbum>, model: AuraViewModel, padd
                 Text(album.artist, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+    }
+}
+
+/** 酷狗概念版首页：头像横幅、每日推荐、新歌速递、推荐歌单、排行榜。 */
+@Composable
+internal fun KugouHomePage(
+    model: AuraViewModel,
+    padding: PaddingValues,
+    login: () -> Unit,
+    immersiveTopPadding: Dp,
+    onCharts: () -> Unit,
+    onOverpull: (Float) -> Unit = {},
+) {
+    val user = model.kugouAccount
+    val settings = model.settings.value
+    val bannerConfig = settings.bannerConfig(HomeBannerTarget.KUGOU)
+    val styleConfig = bannerConfig.styleConfig(bannerConfig.style)
+    val immersiveBanner = (bannerConfig.style == LocalBannerStyle.IMMERSIVE ||
+        bannerConfig.style == LocalBannerStyle.IMMERSIVE_GLASS) && immersiveTopPadding > 0.dp
+    val pageMargin = LocalAuraLayout.current.pageMargin
+    val itemHorizontalPadding = if (immersiveBanner) pageMargin else 0.dp
+    val rowContentPadding = if (immersiveBanner) PaddingValues(horizontal = pageMargin) else PaddingValues(0.dp)
+    val coloredBg = immersiveBanner && styleConfig.backgroundStyle != HomeBackgroundStyle.DEFAULT
+    val isBlurBg = styleConfig.backgroundStyle == HomeBackgroundStyle.COLOR_BLUR
+    val activeBannerTheme = if (coloredBg) rememberHomeBannerTheme(bannerConfig.imagePath) else null
+    val recommended = model.kugouRecommended
+    val daily = model.kugouDailySongs
+    val fresh = model.kugouNewSongs
+    // 排序页（HomeOrderPage）写进设置的分区顺序与隐藏项，首页必须按它渲染。
+    val kugouHomeLayout = settings.homeLayout(HomeSectionTarget.KUGOU)
+    val visibleSections = kugouHomeLayout.order.filter { it !in kugouHomeLayout.hidden }
+    LaunchedEffect(model.kugouLoggedIn) {
+        if (recommended.isEmpty()) model.refreshKugou()
+        model.refreshKugouHome()
+        model.refreshKugouCharts()
+    }
+    val listState = rememberLazyListState()
+    val immersivePull = rememberImmersiveHomePullState(
+        enabled = immersiveBanner,
+        atTop = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 },
+    )
+    val pullReportDensity = LocalDensity.current
+    LaunchedEffect(immersivePull) {
+        if (immersivePull == null) {
+            onOverpull(0f)
+            return@LaunchedEffect
+        }
+        val refPx = with(pullReportDensity) { 150.dp.toPx() }
+        snapshotFlow { (immersivePull.pullOffsetPx / refPx).coerceIn(0f, 1f) }.collect(onOverpull)
+    }
+    DisposableEffect(Unit) { onDispose { onOverpull(0f) } }
+    val density = LocalDensity.current
+    val profileCollapse = remember(listState, immersiveBanner) {
+        derivedStateOf {
+            when {
+                !immersiveBanner -> 0f
+                listState.firstVisibleItemIndex > 0 -> 1f
+                else -> (listState.firstVisibleItemScrollOffset / with(density) { 190.dp.toPx() }).coerceIn(0f, 1f)
+            }
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = pageContentModifier().immersivePullGestureGate(immersivePull) {
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        },
+        state = listState,
+        contentPadding = padding,
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        overscrollEffect = immersivePull?.overscrollEffect ?: rememberOverscrollEffect(),
+    ) {
+        item("kugou_home_welcome") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                HomeProfileHeader(
+                    avatarUri = user?.avatar.orEmpty(),
+                    displayName = user?.nickname?.takeIf { it.isNotBlank() }
+                        ?: model.kugouNickname.takeIf { it.isNotBlank() }
+                        ?: tr("kugou_music", "酷狗概念版"),
+                    signature = if (user != null && user.userId > 0L) "KG ${user.userId}" else tr("account_manage", "管理账号与连接"),
+                    bannerStyle = bannerConfig.style,
+                    bannerUri = bannerConfig.imagePath,
+                    styleConfig = styleConfig,
+                    immersiveTopPadding = immersiveTopPadding,
+                    pageMargin = pageMargin,
+                    motionPlayMode = bannerConfig.motionPlayMode,
+                    pullState = immersivePull,
+                    onClick = login,
+                )
+                if (!model.kugouLoggedIn) {
+                    Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                        Preference(tr("kugou_login_required", "请先登录酷狗概念版"), tr("account_manage", "管理账号与连接"), onClick = login)
+                    }
+                }
+            }
+        }
+        visibleSections.forEach { sectionId ->
+            when (sectionId) {
+                "daily_radar" -> if (daily.isNotEmpty()) item("kugou_home_daily") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                            CloudHomeHeader(
+                                tr("daily_recommend", "每日推荐"), arrow = true,
+                                accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent,
+                                onClick = { model.openKugouDaily() },
+                            )
+                        }
+                        LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            items(daily.take(20), key = { it.key }) { song ->
+                                KugouHomeSongCard(song) { model.play(daily, daily.indexOf(song)) }
+                            }
+                        }
+                    }
+                }
+
+                "singles" -> if (fresh.isNotEmpty()) item("kugou_home_new") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                            CloudHomeHeader(
+                                tr("new_songs", "新歌速递"), arrow = true,
+                                accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent,
+                                onClick = { model.openKugouNew() },
+                            )
+                        }
+                        LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            items(fresh.take(20), key = { it.key }) { song ->
+                                KugouHomeSongCard(song) { model.play(fresh, fresh.indexOf(song)) }
+                            }
+                        }
+                    }
+                }
+
+                "playlists" -> if (recommended.isNotEmpty()) item("kugou_home_playlists") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                            CloudHomeHeader(
+                                tr("recommended_playlists", "推荐歌单"),
+                                accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent,
+                            )
+                        }
+                        LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(recommended.take(12), key = { it.id }) { playlist ->
+                                CloudFeatureCard(playlist.name, playlist.artwork, Modifier.width(142.dp)) { model.openCloudPlaylist(playlist) }
+                            }
+                        }
+                    }
+                }
+
+                "charts" -> item("kugou_home_charts") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                            CloudHomeHeader(
+                                tr("charts", "排行榜"), arrow = true,
+                                accentOverride = activeBannerTheme?.takeIf { it.isCustom }?.accent, onClick = onCharts,
+                            )
+                        }
+                        val charts = model.kugouCharts.take(4)
+                        if (charts.isNotEmpty()) {
+                            CloudHomeChartsRow(
+                                charts = charts.map { it.toChartCard(model) },
+                                contentPadding = rowContentPadding,
+                                bannerTheme = activeBannerTheme,
+                                isBlurBg = isBlurBg,
+                            )
+                        } else if (model.kugouChartsLoading || model.kugouChartsFailed) {
+                            Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                                CloudPagingFooter(model.kugouChartsLoading, model.kugouChartsFailed) { model.refreshKugouCharts(force = true) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (recommended.isEmpty() && daily.isEmpty() && fresh.isEmpty() && (model.kugouLoading || model.kugouFailed)) {
+            item("kugou_home_loading") {
+                Box(Modifier.padding(horizontal = itemHorizontalPadding)) {
+                    CloudPagingFooter(model.kugouLoading, model.kugouFailed, model::refreshKugou)
+                }
+            }
+        }
+    }
+    }
+}
+
+@Composable
+private fun KugouHomeSongCard(song: Song, onClick: () -> Unit) {
+    Column(Modifier.width(124.dp).clickable(onClick = onClick)) {
+        Artwork(song.artwork, Modifier.fillMaxWidth().aspectRatio(1f))
+        Text(song.title, Modifier.padding(top = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MiuixTheme.textStyles.body2)
+        Text(song.artist, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

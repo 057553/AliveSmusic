@@ -18,8 +18,12 @@ import btm.m.auraplayer.ui.LocalAuraExpressiveScheme
 import btm.m.auraplayer.ui.rememberAuraExpressiveScheme
 import btm.m.auraplayer.ui.rememberModuleNavigationMaterial
 import btm.m.auraplayer.ui.miuixHyperGlassSurface
+import btm.m.auraplayer.ui.materialOptics
+import btm.m.auraplayer.ui.withMaterialShadow
 import btm.m.auraplayer.ui.drawLiquidGlassBackdrop
+import btm.m.auraplayer.ui.navigation.LocalCouiChromeBackdrop
 import btm.m.auraplayer.ui.navigation.NavigationStyle
+import btm.m.auraplayer.ui.navigation.couiChromeSurface
 import btm.m.auraplayer.ui.navigation.withNavigationHighlight
 import btm.m.auraplayer.ui.softGlassSurface
 import com.kyant.backdrop.Backdrop
@@ -46,6 +50,12 @@ internal fun Modifier.miniPlayerMaterial(
 ): Modifier {
     val dark = MiuixTheme.colorScheme.surface.luminance() < .5f
     val progress = expansion.coerceIn(0f, 1f)
+    if (style == NavigationStyle.COUI.preferenceValue && android.os.Build.VERSION.SDK_INT >= 34 &&
+        LocalCouiChromeBackdrop.current != null
+    ) {
+        // ColorOS 样式：迷你播放器与底栏共用同一套采样玻璃 + 按压/聚光，尺寸和位置不动。
+        return couiChromeSurface(shape, dark, interactive = false)
+    }
     val navigation = NavigationStyle.fromPreference(style)
     fun morphColor(miniColor: Color): Color = settledBaseColor?.let { lerp(miniColor, it, progress) } ?: miniColor
     if (style == NavigationStyle.SOFT_GLASS.preferenceValue) {
@@ -79,15 +89,17 @@ internal fun Modifier.miniPlayerMaterial(
         }
         val backing = if (settledBaseColor == null) Modifier else Modifier.background(base.copy(alpha = backingAlpha), shape)
         val material = rememberModuleNavigationMaterial(style)
-        return miuixHyperGlassSurface(
-            backdrop = navigationBackdrop,
-            shape = shape,
-            material = GlassNavigationBarDefaults.material(),
-            stroke = GlassNavigationBarDefaults.stroke().withNavigationHighlight(material),
-            shadow = GlassShadows.Float,
-            fill = container,
-            alpha = 1f - backingAlpha,
-            navigationMaterial = material,
+        return this.materialOptics(shape, material, dark).then(
+            miuixHyperGlassSurface(
+                backdrop = navigationBackdrop,
+                shape = shape,
+                material = GlassNavigationBarDefaults.material(),
+                stroke = GlassNavigationBarDefaults.stroke().withNavigationHighlight(material),
+                shadow = GlassShadows.Float.withMaterialShadow(material.shadowScale()),
+                fill = container,
+                alpha = 1f - backingAlpha,
+                navigationMaterial = material,
+            ),
         ).then(backing)
     }
     val chromeStyle = btm.m.auraplayer.ui.resolveBottomBarChromeUiStyle(style)

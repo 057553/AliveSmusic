@@ -125,7 +125,7 @@ fun HyperIslandLyricsSettingsPage(padding: PaddingValues) {
         tr("island_lyrics_icon_cover", "歌曲封面"),
     )
     val providerLabels = listOf(
-        tr("island_lyrics_provider_aura", "Aura Player 自有实现"),
+        tr("island_lyrics_provider_aura", "AliveSmusic 自有实现"),
         tr("island_lyrics_provider_hyperlyrics_enhanced", "HyperLyrics Enhanced 兼容实现"),
     )
     val summaryLayoutLabels = listOf(
@@ -204,7 +204,7 @@ fun HyperIslandLyricsSettingsPage(padding: PaddingValues) {
                     summary = when (config.provider) {
                         HyperIslandLyricsProvider.HYPERLYRICS_ENHANCED -> tr(
                             "island_lyrics_provider_hyperlyrics_enhanced_summary",
-                            "当前以 Lyricon Provider 身份向 Lyricon Central 注册，向 HyperLyrics Enhanced 提供 Aura Player 歌词。",
+                            "当前以 Lyricon Provider 身份向 Lyricon Central 注册，向 HyperLyrics Enhanced 提供 AliveSmusic 歌词。",
                         )
                         HyperIslandLyricsProvider.AURA_PLAYER -> if (hasNotifPerm) {
                             tr(
@@ -499,7 +499,7 @@ fun HyperIslandLyricsSettingsPage(padding: PaddingValues) {
                     title = tr("island_lyrics_hide_in_app", "应用内自动隐藏"),
                     summary = tr(
                         "island_lyrics_hide_in_app_summary",
-                        "处于 Aura Player 前台界面时自动撤下超级岛歌词，切后台后恢复",
+                        "处于 AliveSmusic 前台界面时自动撤下超级岛歌词，切后台后恢复",
                     ),
                     checked = config.hideInApp,
                 ) { checked ->

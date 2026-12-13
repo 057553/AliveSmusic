@@ -7,11 +7,12 @@ import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal val homeContentSources = listOf("local", "netease", PROVIDER_QQ)
+internal val homeContentSources = listOf("local", "netease", PROVIDER_QQ, PROVIDER_KUGOU)
 
 internal fun normalizeHomeContent(value: String?) = when (value) {
     "cloud", "netease" -> "netease"
     PROVIDER_QQ -> PROVIDER_QQ
+    PROVIDER_KUGOU -> PROVIDER_KUGOU
     else -> "local"
 }
 
@@ -87,13 +88,13 @@ data class SearchSettingsConfig(
     val material: SearchMaterial = SearchMaterial.FOLLOW_GLOBAL,
     val fullScreenBlurPercent: Int = 0,
     val fullScreenOpacityPercent: Int = 0,
-    val fullScreenDarkenPercent: Int = 0,
+    val fullScreenDarkenPercent: Int = 30,
     val searchLyrics: Boolean = true,
 ) {
     internal val fullScreenBlurScale: Float get() = 1f + fullScreenBlurPercent / 100f
 
     internal fun categories(scope: SearchContentScope, cloudSource: String): List<SearchCategory> {
-        val netease = scope == SearchContentScope.CLOUD && cloudSource != PROVIDER_QQ
+        val netease = scope == SearchContentScope.CLOUD && cloudSource != PROVIDER_QQ && cloudSource != PROVIDER_KUGOU
         return SearchCategory.entries.filter { category ->
             when (category) {
                 SearchCategory.LYRICS -> searchLyrics
@@ -124,6 +125,7 @@ data class SearchSettingsConfig(
             localFields = safeFields,
             historyLimit = safeHistoryLimit,
             debounceMs = safeDebounce.coerceIn(SEARCH_DEBOUNCE_MS_RANGE),
+            material = SearchMaterial.FOLLOW_GLOBAL,
             fullScreenBlurPercent = fullScreenBlurPercent.coerceIn(SEARCH_BACKGROUND_PERCENT_RANGE),
             fullScreenOpacityPercent = fullScreenOpacityPercent.coerceIn(SEARCH_BACKGROUND_PERCENT_RANGE),
             fullScreenDarkenPercent = fullScreenDarkenPercent.coerceIn(SEARCH_BACKGROUND_DARKEN_PERCENT_RANGE),
@@ -214,11 +216,13 @@ enum class HomeBannerTarget(val imagePrefix: String) {
     LOCAL("banner"),
     NETEASE("netease-banner"),
     QQ("qq-banner"),
+    KUGOU("kugou-banner"),
 }
 
 enum class HomeSectionTarget {
     NETEASE,
     QQ,
+    KUGOU,
 }
 
 internal val NETEASE_HOME_SECTION_IDS = listOf(
@@ -240,9 +244,17 @@ internal val QQ_HOME_SECTION_IDS = listOf(
     "discover_albums",
 )
 
+internal val KUGOU_HOME_SECTION_IDS = listOf(
+    "daily_radar",
+    "singles",
+    "playlists",
+    "charts",
+)
+
 internal fun defaultHomeSectionOrder(target: HomeSectionTarget): List<String> = when (target) {
     HomeSectionTarget.NETEASE -> NETEASE_HOME_SECTION_IDS
     HomeSectionTarget.QQ -> QQ_HOME_SECTION_IDS
+    HomeSectionTarget.KUGOU -> KUGOU_HOME_SECTION_IDS
 }
 
 data class HomeSectionLayoutConfig(
@@ -321,11 +333,19 @@ internal fun defaultLocalBannerStyleConfig(style: LocalBannerStyle): LocalBanner
 enum class AppGlassMaterial(val preferenceValue: String) {
     GLASS("glass"),
     HYPER_GLASS("hyper_glass"),
-    SOFT_GLASS("soft_glass");
+    SOFT_GLASS("soft_glass"),
+    ALIVE("alive"),
+    SOLID("solid");
 
     companion object {
-        fun fromPreference(value: String?): AppGlassMaterial =
-            entries.firstOrNull { it.preferenceValue == value } ?: GLASS
+        /**
+         * 全局材质不再单独保存，完全由底部导航栏样式派生：
+         * 液态玻璃走 Liquid Glass；HyperOS 底部归柔光玻璃，其余旧样式也已迁移到 HyperOS 底部。
+         */
+        fun forNavigation(navigation: String?): AppGlassMaterial = when (navigation) {
+            "liquid_glass" -> GLASS
+            else -> SOFT_GLASS
+        }
     }
 }
 
@@ -368,16 +388,20 @@ enum class UiScalePreset(val percent: Int?) {
 enum class BottomNavigationTab(val key: String) {
     HOME("home"),
     CLOUD("cloud"),
-    LOCAL("local");
+    LOCAL("local"),
+    MY("my"),
+    GUESS("guess");
 
     companion object {
-        val defaults = entries.toSet()
+        val defaults = setOf(HOME, CLOUD, MY, GUESS)
+
+        /** 1.0.2 之前的默认页签，用于给未自定义过的旧配置补上新增页签。 */
+        internal val legacyDefaultKeys = setOf(HOME.key, CLOUD.key, LOCAL.key)
     }
 }
 
 data class Appearance(
-    val navigation: String = "hyper_os_floating",
-    val appGlassMaterial: AppGlassMaterial = AppGlassMaterial.GLASS,
+    val navigation: String = "hyper_os",
     val liquidGlassVersion: LiquidGlassVersion = LiquidGlassVersion.V26,
     val settingsIconStyle: SettingsIconStyle = SettingsIconStyle.ROUNDED,
     val navigationOffsetDp: Int = 0,
@@ -394,7 +418,7 @@ data class Appearance(
     val palette: Int = 0,
     val colorSpec: Int = 0,
     val language: String = "zh",
-    val homeContent: String = "local",
+    val homeContent: String = "kugou",
     val whitelist: Boolean = false,
     val durationFilter: Boolean = false,
     val minimumSeconds: Int = 0,
@@ -402,10 +426,10 @@ data class Appearance(
     val filenameBlockRules: FilenameBlockRules = FilenameBlockRules(),
     val disableAdvancedMaterial: Boolean = false,
     val adaptIrregularCovers: Boolean = false,
-    /** Which cloud provider(s) the Cloud tab shows: "netease", "qq" or "all". */
-    val cloudSource: String = "all",
+    /** Which cloud provider(s) the Cloud tab shows: "netease", "qq", "kugou" or "all". */
+    val cloudSource: String = "kugou",
     /** Cloud search provider, independent of the providers displayed in the Cloud tab. */
-    val cloudSearchSource: String = "netease",
+    val cloudSearchSource: String = "kugou",
     /** Pure local player mode: hides and disables every cloud feature. */
     val cloudDisabled: Boolean = false,
     val heartbeatEnabled: Boolean = true,
@@ -413,6 +437,9 @@ data class Appearance(
     val neteaseShowVipBadge: Boolean = false,
     val neteaseShowCloudUpload: Boolean = false,
     val qqShowVipBadge: Boolean = false,
+    /** 只展示酷狗概念版，隐藏网易云与 QQ 音乐入口。 */
+    val kugouOnly: Boolean = false,
+    val kugouShowVipBadge: Boolean = false,
     val cloudShowVipLevel: Boolean = false,
     val localAvatarPath: String = "",
     val localUserName: String = "",
@@ -429,21 +456,48 @@ data class Appearance(
     val localBannerStyleConfigs: Map<LocalBannerStyle, LocalBannerStyleConfig> = emptyMap(),
     val neteaseBannerConfig: HomeBannerConfig = HomeBannerConfig(),
     val qqBannerConfig: HomeBannerConfig = HomeBannerConfig(),
+    val kugouBannerConfig: HomeBannerConfig = HomeBannerConfig(),
     val neteaseHomeLayout: HomeSectionLayoutConfig = HomeSectionLayoutConfig().normalized(HomeSectionTarget.NETEASE),
     val qqHomeLayout: HomeSectionLayoutConfig = HomeSectionLayoutConfig().normalized(HomeSectionTarget.QQ),
+    val kugouHomeLayout: HomeSectionLayoutConfig = HomeSectionLayoutConfig().normalized(HomeSectionTarget.KUGOU),
     val homeSidebar: HomeSidebarConfig = HomeSidebarConfig(),
     val search: SearchSettingsConfig = SearchSettingsConfig(),
     val bottomNavigationTabs: Set<BottomNavigationTab> = BottomNavigationTab.defaults,
+    /** 用户拖动排序后的页签顺序；为空时按枚举默认顺序。 */
+    val bottomNavigationOrder: List<BottomNavigationTab> = emptyList(),
 ) {
+    /** 全局玻璃材质跟随底部导航栏样式，设置里不再单独提供入口。 */
+    val appGlassMaterial: AppGlassMaterial get() = AppGlassMaterial.forNavigation(navigation)
     val monet: Boolean get() = colorExtractionMode == ColorExtractionMode.MONET
     val isOklabColor: Boolean get() = colorExtractionMode == ColorExtractionMode.OKLAB
     val dynamicColorEnabled: Boolean get() = colorExtractionMode != ColorExtractionMode.OFF
     internal val uiScale: Float get() = uiScalePreset.percent?.let { it / 100f }
         ?: (customUiScalePercentHundredths / 10_000f)
 
-    fun visibleBottomNavigationTabs(): List<BottomNavigationTab> = BottomNavigationTab.entries.filter { tab ->
-        tab in bottomNavigationTabs && !(cloudDisabled && tab == BottomNavigationTab.CLOUD)
-    }.ifEmpty { listOf(BottomNavigationTab.HOME) }
+    fun visibleBottomNavigationTabs(): List<BottomNavigationTab> {
+        val visible = BottomNavigationTab.entries.filter { tab ->
+            tab in bottomNavigationTabs && !(cloudDisabled && (tab == BottomNavigationTab.CLOUD || tab == BottomNavigationTab.GUESS))
+        }
+        val ordered = if (bottomNavigationOrder.isEmpty()) {
+            visible
+        } else {
+            val rank = bottomNavigationOrder.withIndex().associate { (index, tab) -> tab to index }
+            visible.sortedBy { rank[it] ?: Int.MAX_VALUE }
+        }
+        return ordered.ifEmpty { listOf(BottomNavigationTab.HOME) }
+    }
+
+    /** 把某个页签前后移动一格，返回新的顺序。 */
+    fun moveBottomNavigationTab(tab: BottomNavigationTab, forward: Boolean): List<BottomNavigationTab> {
+        val order = visibleBottomNavigationTabs().toMutableList()
+        val index = order.indexOf(tab)
+        if (index < 0) return bottomNavigationOrder
+        val target = (index + if (forward) -1 else 1).coerceIn(0, order.lastIndex)
+        if (target == index) return if (bottomNavigationOrder.isEmpty()) order else bottomNavigationOrder
+        order.removeAt(index)
+        order.add(target, tab)
+        return order
+    }
 
     fun bannerStyleConfig(style: LocalBannerStyle): LocalBannerStyleConfig =
         (localBannerStyleConfigs[style] ?: defaultLocalBannerStyleConfig(style)).normalized()
@@ -465,6 +519,7 @@ data class Appearance(
         )
         HomeBannerTarget.NETEASE -> neteaseBannerConfig
         HomeBannerTarget.QQ -> qqBannerConfig
+        HomeBannerTarget.KUGOU -> kugouBannerConfig
     }
 
     fun withBannerConfig(
@@ -488,11 +543,16 @@ data class Appearance(
             val next = transform(qqBannerConfig)
             copy(qqBannerConfig = next.copy(styleConfigs = next.styleConfigs.mapValues { (_, cfg) -> cfg.normalized() }))
         }
+        HomeBannerTarget.KUGOU -> {
+            val next = transform(kugouBannerConfig)
+            copy(kugouBannerConfig = next.copy(styleConfigs = next.styleConfigs.mapValues { (_, cfg) -> cfg.normalized() }))
+        }
     }
 
     fun homeLayout(target: HomeSectionTarget): HomeSectionLayoutConfig = when (target) {
         HomeSectionTarget.NETEASE -> neteaseHomeLayout.normalized(HomeSectionTarget.NETEASE)
         HomeSectionTarget.QQ -> qqHomeLayout.normalized(HomeSectionTarget.QQ)
+        HomeSectionTarget.KUGOU -> kugouHomeLayout.normalized(HomeSectionTarget.KUGOU)
     }
 
     fun withHomeLayout(
@@ -504,6 +564,9 @@ data class Appearance(
         )
         HomeSectionTarget.QQ -> copy(
             qqHomeLayout = transform(homeLayout(HomeSectionTarget.QQ)).normalized(HomeSectionTarget.QQ),
+        )
+        HomeSectionTarget.KUGOU -> copy(
+            kugouHomeLayout = transform(homeLayout(HomeSectionTarget.KUGOU)).normalized(HomeSectionTarget.KUGOU),
         )
     }
 }
@@ -540,8 +603,10 @@ class AuraSettings(context: Context) {
         )
         val navigationTabKeys = prefs.getStringSet("bottomNavigationTabs", null).orEmpty()
         return Appearance(
-            navigation = prefs.getString("navigation", "hyper_os_floating")!!,
-            appGlassMaterial = AppGlassMaterial.fromPreference(prefs.getString("navigationGlassMaterial", null)),
+            navigation = when (prefs.getString("navigation", "hyper_os")) {
+                "liquid_glass" -> "liquid_glass"
+                else -> "hyper_os"
+            },
             liquidGlassVersion = LiquidGlassVersion.fromPreference(prefs.getInt("liquidGlassVersion", 26)),
             settingsIconStyle = SettingsIconStyle.fromPreference(prefs.getString("settingsIconStyle", null)),
             navigationOffsetDp = prefs.getInt("navigationOffsetDp", 0).coerceIn(NAVIGATION_OFFSET_DP_RANGE),
@@ -573,8 +638,8 @@ class AuraSettings(context: Context) {
             ),
             disableAdvancedMaterial = prefs.getBoolean("disableAdvancedMaterial", false),
             adaptIrregularCovers = prefs.getBoolean("adaptIrregularCovers", false),
-            cloudSource = prefs.getString("cloudSource", "all")!!.takeIf { it in setOf("netease", "qq", "all") } ?: "all",
-            cloudSearchSource = normalizeCloudSearchSource(prefs.getString("cloudSearchSource", null), prefs.getString("cloudSource", "all")),
+            cloudSource = prefs.getString("cloudSource", "kugou")!!.takeIf { it in setOf("netease", "qq", "kugou", "all") } ?: "kugou",
+            cloudSearchSource = normalizeCloudSearchSource(prefs.getString("cloudSearchSource", null), prefs.getString("cloudSource", "kugou")),
             cloudDisabled = prefs.getBoolean("cloudDisabled", false),
             heartbeatEnabled = prefs.getBoolean("heartbeatEnabled", true),
             neteaseScrobbleEnabled = prefs.getBoolean("neteaseScrobbleEnabled", true),
@@ -582,6 +647,8 @@ class AuraSettings(context: Context) {
             neteaseShowCloudUpload = !prefs.getBoolean("cloudDisabled", false) &&
                 prefs.getBoolean("neteaseShowCloudUpload", false),
             qqShowVipBadge = prefs.getBoolean("qqShowVipBadge", false),
+            kugouOnly = prefs.getBoolean("kugouOnly", true),
+            kugouShowVipBadge = prefs.getBoolean("kugouShowVipBadge", false),
             cloudShowVipLevel = prefs.getBoolean("cloudShowVipLevel", false),
             localAvatarPath = prefs.getString("localAvatarPath", "").orEmpty(),
             localUserName = prefs.getString("localUserName", "").orEmpty(),
@@ -601,21 +668,48 @@ class AuraSettings(context: Context) {
             localBannerStyleConfigs = styleConfigs,
             neteaseBannerConfig = decodeHomeBannerConfig(prefs.getString("neteaseBannerConfig", null)),
             qqBannerConfig = decodeHomeBannerConfig(prefs.getString("qqBannerConfig", null)),
+            kugouBannerConfig = decodeHomeBannerConfig(prefs.getString("kugouBannerConfig", null)),
             neteaseHomeLayout = decodeHomeSectionLayout(prefs.getString("neteaseHomeLayout", null), HomeSectionTarget.NETEASE),
             qqHomeLayout = decodeHomeSectionLayout(prefs.getString("qqHomeLayout", null), HomeSectionTarget.QQ),
+            kugouHomeLayout = decodeHomeSectionLayout(prefs.getString("kugouHomeLayout", null), HomeSectionTarget.KUGOU),
             homeSidebar = decodeHomeSidebarConfig(prefs.getString("homeSidebarConfig", null)),
             search = decodeSearchSettingsConfig(prefs.getString("searchSettingsConfig", null)),
+            bottomNavigationOrder = prefs.getString("bottomNavigationOrder", null).orEmpty()
+                .split(',').mapNotNull { key -> BottomNavigationTab.entries.firstOrNull { it.key == key } },
             bottomNavigationTabs = BottomNavigationTab.entries.filter { it.key in navigationTabKeys }.toSet()
-                .ifEmpty { BottomNavigationTab.defaults },
-        )
+                .let { stored ->
+                    // 旧配置仍是「首页/云端/本地」默认组合时，视为未自定义，补上新增的「我的」页签。
+                    val storedKeys = stored.mapTo(mutableSetOf()) { it.key }
+                    if (stored.isEmpty() || BottomNavigationTab.legacyDefaultKeys.all { key -> key in storedKeys }) {
+                        BottomNavigationTab.defaults
+                    } else {
+                        stored
+                    }
+                },
+        ).let { loaded ->
+            val source = loaded.cloudSource.takeIf { it in setOf("netease", "qq", "kugou", "all") } ?: "kugou"
+            loaded.copy(
+                kugouOnly = source == "kugou",
+                homeContent = if (loaded.cloudDisabled) "local"
+                    else loaded.homeContent.takeIf { it in homeContentSources } ?: source.takeIf { it != "all" } ?: "kugou",
+                cloudSource = source,
+                cloudSearchSource = normalizeCloudSearchSource(loaded.cloudSearchSource, source),
+            )
+        }
     }
     fun update(transform: (Appearance) -> Appearance) {
         val v = transform(value).let {
-            it.copy(uiStyle = normalizeUiStyle(it.uiStyle), cloudSearchSource = normalizeCloudSearchSource(it.cloudSearchSource),
+            val source = it.cloudSource.takeIf { s -> s in setOf("netease", "qq", "kugou", "all") } ?: "kugou"
+            it.copy(
+                kugouOnly = source == "kugou",
+                cloudSource = source,
+                cloudSearchSource = normalizeCloudSearchSource(it.cloudSearchSource, source),
+                uiStyle = normalizeUiStyle(it.uiStyle),
                 neteaseShowCloudUpload = !it.cloudDisabled && it.neteaseShowCloudUpload,
                 navigationOffsetDp = it.navigationOffsetDp.coerceIn(NAVIGATION_OFFSET_DP_RANGE),
                 customUiScalePercentHundredths = it.customUiScalePercentHundredths.coerceIn(UI_SCALE_PERCENT_HUNDREDTHS_RANGE),
                 bottomNavigationTabs = it.bottomNavigationTabs.ifEmpty { BottomNavigationTab.defaults },
+                homeContent = if (it.cloudDisabled) "local" else it.homeContent.takeIf { h -> h in homeContentSources } ?: source.takeIf { s -> s != "all" } ?: "kugou",
                 minimumSeconds = it.minimumSeconds.coerceIn(SCAN_MINIMUM_SECONDS_RANGE),
                 localBannerGlassRefraction = it.localBannerGlassRefraction.coerceIn(0, 200),
                 localBannerGlassBlur = it.localBannerGlassBlur.coerceIn(0, 300),
@@ -629,19 +723,23 @@ class AuraSettings(context: Context) {
                 qqBannerConfig = it.qqBannerConfig.copy(
                     styleConfigs = it.qqBannerConfig.styleConfigs.mapValues { (_, cfg) -> cfg.normalized() },
                 ),
+                kugouBannerConfig = it.kugouBannerConfig.copy(
+                    styleConfigs = it.kugouBannerConfig.styleConfigs.mapValues { (_, cfg) -> cfg.normalized() },
+                ),
                 neteaseHomeLayout = it.neteaseHomeLayout.normalized(HomeSectionTarget.NETEASE),
                 qqHomeLayout = it.qqHomeLayout.normalized(HomeSectionTarget.QQ),
+                kugouHomeLayout = it.kugouHomeLayout.normalized(HomeSectionTarget.KUGOU),
                 homeSidebar = it.homeSidebar.normalized(),
                 search = it.search.normalized())
         }
         prefs.edit().putString("navigation", v.navigation).putString("labels", v.labels)
-            .putString("navigationGlassMaterial", v.appGlassMaterial.preferenceValue)
             .putInt("liquidGlassVersion", v.liquidGlassVersion.number)
             .putString("settingsIconStyle", v.settingsIconStyle.preferenceValue)
             .putInt("navigationOffsetDp", v.navigationOffsetDp)
             .putString("uiScalePreset", v.uiScalePreset.name)
             .putInt("customUiScalePercentHundredths", v.customUiScalePercentHundredths)
             .putStringSet("bottomNavigationTabs", v.bottomNavigationTabs.mapTo(mutableSetOf()) { it.key })
+            .putString("bottomNavigationOrder", v.bottomNavigationOrder.joinToString(",") { it.key })
             .putBoolean("predictive", v.predictive).putFloat("backMaximum", v.maxBackProgress)
             .putString("theme", v.theme).putString("uiStyle", v.uiStyle)
             .putString("colorExtractionMode", v.colorExtractionMode.prefValue)
@@ -679,8 +777,12 @@ class AuraSettings(context: Context) {
             .putString("localBannerStyleConfigs", encodeBannerStyleConfigs(v.localBannerStyleConfigs))
             .putString("neteaseBannerConfig", encodeHomeBannerConfig(v.neteaseBannerConfig))
             .putString("qqBannerConfig", encodeHomeBannerConfig(v.qqBannerConfig))
+            .putString("kugouBannerConfig", encodeHomeBannerConfig(v.kugouBannerConfig))
             .putString("neteaseHomeLayout", encodeHomeSectionLayout(v.neteaseHomeLayout, HomeSectionTarget.NETEASE))
             .putString("qqHomeLayout", encodeHomeSectionLayout(v.qqHomeLayout, HomeSectionTarget.QQ))
+            .putString("kugouHomeLayout", encodeHomeSectionLayout(v.kugouHomeLayout, HomeSectionTarget.KUGOU))
+            .putBoolean("kugouOnly", v.kugouOnly)
+            .putBoolean("kugouShowVipBadge", v.kugouShowVipBadge)
             .putString("homeSidebarConfig", encodeHomeSidebarConfig(v.homeSidebar))
             .putString("searchSettingsConfig", encodeSearchSettingsConfig(v.search))
             .apply()
@@ -911,7 +1013,7 @@ class AuraSettings(context: Context) {
                 material = SearchMaterial.fromKey(json.optString("material")),
                 fullScreenBlurPercent = json.optInt("fullScreenBlurPercent", 0),
                 fullScreenOpacityPercent = json.optInt("fullScreenOpacityPercent", 0),
-                fullScreenDarkenPercent = json.optInt("fullScreenDarkenPercent", 0),
+                fullScreenDarkenPercent = json.optInt("fullScreenDarkenPercent", 30),
                 searchLyrics = json.optBoolean("searchLyrics", true),
             ).normalized()
         }
@@ -945,8 +1047,13 @@ class AuraSettings(context: Context) {
         }
         fun normalizeCloudSearchSource(raw: String?, previousDisplaySource: String? = null): String = when (raw) {
             "qq" -> "qq"
+            "kugou" -> "kugou"
             "netease" -> "netease"
-            null -> if (previousDisplaySource == "qq") "qq" else "netease"
+            null -> when (previousDisplaySource) {
+                "qq" -> "qq"
+                "kugou" -> "kugou"
+                else -> "netease"
+            }
             else -> "netease"
         }
 

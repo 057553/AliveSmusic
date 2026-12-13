@@ -25,6 +25,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
@@ -43,15 +44,22 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -108,7 +116,25 @@ fun AuraTabIcon(index: Int, color: Color) {
 internal fun auraTabImageVector(index: Int) = when (index) {
     0 -> appleMusicTabIcon(0)
     1 -> appleMusicTabIcon(1)
+    3 -> AuraMyTabIcon
+    4 -> appleMusicTabIcon(2)
     else -> appleMusicTabIcon(3)
+}
+
+/** 「我的」页签图标：Material person 轮廓，保持与 Apple Music 页签图标一致的填充风格。 */
+private val AuraMyTabIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "AuraMyTab",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z",
+        ).toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
 }
 
 // Slightly tighter than the mini player's 13.dp artwork corners.
@@ -227,8 +253,12 @@ fun SongRow(
     val haptics = LocalHapticFeedback.current
     val isCurrent = model.current?.key == song.key
     val showVip = song.shouldShowVipBadge(model.settings.value)
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowPressModifier = Modifier.pressScale(rowInteraction)
     val rowInteractionModifier = if (onLongPress != null && !selectionMode) {
         Modifier.combinedClickable(
+            interactionSource = rowInteraction,
+            indication = null,
             onClick = onClick,
             onLongClick = {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -236,7 +266,7 @@ fun SongRow(
             },
         )
     } else {
-        Modifier.clickable(onClick = onClick)
+        Modifier.clickable(interactionSource = rowInteraction, indication = null, onClick = onClick)
     }
 
     @Composable
@@ -330,6 +360,7 @@ fun SongRow(
                 Modifier
                     .fillMaxWidth()
                     .padding(vertical = outerVerticalPadding)
+                    .then(rowPressModifier)
                     .clip(RoundedCornerShape(16.dp))
                     .background(rowBg)
                     .then(rowInteractionModifier)
@@ -389,6 +420,7 @@ fun SongRow(
                 Modifier
                     .fillMaxWidth()
                     .padding(vertical = outerVerticalPadding)
+                    .then(rowPressModifier)
                     .clip(RoundedCornerShape(18.dp))
                     .background(rowBg)
                     .then(rowInteractionModifier)
@@ -445,6 +477,7 @@ fun SongRow(
         Modifier
             .fillMaxWidth()
             .padding(vertical = outerVerticalPadding)
+            .then(rowPressModifier)
             .clip(RoundedCornerShape(12.dp))
             .background(hyperRowBg)
             .then(rowInteractionModifier)
@@ -1131,7 +1164,12 @@ private fun Modifier.playlistHeaderSearchSurface(shape: Capsule): Modifier {
         else -> .58f
     }
     val collapsed = LocalToolbarCollapsed.current
-    return drawAppGlassBackdrop(
+    val tokenShadow = SearchMaterialTokens.shadow(SearchMaterialTokens.Toolbar, dark)
+    val searchShadow = tokenShadow.copy(
+        alpha = tokenShadow.alpha + collapsed() * .18f,
+    )
+    return materialSurfaceShadow(shape, searchShadow)
+        .drawAppGlassBackdrop(
         backdrop = backdrop,
         shape = { shape },
         effects = {
@@ -1145,13 +1183,7 @@ private fun Modifier.playlistHeaderSearchSurface(shape: Capsule): Modifier {
             )
         },
         highlight = { Highlight.Default.copy(alpha = if (colorStyle) .82f else .65f) },
-        shadow = {
-            Shadow.Default.copy(
-                radius = 10.dp,
-                color = if (dark) Color.Black else Color.Gray,
-                alpha = .14f + collapsed() * .18f,
-            )
-        },
+        shadow = null,
         onDrawSurface = { drawRect(surfaceTint.copy(alpha = tintAlpha)) },
     )
 }
@@ -1311,6 +1343,9 @@ private fun PlaylistHeroHeader(
     heroTopWindow: State<Float>,
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
+    /** null = 不显示收藏按钮；true/false = 已收藏/未收藏（仅酷狗的他人歌单）。 */
+    collected: Boolean? = null,
+    onToggleCollect: () -> Unit = {},
 ) {
     val layout = LocalAuraLayout.current
     val coverSize = if (layout.tablet) 132.dp else 116.dp
@@ -1431,6 +1466,26 @@ private fun PlaylistHeroHeader(
                             colorFilter = ColorFilter.tint(titleColor),
                         )
                     }
+                    if (collected != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onToggleCollect)
+                                .background(if (collected) playAccent else shuffleBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                painter = painterResource(
+                                    if (collected) R.drawable.ic_player_favorite_on else R.drawable.ic_player_favorite,
+                                ),
+                                contentDescription = if (collected) tr("uncollect_playlist", "取消收藏")
+                                else tr("collect_playlist", "收藏歌单"),
+                                modifier = Modifier.size(22.dp),
+                                colorFilter = ColorFilter.tint(if (collected) playOnAccent else titleColor),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1450,6 +1505,7 @@ internal fun CollectionPage(
     addToPlaylist: Boolean = false,
     onDismissAddToPlaylist: () -> Unit = {},
     sortOrder: SongSort = SongSort.DEFAULT,
+    reverseOrder: Boolean = false,
     selectionMode: Boolean = false,
     selectedKeys: Set<String> = emptySet(),
     onEnterSelection: (Song) -> Unit = {},
@@ -1466,7 +1522,10 @@ internal fun CollectionPage(
             (cloud?.songs ?: collection.songs.filter { it.cloud || it.key in visibleByKey }).distinctBy { it.key }
         }
     }
-    val tracks = remember(rawTracks, sortOrder) { sortOrder.applyToPlaylist(rawTracks) }
+    val tracks = remember(rawTracks, sortOrder, reverseOrder) {
+        val sorted = sortOrder.applyToPlaylist(rawTracks)
+        if (reverseOrder) sorted.reversed() else sorted
+    }
     val filtering = searchQuery.isNotBlank()
     val searchActive = filtering || searchExpanded
     LaunchedEffect(cloud, searchActive, cloud?.songs?.size, cloud?.loading, cloud?.hasMore, cloud?.failed, model.account != null) {
@@ -1484,6 +1543,10 @@ internal fun CollectionPage(
     val filteredTracks = remember(tracks, searchQuery) { filterPlaylistSongs(tracks, searchQuery) }
     val isLocalUserPlaylist = localPlaylist != null
     val isOwnedCloudPlaylist = model.isOwnedNeteasePlaylist(cloud)
+    // 酷狗的他人歌单才给「收藏歌单」按钮；自己的和「我喜欢」都不需要。
+    val kugouCollectable = cloud?.playlist?.takeIf {
+        it.provider == PROVIDER_KUGOU && it.specialType != 5 && !model.isKugouOwned(it) && it.remoteId.count { c -> c == '_' } >= 3
+    }
     val canReorder = !filtering && sortOrder == SongSort.DEFAULT && (isLocalUserPlaylist || isOwnedCloudPlaylist)
 
     val coverUri = remember(collection.artwork, rawTracks) {
@@ -1688,6 +1751,7 @@ internal fun CollectionPage(
             .fillMaxSize()
             .onGloballyPositioned { pageTopWindow.floatValue = it.positionInWindow().y },
     ) {
+
     PlaylistHeroStretchBackdrop(
         coverUri = coverUri,
         bannerTheme = resolvedTheme,
@@ -1742,6 +1806,8 @@ internal fun CollectionPage(
                     heroTopWindow = heroTopWindow,
                     onPlay = { model.playCollection(displayTracks, content = if (filtering) null else cloud) },
                     onShuffle = { model.playCollection(displayTracks, content = if (filtering) null else cloud, shuffle = true) },
+                    collected = kugouCollectable?.let { model.isKugouCollected(it.remoteId) },
+                    onToggleCollect = { kugouCollectable?.let { model.toggleKugouCollect(it) } },
                 )
                 }
             }
@@ -2044,6 +2110,8 @@ private fun RankSongRow(
     val openActions = LocalSongActions.current
     val backdrop = LocalToolbarBackdrop.current
     val haptics = LocalHapticFeedback.current
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowPressModifier = Modifier.pressScale(rowInteraction)
     val rowBg by animateColorAsState(
         targetValue = if (selectionMode && selected) MiuixTheme.colorScheme.primaryContainer.copy(alpha = 0.38f) else Color.Transparent,
         animationSpec = tween(180),
@@ -2051,6 +2119,8 @@ private fun RankSongRow(
     )
     val interactionModifier = if (onLongPress != null) {
         Modifier.combinedClickable(
+            interactionSource = rowInteraction,
+            indication = null,
             onClick = onClick,
             onLongClick = {
                 if (!selectionMode) {
@@ -2060,12 +2130,13 @@ private fun RankSongRow(
             },
         )
     } else {
-        Modifier.clickable(onClick = onClick)
+        Modifier.clickable(interactionSource = rowInteraction, indication = null, onClick = onClick)
     }
     Row(
         Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
+            .then(rowPressModifier)
             .clip(RoundedCornerShape(12.dp))
             .background(rowBg)
             .then(interactionModifier)

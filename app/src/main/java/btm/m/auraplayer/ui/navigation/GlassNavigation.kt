@@ -99,6 +99,7 @@ import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
 import btm.m.auraplayer.ui.MaterialExpressiveNavigationBar
 import btm.m.auraplayer.ui.navigation.LabelMode
+import btm.m.auraplayer.ui.navigation.LocalCouiChromeBackdrop
 import btm.m.auraplayer.ui.navigation.NavigationStyle
 import btm.m.auraplayer.ui.navigation.NavigationScaleSettings
 import btm.m.auraplayer.ui.navigation.NavigationCornerSettings
@@ -533,7 +534,8 @@ private fun TrailingActionButton(
         } else {
             Color(0xFFFAFAFA).copy(alpha = 0.4f)
         }
-        NavigationStyle.HYPER_OS_FLOATING, NavigationStyle.SOFT_GLASS -> if (isDarkTheme) {
+        NavigationStyle.HYPER_OS_FLOATING, NavigationStyle.SOFT_GLASS, NavigationStyle.COUI,
+        NavigationStyle.ALIVE -> if (isDarkTheme) {
             Color.Black.copy(alpha = 0.30f)
         } else {
             Color(0xFFF5F5F5).copy(alpha = 0.42f)
@@ -717,7 +719,7 @@ private fun HyperNavigation(
                     floatingShadow = floatingShadow,
                     softBackdropShadow = softBackdropShadow,
                     dimensionScale = dimensionScale,
-                    enableDrag = enableDrag,
+                        enableDrag = enableDrag,
                     tabImageVector = tabImageVector,
                     tabIconContent = tabIconContent,
                     onTabSelected = { index ->
@@ -753,7 +755,7 @@ private fun HyperNavigation(
                         floatingShadow = floatingShadow,
                         softBackdropShadow = softBackdropShadow,
                         dimensionScale = dimensionScale,
-                        enableDrag = enableDrag,
+                            enableDrag = enableDrag,
                         tabImageVector = tabImageVector,
                         tabIconContent = tabIconContent,
                         modifier = Modifier.weight(1f),
@@ -972,6 +974,8 @@ private fun HyperFloatingNavigationBar(
             onDragCancelled = { animateToValue(currentSelectedIndex.toFloat()) },
         )
     }
+    // ColorOS 样式：胶囊换成 COUI 材质与按压动效，尺寸和位置不动。
+    val couiChrome = LocalCouiChromeBackdrop.current != null && android.os.Build.VERSION.SDK_INT >= 34
     val touchInteractionSource = remember { MutableInteractionSource() }
     val touchPressed by touchInteractionSource.collectIsPressedAsState()
     val touchProgress by animateFloatAsState(
@@ -1058,8 +1062,10 @@ private fun HyperFloatingNavigationBar(
                     ambientColor = if (softBackdropShadow) Color.Black.copy(alpha = 0.1f) else shadowColor,
                     spotColor = if (softBackdropShadow) Color.Black.copy(alpha = 0.1f) else shadowColor,
                 ))
+                .then(Modifier.couiChromeSurface(capsule, isDarkTheme, interactive = true))
                 .then(
-                    if (advancedMaterial && softGlass) {
+                    if (couiChrome) Modifier
+                    else if (advancedMaterial && softGlass) {
                         Modifier.softGlassSurface(
                             backdrop = backdrop,
                             shape = capsule,

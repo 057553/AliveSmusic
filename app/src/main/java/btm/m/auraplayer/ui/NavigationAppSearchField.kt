@@ -29,6 +29,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
+import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
@@ -56,19 +57,21 @@ internal fun NavigationAppSearchField(
     hint: String = tr("appNavigationSearchHint", "搜索应用名或包名"),
     floating: Boolean = true,
     drawSurface: Boolean = true,
+    surfaceBackdrop: Backdrop? = null,
     requestFocus: Boolean = false,
     enabled: Boolean = true,
     onSubmit: () -> Unit = {},
 ) {
-    val backdrop = LocalToolbarBackdrop.current
+    val backdrop = surfaceBackdrop ?: LocalToolbarBackdrop.current
     val uiStyle = LocalAppUiStyle.current
     val advancedMaterial = LocalAdvancedMaterialEnabled.current
-    val solidSurface = uiStyle != AppUiStyle.HYPER || !advancedMaterial
+    // Search keeps one material family even when the rest of the app uses Material/One UI.
+    val solidSurface = !advancedMaterial || !isRuntimeShaderSupported()
     val colorStyle = LocalAppInterfaceStyle.current == AppInterfaceStyle.COLOR
     val shape = remember { Capsule(RoundedCornerStyle.Continuous) }
     val surface = MiuixTheme.colorScheme.surfaceContainer
     val light = surface.luminance() > .5f
-    val glassAvailable = !solidSurface && backdrop != null && isRuntimeShaderSupported()
+    val glassAvailable = !solidSurface && backdrop != null
     val tint = if (uiStyle == AppUiStyle.ONE) {
         Color(rememberActiveOneUiPalette().cardAlt)
     } else if (uiStyle == AppUiStyle.MATERIAL) {
@@ -77,27 +80,24 @@ internal fun NavigationAppSearchField(
         if (light) Color(0xFFF5F5F5) else Color(0xFF242424)
     } else (if (light) Color(0xFFF8F8F8) else surface)
         .copy(alpha = if (glassAvailable && colorStyle) .62f else if (glassAvailable) .30f else .90f)
-    val glass = if (!drawSurface) Modifier else if (usesHyperGlass()) {
-        Modifier.hyperGlassSurface(backdrop, shape, fill = surface)
-    } else if (usesSoftGlass() && !solidSurface) {
-        Modifier.softGlassSurface(backdrop, shape, fill = surface)
-    } else if (glassAvailable) {
-        Modifier.drawLiquidGlassBackdrop(
-            backdrop = requireNotNull(backdrop),
-            shape = { shape },
-            effects = {
-                vibrancy()
-                blur((if (colorStyle) 14.dp else SEARCH_GLASS_BLUR).toPx())
-                lens(18.dp.toPx(), if (colorStyle) 0f else SEARCH_GLASS_REFRACTION.toPx(), depthEffect = true, chromaticAberration = false)
-            },
-            highlight = { Highlight.Default.copy(alpha = if (colorStyle) .82f else .25f) },
-            shadow = {
-                Shadow.Default.copy(radius = 12.dp, color = if (light) Color.Gray else Color.Black, alpha = .25f)
-            },
-            innerShadow = null,
-            onDrawSurface = { drawRect(tint) },
+    // Search is a single material family: always use the soft navigation glass when the
+    // backdrop shader is available, instead of mixing Liquid/Alive/Hyper surfaces per widget.
+    val softMaterial = btm.m.auraplayer.ui.LocalSoftGlassNavigationMaterial.current
+    val glass = if (!drawSurface) Modifier else if (glassAvailable) {
+        Modifier.materialSurfaceShadow(
+            shape,
+            SearchMaterialTokens.shadow(SearchMaterialTokens.Field, !light),
+            softMaterial.shadowScale(),
+        ).softGlassSurface(
+            backdrop, shape,
+            fill = surface,
+            shadow = null,
         )
-    } else Modifier.clip(shape).background(tint)
+    } else Modifier.materialSurfaceShadow(
+        shape,
+        SearchMaterialTokens.shadow(SearchMaterialTokens.Field, !light),
+        softMaterial.shadowScale(),
+    ).clip(shape).background(tint)
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
@@ -128,7 +128,7 @@ internal fun NavigationAppSearchField(
             .fillMaxWidth() else Modifier),
     ) {
         Row(
-            Modifier.fillMaxWidth().height(56.dp).clip(shape).then(glass)
+            Modifier.fillMaxWidth().height(56.dp).then(glass).clip(shape)
                 .then(highlight.gestureModifier).then(highlight.modifier)
                 .clickable(enabled = enabled, interactionSource = null, indication = null) {
                     focusRequester.requestFocus()

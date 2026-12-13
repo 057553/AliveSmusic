@@ -64,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import com.kyant.backdrop.shadow.Shadow
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -496,26 +497,45 @@ internal fun HomeListeningSidebarOverlay(
             val avatarUri = remember(
                 settings.localAvatarPath,
                 settings.cloudDisabled,
+                settings.kugouOnly,
                 model.account?.avatar,
                 model.qqAccount?.avatar,
+                model.kugouAccount?.avatar,
+                model.kugouNickname,
             ) {
                 settings.localAvatarPath.ifBlank {
                     if (!settings.cloudDisabled) {
-                        model.account?.avatar.orEmpty().ifBlank { model.qqAccount?.avatar.orEmpty() }
+                        if (settings.kugouOnly) {
+                            model.kugouAccount?.avatar.orEmpty()
+                        } else {
+                            model.account?.avatar.orEmpty()
+                                .ifBlank { model.qqAccount?.avatar.orEmpty() }
+                                .ifBlank { model.kugouAccount?.avatar.orEmpty() }
+                        }
                     } else ""
                 }
             }
             val displayName = remember(
                 settings.localUserName,
                 settings.cloudDisabled,
+                settings.kugouOnly,
                 model.account?.nickname,
                 model.qqAccount?.nickname,
+                model.kugouAccount?.nickname,
+                model.kugouNickname,
             ) {
                 settings.localUserName.ifBlank {
                     if (!settings.cloudDisabled) {
-                        model.account?.nickname.orEmpty().ifBlank { model.qqAccount?.nickname.orEmpty() }
+                        if (settings.kugouOnly) {
+                            model.kugouAccount?.nickname.orEmpty().ifBlank { model.kugouNickname }
+                        } else {
+                            model.account?.nickname.orEmpty()
+                                .ifBlank { model.qqAccount?.nickname.orEmpty() }
+                                .ifBlank { model.kugouAccount?.nickname.orEmpty() }
+                                .ifBlank { model.kugouNickname }
+                        }
                     } else ""
-                }.ifBlank { "Aura Player" }
+                }.ifBlank { "AliveSmusic" }
             }
 
             val listState = rememberLazyListState()
@@ -554,7 +574,11 @@ internal fun HomeListeningSidebarOverlay(
                         },
                     ),
             ) {
-                Box(Modifier.matchParentSize().then(drawerGlassModifier))
+                Box(
+                    Modifier.matchParentSize()
+                        .then(drawerGlassModifier)
+                        .materialOptics(drawerShape, navMaterial, isDark),
+                )
                 val itemPlacementSpring = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.86f, stiffness = 280f)
                 val itemFadeSpring = spring<Float>(dampingRatio = 0.86f, stiffness = 280f)
                 LazyColumn(
@@ -818,6 +842,10 @@ private fun SidebarHeader(
         Box(
             modifier = Modifier
                 .size(34.dp)
+                .materialSurfaceShadow(
+                    CircleShape,
+                    SearchMaterialTokens.shadow(SearchMaterialTokens.Toolbar, isDark),
+                )
                 .clip(CircleShape)
                 .background(buttonBg)
                 .border(1.dp, buttonBorder, CircleShape)
@@ -834,6 +862,10 @@ private fun SidebarHeader(
         Box(
             modifier = Modifier
                 .size(34.dp)
+                .materialSurfaceShadow(
+                    CircleShape,
+                    SearchMaterialTokens.shadow(SearchMaterialTokens.Toolbar, isDark),
+                )
                 .clip(CircleShape)
                 .background(buttonBg)
                 .border(1.dp, buttonBorder, CircleShape)

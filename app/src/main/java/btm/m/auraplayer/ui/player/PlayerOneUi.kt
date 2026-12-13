@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,6 +56,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import btm.m.auraplayer.R
+import btm.m.auraplayer.ui.pressBloom
 import btm.m.auraplayer.ui.tr
 import dev.pascal.oneuikit.MonetTones
 import kotlinx.coroutines.delay
@@ -243,16 +245,11 @@ internal fun OneUiPlayerPlayPauseButton(
         animationSpec = onePlayerSpring(),
         label = "onePlayCorner",
     )
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.92f else 1f,
-        animationSpec = onePlayerSpring(),
-        label = "onePlayScale",
-    )
-
     Box(
         modifier = Modifier
             .size(touchSize)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            
+            .playerHyperPress(interactionSource, colors.accent)
             .clip(RoundedCornerShape(corner))
             .background(colors.accentDeep)
             .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick)
@@ -279,16 +276,11 @@ internal fun OneUiPlayerTransportButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.92f else 1f,
-        animationSpec = onePlayerSpring(),
-        label = "oneTransportScale",
-    )
-
     Box(
         modifier = Modifier
             .size(touchSize)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            
+            .playerHyperPress(interactionSource, colors.accent)
             .clip(CircleShape)
             .background(colors.cardAlt)
             .border(0.75.dp, colors.divider, CircleShape)
@@ -317,18 +309,14 @@ internal fun OneUiPlayerBottomButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.90f else 1f,
-        animationSpec = onePlayerSpring(),
-        label = "oneBottomScale",
-    )
     val bg = if (selected) colors.chip else colors.cardAlt
     val fg = if (selected) colors.onChip else colors.subText
 
     Box(
         modifier = Modifier
             .size(touchSize)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            
+            .playerHyperPress(interactionSource, colors.accent)
             .clip(RoundedCornerShape(16.dp))
             .background(bg)
             .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick)
@@ -412,14 +400,23 @@ internal fun OneUiPlayerVolumeSlider(
     }
     val displayedValue = if (usbActive) (if (dragging) value else effectsState.usbVolume) else value
     val sliderEnabled = usbActive || !manager.isVolumeFixed
+    val volumeDownInteraction = remember { MutableInteractionSource() }
+    val volumeUpInteraction = remember { MutableInteractionSource() }
+    val volumeButtonShape = RoundedCornerShape(10.dp)
 
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier
                 .size(30.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .pressBloom(volumeDownInteraction, volumeButtonShape, colors.accent, .30f, 1.12f)
+                .clip(volumeButtonShape)
                 .background(colors.cardAlt)
-                .clickable(enabled = sliderEnabled, role = Role.Button) {
+                .clickable(
+                    interactionSource = volumeDownInteraction,
+                    indication = null,
+                    enabled = sliderEnabled,
+                    role = Role.Button,
+                ) {
                     value = if (usbActive) effects.stepUsbVolume(increase = false, showHud = false)
                     else stepMediaVolume(manager, max, increase = false)
                 },
@@ -433,30 +430,45 @@ internal fun OneUiPlayerVolumeSlider(
             )
         }
         Spacer(Modifier.width(8.dp))
-        OneUiPlayerProgressSlider(
-            value = displayedValue,
-            label = tr("media_volume", "媒体音量"),
-            colors = colors,
-            modifier = Modifier.weight(1f).fillMaxHeight(),
-            onChange = { next ->
-                dragging = true
-                value = next
-                if (usbActive) {
-                    effects.setUsbVolume(next, showHud = false)
-                } else {
-                    manager.setStreamVolume(AudioManager.STREAM_MUSIC, (next * max).roundToInt(), 0)
-                }
-            },
-            onFinished = { dragging = false },
-            enabled = sliderEnabled,
-        )
+        Box(Modifier.weight(1f).fillMaxHeight()) {
+            OneUiPlayerProgressSlider(
+                value = displayedValue,
+                label = tr("media_volume", "媒体音量"),
+                colors = colors,
+                modifier = Modifier.fillMaxSize(),
+                onChange = { next ->
+                    dragging = true
+                    value = next
+                    if (usbActive) {
+                        effects.setUsbVolume(next, showHud = false)
+                    } else {
+                        manager.setStreamVolume(AudioManager.STREAM_MUSIC, (next * max).roundToInt(), 0)
+                    }
+                },
+                onFinished = { dragging = false },
+                enabled = sliderEnabled,
+            )
+            HyperGlowDragOverlay(
+                fraction = displayedValue,
+                active = dragging && sliderEnabled,
+                accentColor = colors.accent,
+                isLightSurface = !colors.dark,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
         Spacer(Modifier.width(8.dp))
         Box(
             Modifier
                 .size(30.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .pressBloom(volumeUpInteraction, volumeButtonShape, colors.accent, .30f, 1.12f)
+                .clip(volumeButtonShape)
                 .background(colors.cardAlt)
-                .clickable(enabled = sliderEnabled, role = Role.Button) {
+                .clickable(
+                    interactionSource = volumeUpInteraction,
+                    indication = null,
+                    enabled = sliderEnabled,
+                    role = Role.Button,
+                ) {
                     value = if (usbActive) effects.stepUsbVolume(increase = true, showHud = false)
                     else stepMediaVolume(manager, max, increase = true)
                 },

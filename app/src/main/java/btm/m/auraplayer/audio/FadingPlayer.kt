@@ -41,26 +41,24 @@ class FadingPlayer(private val delegate: Player, private val store: EffectsStore
         requested = playWhenReady
         ramp?.cancel(); fadingOut = false
         val settings = store.state.value
-        if (!settings.fade || (!playWhenReady && !delegate.isPlaying)) {
+        // 暂停必须立刻生效：原来的淡出要等 fadeMs 跑完才真正 pause，
+        // 手感和「按下去过一会儿才停」一样。现在只保留淡入，暂停直接切。
+        if (!settings.fade || !playWhenReady) {
             delegate.volume = userVolume; delegate.playWhenReady = playWhenReady; return
         }
-        val initial = if (playWhenReady && !delegate.playWhenReady) 0f else delegate.volume
-        if (playWhenReady) { delegate.volume = initial; delegate.playWhenReady = true }
-        fadingOut = !playWhenReady
+        val initial = if (!delegate.playWhenReady) 0f else delegate.volume
+        delegate.volume = initial; delegate.playWhenReady = true
         ramp = scope.launch {
-            if (playWhenReady) {
-                while (!delegate.isPlaying && delegate.playWhenReady && delegate.playbackState != Player.STATE_ENDED) delay(16)
-                if (!delegate.playWhenReady || delegate.playbackState == Player.STATE_ENDED) return@launch
-            }
+            while (!delegate.isPlaying && delegate.playWhenReady && delegate.playbackState != Player.STATE_ENDED) delay(16)
+            if (!delegate.playWhenReady || delegate.playbackState == Player.STATE_ENDED) return@launch
             val start = android.os.SystemClock.elapsedRealtime()
             while (true) {
                 val fraction = ((android.os.SystemClock.elapsedRealtime() - start).toFloat() / settings.fadeMs).coerceIn(0f, 1f)
                 val eased = .5f - .5f * kotlin.math.cos(fraction * kotlin.math.PI.toFloat())
-                delegate.volume = initial + ((if (playWhenReady) userVolume else 0f) - initial) * eased
+                delegate.volume = initial + (userVolume - initial) * eased
                 if (fraction >= 1) break
                 delay(16)
             }
-            if (!playWhenReady) { delegate.pause(); fadingOut = false; delegate.volume = userVolume }
         }
     }
 }

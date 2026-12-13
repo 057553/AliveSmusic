@@ -8,6 +8,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,6 +65,7 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import btm.m.auraplayer.R
+import btm.m.auraplayer.ui.pressBloom
 import btm.m.auraplayer.ui.tr
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -277,16 +280,11 @@ internal fun MaterialExpressivePlayPauseButton(
         animationSpec = expressiveSpatialSpring(),
         label = "m3ePlayCorner"
     )
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.92f else 1f,
-        animationSpec = expressiveSpatialSpring(),
-        label = "m3ePlayScale"
-    )
-
     Box(
         modifier = Modifier
             .size(width = width, height = touchHeight)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            
+            .playerHyperPress(interactionSource, colors.primary)
             .clip(RoundedCornerShape(corner))
             .background(containerColor)
             .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick)
@@ -320,16 +318,11 @@ internal fun MaterialExpressiveTransportButton(
         animationSpec = expressiveSpatialSpring(),
         label = "m3eTransportCorner"
     )
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.92f else 1f,
-        animationSpec = expressiveSpatialSpring(),
-        label = "m3eTransportScale"
-    )
-
     Box(
         modifier = Modifier
             .size(width = width, height = height)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            
+            .playerHyperPress(interactionSource, containerColor)
             .clip(RoundedCornerShape(corner))
             .background(containerColor)
             .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick)
@@ -381,16 +374,11 @@ internal fun MaterialExpressiveBottomButton(
         animationSpec = expressiveSpatialSpring(),
         label = "m3eBottomCorner"
     )
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.9f else 1f,
-        animationSpec = expressiveSpatialSpring(),
-        label = "m3eBottomScale"
-    )
-
     Box(
         modifier = Modifier
             .size(width = width, height = touchSize)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            
+            .playerHyperPress(interactionSource, if (selected) selectedBg else colors.primary)
             .clip(RoundedCornerShape(corner))
             .background(containerColor)
             .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick)
@@ -478,6 +466,8 @@ internal fun MaterialExpressiveVolumeSlider(
     }
     val displayedValue = if (usbActive) (if (dragging) value else effectsState.usbVolume) else value
     val sliderEnabled = usbActive || !manager.isVolumeFixed
+    val volumeDownInteraction = remember { MutableInteractionSource() }
+    val volumeUpInteraction = remember { MutableInteractionSource() }
 
     val badgeBg = colors.surfaceContainerHigh.copy(alpha = if (colors.dark) .80f else .92f)
     val trackBg = colors.surfaceContainerHighest.copy(alpha = if (colors.dark) .55f else .85f)
@@ -486,9 +476,15 @@ internal fun MaterialExpressiveVolumeSlider(
         Box(
             Modifier
                 .size(30.dp)
+                .pressBloom(volumeDownInteraction, glowColor = colors.primary, glowAlpha = .30f, scaleUp = 1.12f)
                 .clip(CircleShape)
                 .background(badgeBg)
-                .clickable(enabled = sliderEnabled, role = Role.Button) {
+                .clickable(
+                    interactionSource = volumeDownInteraction,
+                    indication = null,
+                    enabled = sliderEnabled,
+                    role = Role.Button,
+                ) {
                     value = if (usbActive) effects.stepUsbVolume(increase = false, showHud = false)
                     else stepMediaVolume(manager, max, increase = false)
                 },
@@ -502,32 +498,47 @@ internal fun MaterialExpressiveVolumeSlider(
             )
         }
         Spacer(Modifier.width(8.dp))
-        MaterialWavyProgressSlider(
-            value = displayedValue,
-            playing = false,
-            label = tr("media_volume", "媒体音量"),
-            activeColor = colors.secondary,
-            trackColor = trackBg,
-            modifier = Modifier.weight(1f).fillMaxHeight(),
-            onChange = { next ->
-                dragging = true
-                value = next
-                if (usbActive) {
-                    effects.setUsbVolume(next, showHud = false)
-                } else {
-                    manager.setStreamVolume(AudioManager.STREAM_MUSIC, (next * max).roundToInt(), 0)
-                }
-            },
-            onFinished = { dragging = false },
-            enabled = sliderEnabled
-        )
+        Box(Modifier.weight(1f).fillMaxHeight()) {
+            MaterialWavyProgressSlider(
+                value = displayedValue,
+                playing = false,
+                label = tr("media_volume", "媒体音量"),
+                activeColor = colors.secondary,
+                trackColor = trackBg,
+                modifier = Modifier.fillMaxSize(),
+                onChange = { next ->
+                    dragging = true
+                    value = next
+                    if (usbActive) {
+                        effects.setUsbVolume(next, showHud = false)
+                    } else {
+                        manager.setStreamVolume(AudioManager.STREAM_MUSIC, (next * max).roundToInt(), 0)
+                    }
+                },
+                onFinished = { dragging = false },
+                enabled = sliderEnabled
+            )
+            HyperGlowDragOverlay(
+                fraction = displayedValue,
+                active = dragging && sliderEnabled,
+                accentColor = colors.primary,
+                isLightSurface = !colors.dark,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
         Spacer(Modifier.width(8.dp))
         Box(
             Modifier
                 .size(30.dp)
+                .pressBloom(volumeUpInteraction, glowColor = colors.primary, glowAlpha = .30f, scaleUp = 1.12f)
                 .clip(CircleShape)
                 .background(badgeBg)
-                .clickable(enabled = sliderEnabled, role = Role.Button) {
+                .clickable(
+                    interactionSource = volumeUpInteraction,
+                    indication = null,
+                    enabled = sliderEnabled,
+                    role = Role.Button,
+                ) {
                     value = if (usbActive) effects.stepUsbVolume(increase = true, showHud = false)
                     else stepMediaVolume(manager, max, increase = true)
                 },

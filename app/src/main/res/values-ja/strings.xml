@@ -5,7 +5,7 @@
     <string name="widget_cover_label">カバー再生</string>
     <string name="widget_cover_description">大画面カバーアートと再生コントロール</string>
     <string name="widget_default_title">再生中の曲はありません</string>
-    <string name="widget_default_artist">タップして Aura Player を開く</string>
+    <string name="widget_default_artist">タップして AliveSmusic を開く</string>
     <string name="widget_up_next">次に再生</string>
     <string name="widget_no_upcoming">次の曲はありません</string>
     <string name="widget_prev_track">前の曲</string>

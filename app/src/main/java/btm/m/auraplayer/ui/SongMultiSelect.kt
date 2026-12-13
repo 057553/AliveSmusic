@@ -693,9 +693,11 @@ internal fun PlaylistToolbarMenu(
     isDailyCollection: Boolean,
     tracks: List<Song>,
     sortOrder: SongSort,
+    reverseOrder: Boolean = false,
     onAddSongs: () -> Unit,
     onEnterMultiSelect: () -> Unit,
     onSelectSort: (SongSort) -> Unit,
+    onToggleReverse: () -> Unit = {},
 ) {
     val iconColor = MiuixTheme.colorScheme.onSurface
     var menuOpen by remember { mutableStateOf(false) }
@@ -733,6 +735,10 @@ internal fun PlaylistToolbarMenu(
         ),
         DropdownItem(
             tr("sort", "排序"),
+            icon = { modifier -> Image(MiuixIcons.Symbol.Sort1.toImageVector(), null, modifier.size(22.dp), colorFilter = ColorFilter.tint(iconColor)) },
+        ),
+        DropdownItem(
+            if (reverseOrder) tr("sort_reverse_on", "倒序排列") else tr("sort_reverse_off", "正序排列"),
             icon = { modifier -> Image(MiuixIcons.Symbol.Sort1.toImageVector(), null, modifier.size(22.dp), colorFilter = ColorFilter.tint(iconColor)) },
         ),
     )
@@ -788,7 +794,8 @@ internal fun PlaylistToolbarMenu(
                                         }
                                     }
                                     2 -> select(onEnterMultiSelect)
-                                    else -> sortExpanded = !sortExpanded
+                                    3 -> sortExpanded = !sortExpanded
+                                    else -> select(onToggleReverse)
                                 }
                             },
                         )

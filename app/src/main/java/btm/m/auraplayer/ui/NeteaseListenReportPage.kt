@@ -248,7 +248,7 @@ internal fun NeteaseListenReportPage(
                                 startDate = window.startDate,
                                 endDate = window.endDate,
                                 title = tr("loading", "加载中…"),
-                                subtitle = tr("listening_report_loading", "正在汇总网易云官方与 Aura Player 收听记录"),
+                                subtitle = tr("listening_report_loading", "正在汇总网易云官方与 AliveSmusic 收听记录"),
                             )
                         }
                         return@LazyColumn
@@ -260,7 +260,7 @@ internal fun NeteaseListenReportPage(
                                 startDate = report?.startDate ?: window.startDate,
                                 endDate = report?.endDate ?: window.endDate,
                                 title = tr("listening_report_empty", "本期暂无听歌记录"),
-                                subtitle = tr("listening_report_empty_hint", "在网易云音乐或 Aura Player 中播放歌曲后，报告会自动合并更新"),
+                                subtitle = tr("listening_report_empty_hint", "在网易云音乐或 AliveSmusic 中播放歌曲后，报告会自动合并更新"),
                             )
                         }
                         item("sync_footer_empty") {
@@ -518,7 +518,7 @@ private fun ReportHeroCard(
             ) {
                 Box(Modifier.size(6.dp).clip(CircleShape).background(primary.copy(alpha = 0.85f)))
                 Text(
-                    text = tr("report_combined_source", "已合并网易云音乐官方与 Aura Player 收听数据"),
+                    text = tr("report_combined_source", "已合并网易云音乐官方与 AliveSmusic 收听数据"),
                     color = muted,
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -1037,9 +1037,9 @@ private fun ReportSyncFooterCard(
             }
             Text(
                 text = if (auraPlayCount > 0) {
-                    tr("report_aura_contrib", "Aura Player 本期记录 %d 次播放，其中 %d 次已上报至网易云官方").format(auraPlayCount, auraSyncedCount)
+                    tr("report_aura_contrib", "AliveSmusic 本期记录 %d 次播放，其中 %d 次已上报至网易云官方").format(auraPlayCount, auraSyncedCount)
                 } else {
-                    tr("report_aura_contrib_empty", "在 Aura Player 播放网易云歌曲时将自动累计并同步至官方年度报告")
+                    tr("report_aura_contrib_empty", "在 AliveSmusic 播放网易云歌曲时将自动累计并同步至官方年度报告")
                 },
                 color = muted,
                 fontSize = 12.sp,

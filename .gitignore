@@ -18,3 +18,10 @@ server/*.log
 *.jks
 *.keystore
 *.hprof
+
+# 构建产物与图标设计工作区不进仓库
+/dist/
+/.icon-work/
+
+# exFAT/AppleDouble 元数据（本仓库位于移动盘）
+._*

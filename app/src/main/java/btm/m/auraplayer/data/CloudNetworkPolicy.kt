@@ -43,6 +43,21 @@ object CloudHttpClient {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)
+            // 酷狗图片 CDN 对空 Referer 的请求会返回 403，封面全部加载失败
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val host = request.url.host.lowercase()
+                if (host.contains("kugou.com") || host.contains("kugou.net")) {
+                    chain.proceed(
+                        request.newBuilder()
+                            .header("Referer", "https://www.kugou.com/")
+                            .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
+                            .build(),
+                    )
+                } else {
+                    chain.proceed(request)
+                }
+            }
             .build()
     }
 }

@@ -21,7 +21,6 @@ import btm.m.auraplayer.data.SEARCH_BACKGROUND_PERCENT_RANGE
 import btm.m.auraplayer.data.SEARCH_DEBOUNCE_MS_RANGE
 import btm.m.auraplayer.data.SEARCH_HISTORY_LIMITS
 import btm.m.auraplayer.data.SearchContentScope
-import btm.m.auraplayer.data.SearchMaterial
 import btm.m.auraplayer.data.SearchSettingsConfig
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
@@ -30,13 +29,6 @@ import kotlin.math.roundToInt
 internal fun searchContentScopeLabel(scope: SearchContentScope): String = when (scope) {
     SearchContentScope.LOCAL -> tr("local", "本地")
     SearchContentScope.CLOUD -> tr("cloud", "云端")
-}
-
-private fun searchMaterialLabel(material: SearchMaterial): String = when (material) {
-    SearchMaterial.FOLLOW_GLOBAL -> tr("search_material_follow_global", "跟随全局")
-    SearchMaterial.HYPER_GLASS -> tr("app_glass_material_hyper", "Hyper Glass")
-    SearchMaterial.LIQUID_GLASS -> tr("app_glass_material_glass", "Liquid Glass")
-    SearchMaterial.SOLID -> tr("search_material_solid", "纯色")
 }
 
 @Composable
@@ -142,15 +134,6 @@ internal fun SearchSettingsPage(model: AuraViewModel, padding: PaddingValues) {
     ) {
         item(key = "appearance") {
             Group(tr("appearance", "外观")) {
-                val materials = SearchMaterial.entries
-                GlassDropdownPreference(
-                    title = tr("app_glass_material", "材质"),
-                    items = materials.map(::searchMaterialLabel),
-                    selectedIndex = search.material.ordinal,
-                    backdrop = backdrop,
-                ) { index ->
-                    updateSearch { it.copy(material = materials[index]) }
-                }
                 SearchBackgroundSlider(
                     title = tr("search_fullscreen_background_blur", "全屏背景模糊"),
                     value = search.fullScreenBlurPercent,
@@ -206,18 +189,22 @@ internal fun SearchSettingsPage(model: AuraViewModel, padding: PaddingValues) {
                     }
                 }
 
-                BlurAnimatedVisibility(
-                    visible = !cloudDisabled && SearchContentScope.CLOUD in activeScopes,
-                    label = "search-cloud-provider",
-                ) {
-                    val providers = listOf("netease", "qq")
+                if (!cloudDisabled) {
+                    val providerValues = listOf("netease", "qq", "kugou")
+                    val providerLabels = listOf(
+                        tr("netease", "网易云音乐"),
+                        tr("qq_music", "QQ音乐"),
+                        tr("kugou_music", "酷狗概念版"),
+                    )
+                    val currentProvider = settings.cloudSearchSource
+                        .takeIf { it in providerValues } ?: "netease"
                     GlassDropdownPreference(
-                        title = tr("cloud_search_source", "云端搜索内容"),
-                        items = listOf(tr("netease", "网易云音乐"), tr("qq_music", "QQ音乐")),
-                        selectedIndex = providers.indexOf(settings.cloudSearchSource).coerceAtLeast(0),
+                        title = tr("cloud_search_source", "云端搜索源"),
+                        items = providerLabels,
+                        selectedIndex = providerValues.indexOf(currentProvider).coerceAtLeast(0),
                         backdrop = backdrop,
                     ) { index ->
-                        model.updateSettings { it.copy(cloudSearchSource = providers[index]) }
+                        model.updateSettings { it.copy(cloudSearchSource = providerValues[index]) }
                     }
                 }
 

@@ -16,7 +16,7 @@
         <package android:name="moe.shizuku.privileged.api" />
     </queries>
     <application android:name=".AuraApplication" android:allowBackup="false"
-        android:label="Aura Player" android:icon="@mipmap/ic_launcher"
+        android:label="AliveSmusic" android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true" android:theme="@style/Theme.Aura"
         android:enableOnBackInvokedCallback="true" android:usesCleartextTraffic="true">
@@ -24,7 +24,7 @@
         <meta-data android:name="lyricon_module_author" android:value="btm_m" />
         <meta-data
             android:name="lyricon_module_description"
-            android:value="Aura Player Lyricon Provider for HyperLyrics Enhanced" />
+            android:value="AliveSmusic Lyricon Provider for HyperLyrics Enhanced" />
         <meta-data android:name="lyricon_module_tags" android:resource="@array/lyricon_module_tags" />
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <uses-native-library android:name="libOpenCL.so" android:required="false" />

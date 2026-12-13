@@ -25,19 +25,32 @@ data class Song(
     val fileName: String = "",
     val vip: Boolean = false,
     val albumRemoteId: String = "",
-) { val key: String get() = if (cloud) (if (provider == "qq") "cloud:qq:$id" else "cloud:$id") else "local:$uri" }
+) {
+    /**
+     * 队列/收藏/播放记录里的稳定主键。
+     * 网易云历史数据没有 provider（空串），QQ 用数字 songmid，酷狗用 32 位 hash。
+     */
+    val key: String get() = when {
+        !cloud -> "local:$uri"
+        provider == PROVIDER_QQ -> "cloud:qq:$id"
+        provider == PROVIDER_KUGOU -> "cloud:kugou:" + uri.substringAfterLast('/').substringBefore('?')
+        else -> "cloud:$id"
+    }
+}
 
 data class MusicCollection(val key: String, val title: String, val subtitle: String, val songs: List<Song>, val artwork: String = "")
 data class LocalPlaylist(val id: String, val name: String, val songKeys: List<String>)
 data class MusicDirectory(val title: String, val collections: List<MusicCollection>, val artists: Boolean = false)
 
-data class CloudPlaylist(val id: Long, val name: String, val count: Int, val artwork: String, val specialType: Int = 0, val creatorId: Long = 0, val provider: String = "")
+data class CloudPlaylist(val id: Long, val name: String, val count: Int, val artwork: String, val specialType: Int = 0, val creatorId: Long = 0, val provider: String = "", val remoteId: String = "")
 data class CloudAccount(val userId: Long, val nickname: String, val avatar: String)
 data class CloudVipInfo(
     val label: String = "",
     val level: Int = 0,
     val tier: String = "",
     val active: Boolean = false,
+    /** 到期日（yyyy-MM-dd），上游给了才非空。 */
+    val expire: String = "",
 )
 data class CloudPurchasedAlbum(
     val id: Long,

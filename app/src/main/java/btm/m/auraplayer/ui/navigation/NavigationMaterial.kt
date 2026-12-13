@@ -15,10 +15,25 @@ data class NavigationMaterial(
     val dispersion: Boolean? = null,
     val selectionOpacity: Int = 100,
     val pressBoost: Int = 100,
+    /** 内缘白光强度；0 关闭，100 为默认，300 可到纯白。独立于高光。 */
+    val innerGlow: Int = 100,
+    /** 内晕光向内的扩散范围；100 为默认，200 为两倍。 */
+    val innerGlowRange: Int = 100,
+    /** 选中滑块跟手光强度；0 关闭。 */
+    val followLight: Int = 100,
+    /** 材质阴影强度；0 关闭，100 为默认。 */
+    val shadow: Int = 100,
 ) {
     fun normalized() = copy(blur = blur.coerceIn(0, MAX_NAVIGATION_MATERIAL_BLUR), opacity = opacity.coerceIn(0, MAX_NAVIGATION_MATERIAL_OPACITY),
         refraction = refraction.coerceIn(0, 200), thickness = thickness.coerceIn(0, 200),
-        highlight = highlight.coerceIn(0, 200), selectionOpacity = selectionOpacity.coerceIn(0, 300), pressBoost = pressBoost.coerceIn(0, 200))
+        highlight = highlight.coerceIn(0, 200), selectionOpacity = selectionOpacity.coerceIn(0, 300), pressBoost = pressBoost.coerceIn(0, 200),
+        innerGlow = innerGlow.coerceIn(0, 300), innerGlowRange = innerGlowRange.coerceIn(0, 200),
+        followLight = followLight.coerceIn(0, 200),
+        shadow = shadow.coerceIn(0, 200))
+    /** 内晕光独立强度：100 为默认，300 可达到纯白边缘。 */
+    fun innerGlowScale(): Float = innerGlow / 100f
+    fun innerGlowRangeScale(): Float = innerGlowRange / 100f
+    fun shadowScale(): Float = (shadow / 100f).coerceIn(0f, 2f)
     fun alpha(original: Float): Float = (original * opacity / 100f).coerceIn(0f, 1f)
     fun light(original: Float): Float = (original * highlight / 100f).coerceIn(0f, 1f)
 
@@ -55,14 +70,15 @@ object NavigationMaterialSettings {
     const val KEY_FOLLOW = "navigation_material_use_global"
     const val KEY_MODULE = "${PREFIX}module_enabled"
     const val PREVIEW_FILE = "navigation_material/preview.jpg"
+    /** 只保留两套材质：HyperOS 底部（兼柔光玻璃）与液态玻璃。 */
     val styles = listOf(
-        NavigationStyle.HYPER_OS_FLOATING,
-        NavigationStyle.HARMONY_OS_FLOATING,
-        NavigationStyle.LIQUID_GLASS,
         NavigationStyle.HYPER_OS,
-        NavigationStyle.SOFT_GLASS,
+        NavigationStyle.LIQUID_GLASS,
     )
-    private val fields = listOf("blur", "opacity", "refraction", "thickness", "highlight", "dispersion", "selection_opacity", "press_boost")
+    private val fields = listOf(
+        "blur", "opacity", "refraction", "thickness", "highlight", "dispersion",
+        "selection_opacity", "press_boost", "inner_glow", "inner_glow_range", "follow_light", "shadow",
+    )
     fun defaults(style: NavigationStyle): NavigationMaterial = when (style) {
         NavigationStyle.HYPER_OS_FLOATING -> NavigationMaterial(
             blur = 244, opacity = 42, refraction = 0, thickness = 0,
@@ -72,7 +88,13 @@ object NavigationMaterialSettings {
             blur = 160, opacity = 110, refraction = 61, thickness = 140,
             highlight = 155, dispersion = true,
         )
-        NavigationStyle.SOFT_GLASS -> NavigationMaterial(selectionOpacity = 169)
+        // HyperOS 底部接管柔光玻璃：沿用原柔光玻璃的选中块浓度。
+        NavigationStyle.HYPER_OS -> NavigationMaterial(selectionOpacity = 169)
+        // ColorOS 胶囊：比 HyperOS 悬浮更实一点、高光更弱，选中块更明显
+        NavigationStyle.COUI -> NavigationMaterial(
+            blur = 200, opacity = 70, refraction = 40, thickness = 90,
+            highlight = 120, selectionOpacity = 190, dispersion = false,
+        )
         else -> NavigationMaterial()
     }
 }

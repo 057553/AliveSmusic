@@ -20,12 +20,14 @@ import kotlin.math.roundToInt
 
 internal fun listeningSourceLabel(source: ListeningSource): String = when (source) {
     ListeningSource.LOCAL -> tr("local", "本地")
+    ListeningSource.KUGOU -> tr("kugou_music", "酷狗概念版")
     ListeningSource.NETEASE -> tr("netease", "网易云音乐")
     ListeningSource.QQ -> tr("qq_music", "QQ音乐")
 }
 
 internal fun listeningSourceShortLabel(source: ListeningSource): String = when (source) {
     ListeningSource.LOCAL -> tr("local", "本地")
+    ListeningSource.KUGOU -> tr("kugou_music", "酷狗概念版")
     ListeningSource.NETEASE -> tr("sidebar_source_netease_short", "网易云")
     ListeningSource.QQ -> tr("sidebar_source_qq_short", "QQ音乐")
 }
@@ -187,12 +189,15 @@ internal fun HomeSidebarSettingsPage(model: AuraViewModel, padding: PaddingValue
                     val availableSources = if (cloudDisabled) {
                         listOf(ListeningSource.LOCAL)
                     } else {
-                        ListeningSource.entries
+                        listOf(ListeningSource.LOCAL, ListeningSource.NETEASE, ListeningSource.QQ, ListeningSource.KUGOU)
                     }
                     val activeSources = if (cloudDisabled) {
                         setOf(ListeningSource.LOCAL)
                     } else {
                         sidebar.sources.ifEmpty { setOf(ListeningSource.LOCAL) }
+                            .filter { it in availableSources }
+                            .toSet()
+                            .ifEmpty { setOf(ListeningSource.LOCAL) }
                     }
                     val selectedIndices = availableSources.mapIndexedNotNull { idx, src ->
                         idx.takeIf { src in activeSources }

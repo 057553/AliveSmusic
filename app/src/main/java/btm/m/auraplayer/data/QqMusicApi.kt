@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 const val PROVIDER_QQ = "qq"
 
 /** True for NetEase-backed cloud songs (the original, default cloud provider). */
-val Song.netease: Boolean get() = cloud && provider != PROVIDER_QQ
+val Song.netease: Boolean get() = cloud && provider.isEmpty()
 val Song.isQq: Boolean get() = cloud && provider == PROVIDER_QQ
 fun Song.qqMid(): String = uri.substringAfter("aura://qqmusic/", "").substringBefore('?').trim('/')
 

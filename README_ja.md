@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="Aura Player アイコン" width="128">
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="AliveSmusic アイコン" width="128">
 </p>
 
-<h1 align="center"><strong>Aura Player</strong></h1>
+<h1 align="center"><strong>AliveSmusic</strong></h1>
 
 <p align="center">オフライン再生、NetEase Cloud Music、QQ Music に対応するオープンソースの Android プレイヤー。</p>
 
@@ -13,14 +13,13 @@
 </p>
 
 <p align="center">
-  <a href="https://coldp.github.io/Aura.Player/">公式サイト</a> |
-  <a href="https://github.com/ColdP/AuraPlayer/releases">リリース</a> |
-  <a href="https://t.me/AuraPlayer39">Telegram グループ</a> |
-  <a href="https://qm.qq.com/q/swThZQLJi8">QQ グループ：2157080278</a>
+  <a href="https://github.com/1989930042-pixel/AliveSmusic">ソースコード</a> |
+  <a href="https://github.com/1989930042-pixel/AliveSmusic/releases">リリース</a> |
+  <a href="https://www.coolapk.com/u/5232499">Coolapk</a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/github/v/release/ColdP/AuraPlayer?style=flat-square" alt="リリース">
+  <img src="https://img.shields.io/github/v/release/1989930042-pixel/AliveSmusic?style=flat-square" alt="リリース">
   <img src="https://img.shields.io/badge/Platform-Android-green?style=flat-square&logo=android" alt="プラットフォーム">
   <img src="https://img.shields.io/badge/minSdk-33-blue?style=flat-square" alt="最小 SDK">
   <img src="https://img.shields.io/badge/targetSdk-37-blue?style=flat-square" alt="ターゲット SDK">
@@ -29,9 +28,12 @@
 
 ## 概要
 
-Aura Player（パッケージ名 `btm.m.auraplayer`）は、Android 13（API 33）以上向けの音楽プレイヤーです。MIUIX の UI コンポーネント、Backdrop・Mochi Compose・SoftGlass のガラスマテリアル、Media3 オーディオエンジンを使用しています。
+AliveSmusic（パッケージ名 `btm.m.auraplayer`）は、Android 13（API 33）以上向けの音楽プレイヤーです。MIUIX の UI コンポーネント、Backdrop・Mochi Compose・SoftGlass のガラスマテリアル、Media3 オーディオエンジンを使用しています。
 
-ソースコードのバージョンは [app/build.gradle.kts](app/build.gradle.kts) の `versionName` で確認できます。APK と更新履歴は [GitHub Releases](https://github.com/ColdP/AuraPlayer/releases) にあります。
+AliveSmusic は [AuraPlayer](https://github.com/ColdP/AuraPlayer) の派生版であり、AGPL-3.0-or-later で配布されています。上流の著作権は ColdP と各貢献者に帰属します。
+
+
+ソースコードのバージョンは [app/build.gradle.kts](app/build.gradle.kts) の `versionName` で確認できます。APK と更新履歴は [GitHub Releases](https://github.com/1989930042-pixel/AliveSmusic/releases) にあります。
 
 過去の変更内容は [1.0.2 リリースノート](RELEASE_NOTES_1.0.2.md)、[1.0.1 リリースノート](RELEASE_NOTES_1.0.1.md)、[1.0.0 リリースノート](RELEASE_NOTES_1.0.0.md)（簡体字中国語）を参照してください。
 
@@ -108,8 +110,8 @@ Aura Player（パッケージ名 `btm.m.auraplayer`）は、Android 13（API 33�
 CI と同じ JDK 21、Android SDK 37.2（`platforms;android-37.2`）、Android NDK、CMake 3.22.1 以降が必要です。プロジェクトの Gradle Wrapper は 9.6.1 です。`local.properties` に `sdk.dir` を設定し、リポジトリのルートからデバッグ APK をビルドします。
 
 ```bash
-git clone https://github.com/ColdP/AuraPlayer.git
-cd AuraPlayer
+git clone https://github.com/1989930042-pixel/AliveSmusic.git
+cd AliveSmusic
 ./gradlew :app:assembleDebug
 ./gradlew :app:testDebugUnitTest
 ```
@@ -168,7 +170,7 @@ Issue や Pull Request を歓迎します。参加前に [日本語コントリ�
 
 ## ライセンスと謝辞
 
-Aura Player は GNU AGPL-3.0-or-later で配布されています。移植したコンポーネントと外部ライブラリには、それぞれのライセンスが適用されます。アプリ内の表示は「設定 → このアプリについて → オープンソース声明」にあります。[プロジェクトのライセンス](LICENSE) · [リポジトリの NOTICE](NOTICE.md) · [アプリ内の声明](app/src/main/assets/NOTICE)
+AliveSmusic は GNU AGPL-3.0-or-later で配布されています。移植したコンポーネントと外部ライブラリには、それぞれのライセンスが適用されます。アプリ内の表示は「設定 → このアプリについて → オープンソース声明」にあります。[プロジェクトのライセンス](LICENSE) · [リポジトリの NOTICE](NOTICE.md) · [アプリ内の声明](app/src/main/assets/NOTICE)
 
 - Liquid Glass 27 は Mochi Compose 0.3.0（Apache-2.0）を使用しています。[Mochi Compose](https://github.com/feice11/mochi-compose/tree/v0.3.0)
 - ソフトガラスは SoftGlass 0.1.7（Apache-2.0）を使用しています。[SoftGlass](https://github.com/HaoZai000/SoftGlass/tree/0.1.7)
@@ -183,10 +185,10 @@ Aura Player は GNU AGPL-3.0-or-later で配布されています。移植した
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=ColdP%2FAuraPlayer&type=date">
+<a href="https://www.star-history.com/?repos=1989930042-pixel%2FAliveSmusic&type=date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ColdP/AuraPlayer&type=date&theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ColdP/AuraPlayer&type=date" />
-    <img alt="Star History チャート" src="https://api.star-history.com/chart?repos=ColdP/AuraPlayer&type=date" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=1989930042-pixel/AliveSmusic&type=date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=1989930042-pixel/AliveSmusic&type=date" />
+    <img alt="Star History チャート" src="https://api.star-history.com/chart?repos=1989930042-pixel/AliveSmusic&type=date" />
   </picture>
 </a>

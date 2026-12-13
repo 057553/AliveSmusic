@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,7 +20,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
@@ -57,6 +62,77 @@ internal fun rememberModuleNavigationMaterial(style: String): btm.m.auraplayer.u
     val materials by store.state.collectAsState()
     val selected = NavigationStyle.fromPreference(style)
     return materials[selected] ?: NavigationMaterialSettings.defaults(selected)
+}
+
+/**
+ * 设置页「材质」里当前导航栏同款的玻璃表面。
+ * 卡片、筛选条、快捷按钮共用这一个入口，避免各写一套半透明色。
+ */
+@Composable
+internal fun Modifier.navigationGlassSurface(
+    navigationStyle: String,
+    shape: Shape,
+    fill: Color,
+    shadowToken: SearchSurfaceToken? = null,
+): Modifier {
+    val material = rememberModuleNavigationMaterial(navigationStyle)
+    val dark = MiuixTheme.colorScheme.surface.luminance() < .5f
+    val tokenShadow = shadowToken?.let { SearchMaterialTokens.shadow(it, dark) }
+    val shadowModifier = if (tokenShadow != null) {
+        Modifier.materialSurfaceShadow(shape, tokenShadow, material.shadowScale())
+    } else Modifier
+    // Stable, backdrop-free material: cards previously sampled the Scaffold layer
+    // that contained them, which crashed page entry on some devices.
+    val baseAlpha = fill.alpha.coerceIn(0f, 1f)
+    val top = fill.copy(alpha = (baseAlpha + .08f).coerceAtMost(1f))
+    val bottom = fill.copy(alpha = (baseAlpha * .88f).coerceIn(0f, 1f))
+    return shadowModifier
+        .clip(shape)
+        .background(Brush.verticalGradient(0f to top, .52f to fill, 1f to bottom), shape)
+        .border(0.7.dp, Color.White.copy(alpha = if (dark) .08f else .24f), shape)
+}
+
+/**
+ * Backdrop-free "navigation material" for page cards. It follows the same
+ * opacity/highlight/shadow multipliers as the bottom bar, but paints a static
+ * frost (base tint + top sheen + inner edge + shadow) instead of sampling the
+ * page layer. This keeps the unified look without the self-sampling crash.
+ */
+@Composable
+internal fun Modifier.navigationStaticSurface(
+    navigationStyle: String,
+    shape: Shape,
+    fill: Color,
+    shadowToken: SearchSurfaceToken? = null,
+): Modifier {
+    val material = rememberModuleNavigationMaterial(navigationStyle)
+    val dark = MiuixTheme.colorScheme.surface.luminance() < .5f
+    val tokenShadow = shadowToken?.let { SearchMaterialTokens.shadow(it, dark) }
+    val shadowModifier = if (tokenShadow != null) {
+        Modifier.materialSurfaceShadow(shape, tokenShadow, material.shadowScale())
+    } else Modifier
+    val base = fill.copy(alpha = material.alpha(fill.alpha).coerceIn(0f, 1f))
+    val sheen = ((if (dark) .10f else .24f) * (material.highlight / 100f)).coerceIn(0f, .34f)
+    return shadowModifier
+        .clip(shape)
+        .drawBehind {
+            drawRect(base)
+            drawRect(
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = sheen),
+                    .52f to Color.Transparent,
+                    1f to Color.Black.copy(alpha = if (dark) .10f else .025f),
+                ),
+            )
+            drawRect(
+                Brush.radialGradient(
+                    colors = listOf(Color.White.copy(alpha = sheen * .72f), Color.Transparent),
+                    center = Offset(size.width * .18f, -size.height * .12f),
+                    radius = size.maxDimension * .9f,
+                ),
+            )
+        }
+        .border(0.8.dp, Color.White.copy(alpha = if (dark) .07f else .30f), shape)
 }
 
 internal data class FloatingGlassMaterialSpec(

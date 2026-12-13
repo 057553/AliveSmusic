@@ -128,7 +128,6 @@ internal enum class SettingsSearchCategory {
 }
 
 internal enum class InlineSettingKey {
-    APP_GLASS_MATERIAL,
     LIQUID_GLASS_VERSION,
     SETTINGS_ICON_STYLE,
     NAVIGATION_STYLE,
@@ -234,7 +233,6 @@ internal fun buildSettingsSearchEntries(
     val audioTitle = tr("audio_settings", "音频")
     val cutoutRingTitle = tr("cutout_ring", "挖孔光环")
     val rearScreenTitle = tr("rear_screen", "背屏")
-    val aboutTitle = tr("about", "关于")
     val softwareUpdateTitle = tr("software_update", "软件更新")
     val floatingLyricsTitle = tr("floating_lyrics_title", "悬浮歌词")
 
@@ -362,13 +360,26 @@ internal fun buildSettingsSearchEntries(
         )
         add(
             SettingsSearchEntry(
-                id = "app_glass_material",
+                id = "navigation_style",
                 category = SettingsSearchCategory.APPEARANCE,
                 title = tr("app_glass_material", "材质"),
                 summary = glassMaterialSummary,
                 path = listOf(appearance),
-                keywords = listOf(appearance, "glass", "blur", "液态玻璃") +
-                    AppGlassMaterial.entries.map { it.label() },
+                keywords = listOf(
+                    appearance,
+                    "glass", "blur", "材质", "液态玻璃",
+                    tr("app_glass_material_glass", "Liquid Glass"),
+                    tr("app_glass_material_soft", "柔光玻璃"),
+                    tr("alive_material_title", "Alive 材质"),
+                    tr("nav_hyper", "HyperOS 悬浮导航栏"),
+                    tr("nav_soft_glass", "柔光玻璃导航栏"),
+                    tr("nav_hyper_glass", "HyperOS 底部导航栏"),
+                    tr("nav_harmony", "HarmonyOS 悬浮导航栏"),
+                    tr("nav_liquid", "液态玻璃导航栏"),
+                    tr("nav_material", "Material 导航栏"),
+                    tr("nav_one", "One UI 导航栏"),
+                    "navigation", "navbar", "bottom bar",
+                ),
                 target = SettingsSearchTarget.Route("appearance_settings"),
             ),
         )
@@ -402,32 +413,12 @@ internal fun buildSettingsSearchEntries(
                 target = SettingsSearchTarget.Route("appearance_settings"),
             ),
         )
-        add(
-            SettingsSearchEntry(
-                id = "navigation_style",
-                category = SettingsSearchCategory.APPEARANCE,
-                title = tr("navigation_style", "底部导航栏样式"),
-                path = listOf(appearance),
-                keywords = listOf(
-                    appearance,
-                    tr("nav_hyper", "HyperOS 悬浮导航栏"),
-                    tr("nav_soft_glass", "柔光玻璃导航栏"),
-                    tr("nav_hyper_glass", "HyperOS 底部导航栏"),
-                    tr("nav_harmony", "HarmonyOS 悬浮导航栏"),
-                    tr("nav_liquid", "液态玻璃导航栏"),
-                    tr("nav_material", "Material 导航栏"),
-                    tr("nav_one", "One UI 导航栏"),
-                    "navigation", "navbar", "bottom bar",
-                ),
-                target = SettingsSearchTarget.Route("appearance_settings"),
-            ),
-        )
         if (navMaterialVisible) {
             add(
                 SettingsSearchEntry(
                     id = "navigation_material",
                     category = SettingsSearchCategory.APPEARANCE,
-                    title = tr("nav_material_title", "底部导航栏材质参数调整"),
+                    title = tr("nav_material_title", "材质参数调整"),
                     path = listOf(appearance),
                     keywords = listOf(
                         appearance,
@@ -531,33 +522,22 @@ internal fun buildSettingsSearchEntries(
                     keywords = listOf(
                         features,
                         tr("cloud_tab_general", "通用"),
-                        tr("netease", "网易云音乐"),
-                        tr("qq_music", "QQ音乐"),
+                        tr("kugou_music", "酷狗概念版"),
                         tr("cloud_source", "云端内容显示"),
                         tr("cloud_search_source", "云端搜索内容"),
                         tr("cloud_show_vip_level", "显示账号 VIP 等级"),
-                        "netease", "qq", "login", "登录", "账号", "缓存", "vip",
+                        "kugou", "login", "登录", "账号", "缓存", "vip",
                     ),
                     target = SettingsSearchTarget.Route("cloud_settings"),
                 ),
             )
             add(
                 SettingsSearchEntry(
-                    id = "cloud_netease_account",
+                    id = "cloud_kugou_account",
                     category = SettingsSearchCategory.FEATURES,
-                    title = tr("netease", "网易云音乐"),
+                    title = tr("kugou_music", "酷狗概念版"),
                     path = listOf(cloudTitle),
-                    keywords = listOf(features, "netease", "ncm", "登录", "账号", "cookie", "接口"),
-                    target = SettingsSearchTarget.Route("cloud_settings"),
-                ),
-            )
-            add(
-                SettingsSearchEntry(
-                    id = "cloud_qq_account",
-                    category = SettingsSearchCategory.FEATURES,
-                    title = tr("qq_music", "QQ音乐"),
-                    path = listOf(cloudTitle),
-                    keywords = listOf(features, "qq", "登录", "账号", "cookie", "绿钻"),
+                    keywords = listOf(features, "kugou", "登录", "账号", "cookie", "签到", "会员"),
                     target = SettingsSearchTarget.Route("cloud_settings"),
                 ),
             )
@@ -917,6 +897,7 @@ internal fun buildSettingsSearchEntries(
                     tr("aura_mix_auto", "自动计算衔接时长"),
                     tr("audio_always_play", "始终播放"),
                     tr("audio_anti_clipping", "防爆音削波保护"),
+                    tr("audio_auto_skip_on_error", "播放失败自动跳过"),
                     tr("audio_decoder_mode", "音频解码方式"),
                     tr("audio_native_previous", "原生上一首逻辑"),
                     tr("audio_usb_exclusive", "USB 独占输出"),
@@ -1004,28 +985,6 @@ internal fun buildSettingsSearchEntries(
         }
 
         // --- Information ---
-        add(
-            SettingsSearchEntry(
-                id = "about",
-                category = SettingsSearchCategory.INFORMATION,
-                title = aboutTitle,
-                keywords = listOf(
-                    information,
-                    tr("official_website", "官网"),
-                    tr("license", "LICENSE"),
-                    tr("github_repository", "GitHub Repository"),
-                    tr("telegram_group", "Telegram 群组"),
-                    tr("qq_group", "QQ 群"),
-                    tr("user_agreement", "用户协议"),
-                    tr("disclaimer", "免责声明"),
-                    tr("privacy", "隐私政策"),
-                    tr("open_source", "开源代码声明"),
-                    tr("enter_oobe", "进入 OOBE"),
-                    "version", "oobe", "github", "telegram", "qq", "版本", "协议",
-                ),
-                target = SettingsSearchTarget.Route("about"),
-            ),
-        )
         add(
             SettingsSearchEntry(
                 id = "performance_monitor",

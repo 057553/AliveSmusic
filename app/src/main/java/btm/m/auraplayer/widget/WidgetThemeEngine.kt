@@ -1170,28 +1170,48 @@ internal object WidgetThemeEngine {
         placeholderBg: Int,
         placeholderIconColor: Int,
         brandDrawable: Drawable?,
+        glowColor: Int = 0,
+        glowPaddingPx: Float = 0f,
     ): Bitmap {
         val w = widthPx.coerceAtLeast(24)
         val h = heightPx.coerceAtLeast(24)
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
-        val rect = RectF(0f, 0f, w.toFloat(), h.toFloat())
+        val inset = glowPaddingPx.coerceIn(0f, min(w, h) / 2f)
         val radius = cornerRadiusPx.coerceIn(0f, min(w, h) / 2f)
-        val path = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
+        val coverRect = RectF(inset, inset, w - inset, h - inset)
+
+        // 封面取色辉光：封面外一圈柔边彩色光晕，复用与背景一致的取色 accent。
+        if (glowColor != 0 && inset > 0f) {
+            val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = glowColor
+                maskFilter = BlurMaskFilter(inset * 1.6f, BlurMaskFilter.Blur.NORMAL)
+            }
+            val haloInset = inset * 0.35f
+            val haloRect = RectF(haloInset, haloInset, w - haloInset, h - haloInset)
+            canvas.drawRoundRect(haloRect, radius + inset, radius + inset, haloPaint)
+        }
+
+        val path = Path().apply { addRoundRect(coverRect, radius, radius, Path.Direction.CW) }
         canvas.save()
         canvas.clipPath(path)
 
         if (artwork != null && artwork.width > 0 && artwork.height > 0) {
-            val cropped = cropCenterBitmap(artwork, w, h, overscan = 1.0f)
+            val cropped = cropCenterBitmap(
+                artwork,
+                coverRect.width().toInt().coerceAtLeast(1),
+                coverRect.height().toInt().coerceAtLeast(1),
+                overscan = 1.0f,
+            )
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            canvas.drawBitmap(cropped, 0f, 0f, paint)
+            canvas.drawBitmap(cropped, null, coverRect, paint)
             cropped.recycle()
         } else {
             canvas.drawColor(placeholderBg)
             if (brandDrawable != null) {
-                val iconSize = (min(w, h) * 0.42f).roundToInt().coerceAtLeast(12)
-                val left = (w - iconSize) / 2
-                val top = (h - iconSize) / 2
+                val iconSize = (min(coverRect.width(), coverRect.height()) * 0.42f).roundToInt().coerceAtLeast(12)
+                val left = ((coverRect.left + coverRect.right - iconSize) / 2).roundToInt()
+                val top = ((coverRect.top + coverRect.bottom - iconSize) / 2).roundToInt()
                 val copy = brandDrawable.mutate()
                 copy.colorFilter = PorterDuffColorFilter(placeholderIconColor, PorterDuff.Mode.SRC_IN)
                 copy.setBounds(left, top, left + iconSize, top + iconSize)

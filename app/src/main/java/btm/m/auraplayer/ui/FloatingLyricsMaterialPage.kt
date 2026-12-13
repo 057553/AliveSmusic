@@ -371,7 +371,7 @@ private fun FloatingLyricsMaterialPreviewCard(
     material: FloatingLyricsBackgroundMaterial,
     previewSurfaceColor: Int?,
 ) {
-    val line1 = tr("floating_lyrics_preview_line1", "Aura Player 悬浮歌词效果预览")
+    val line1 = tr("floating_lyrics_preview_line1", "AliveSmusic 悬浮歌词效果预览")
     val line2 = tr("floating_lyrics_preview_line2", "轻触可展开控制条，上下拖动调整显示位置")
     SeamlessCard(
         modifier = Modifier.fillMaxWidth(),

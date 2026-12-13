@@ -257,8 +257,37 @@ internal fun GlowProgressSlider(
     }
 }
 
-private fun DrawScope.drawHyperGlowProgress(
+/**
+ * Draws the same HYPER glow the song progress bar uses, on top of an existing slider,
+ * while the user is dragging it (volume bars).
+ */
+@Composable
+internal fun HyperGlowDragOverlay(
     fraction: Float,
+    active: Boolean,
+    accentColor: Color,
+    isLightSurface: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val glow by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = tween(160, easing = FastOutSlowInEasing),
+        label = "hyperDragOverlay",
+    )
+    if (glow <= 0.02f) return
+    Canvas(modifier) {
+        drawHyperGlowProgress(
+            fraction = fraction.coerceIn(0f, 1f),
+            dragging = true,
+            thicknessPx = 6.5.dp.toPx().coerceAtMost(size.height),
+            accentColor = accentColor,
+            trackColor = Color.Transparent,
+            isLightSurface = isLightSurface,
+        )
+    }
+}
+
+internal fun DrawScope.drawHyperGlowProgress(    fraction: Float,
     dragging: Boolean,
     thicknessPx: Float,
     accentColor: Color,

@@ -38,6 +38,7 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
     lateinit var lyriconProviderController: btm.m.auraplayer.playback.LyriconProviderController; private set
     lateinit var hyperIslandLyricsController: btm.m.auraplayer.playback.HyperIslandLyricsController; private set
     internal lateinit var navigationMaterial: btm.m.auraplayer.ui.navigation.NavigationMaterialStore; private set
+    internal lateinit var aliveMaterial: btm.m.auraplayer.ui.navigation.alive.AliveMaterialStore; private set
     lateinit var history: LibraryHistory; private set
     lateinit var lyricBookmarks: LyricBookmarkStore; private set
     lateinit var neteaseListenStore: NeteaseListenStore; private set
@@ -45,6 +46,10 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
     lateinit var session: SecureSession; private set
     lateinit var api: NeteaseApi; private set
     lateinit var qq: QqMusicApi; private set
+    lateinit var kugou: KugouApi; private set
+    @Volatile var kugouCookie: String = ""; private set
+    @Volatile var kugouNickname: String = ""; private set
+    @Volatile var kugouAvatar: String = ""; private set
     @Volatile var qqEndpoint: String = ""; private set
     @Volatile var qqUin: String = ""; private set
     @Volatile var qqCookie: String = ""; private set
@@ -56,6 +61,7 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         settings = AuraSettings(this)
         navigationMaterial = btm.m.auraplayer.ui.navigation.NavigationMaterialStore(this)
+        aliveMaterial = btm.m.auraplayer.ui.navigation.alive.AliveMaterialStore(this)
         nowPlaying = btm.m.auraplayer.playback.NowPlayingSettings(this)
         rearScreen = btm.m.auraplayer.rear.RearScreenSettings(this)
         llmTranslation = btm.m.auraplayer.lyrics.LlmTranslationSettings(this)
@@ -88,6 +94,12 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
         session.saveQq(MultiAccountStateCodec.encode(qqAccountsState))
         qqPrefs.edit().remove("qqUserId").remove("qqNickname").remove("qqAvatar").apply()
         qq = QqMusicApi({ qqEndpoint }, { qqUin }, { qqCookie }, metadataCache = sharedMetadataCache)
+        getSharedPreferences("aura.cloud", MODE_PRIVATE).let { prefs ->
+            kugouCookie = prefs.getString("kugouCookie", "").orEmpty()
+            kugouNickname = prefs.getString("kugouNickname", "").orEmpty()
+            kugouAvatar = prefs.getString("kugouAvatar", "").orEmpty()
+        }
+        kugou = KugouApi(this) { kugouCookie }
         I18n.initialize(this, settings.value.language)
         cutoutRing = CutoutRingSettings(this)
         desktopWidget = DesktopWidgetSettings(this)
@@ -206,6 +218,33 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
         return qqAccountsState.activeAccount
     }
     fun clearQqSession() = persistQqAccounts(MultiAccountStateCodec.deactivateActive(qqAccountsState))
+
+    /** 酷狗概念版登录态：整段 cookie（token; userid; dfid）原样保存，供本地服务器透传。 */
+    fun saveKugouSession(cookieValue: String) {
+        kugouCookie = cookieValue.trim()
+        getSharedPreferences("aura.cloud", MODE_PRIVATE).edit().putString("kugouCookie", kugouCookie).apply()
+    }
+    fun clearKugouSession() {
+        saveKugouSession("")
+        kugouNickname = ""
+        kugouAvatar = ""
+        getSharedPreferences("aura.cloud", MODE_PRIVATE).edit()
+            .remove("kugouNickname").remove("kugouAvatar").apply()
+    }
+
+    fun saveKugouProfile(nickname: String, avatar: String) {
+        kugouNickname = nickname
+        kugouAvatar = avatar
+        getSharedPreferences("aura.cloud", MODE_PRIVATE).edit()
+            .putString("kugouNickname", nickname).putString("kugouAvatar", avatar).apply()
+    }
+    fun kugouAudioCacheScope(): String {
+        val active = kugouCookie.trim()
+        if (active.isEmpty()) return "guest"
+        val userId = active.split(';').map { it.trim() }
+            .firstOrNull { it.startsWith("userid=") }?.substringAfter('=')?.trim().orEmpty()
+        return if (userId.isNotBlank()) "k$userId" else "c${CloudMetadataCache.digest(active).take(12)}"
+    }
     fun saveEndpoint(value: String) {
         val normalized = NeteaseApi.normalizeEndpoint(value)
         if (endpoint != normalized) clearCookie()

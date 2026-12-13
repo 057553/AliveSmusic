@@ -447,7 +447,7 @@ private fun OobeWelcomePage(next: () -> Unit) {
     OobeFrame(backgroundBackdrop = backdrop) {
         Spacer(Modifier.weight(.37f))
         Text(tr("oobe_welcome", "欢迎使用"), fontSize = 36.sp, fontWeight = FontWeight.Bold)
-        Text("Aura Player", color = brandAccent, fontSize = 39.sp, fontWeight = FontWeight.Bold)
+        Text("AliveSmusic", color = brandAccent, fontSize = 39.sp, fontWeight = FontWeight.Bold)
         Text(
             tr("oobe_intro", "一款开源的\n本地与云端一体化\n高解析度音乐播放器"),
             modifier = Modifier.padding(top = 25.dp),
@@ -532,18 +532,6 @@ private fun OobePreparationPage(
         notifGranted = granted
         if (!granted) notifDeniedOnce = true
     }
-    val neteaseLoginLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            val cookie = result.data?.getStringExtra(OfficialLoginActivity.EXTRA_COOKIE).orEmpty()
-            if (cookie.isNotBlank()) model.completeOfficialLogin(cookie)
-        }
-    }
-    val qqLoginLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            val sessionCookie = result.data?.getStringExtra(OfficialLoginActivity.EXTRA_COOKIE).orEmpty()
-            if (sessionCookie.isNotBlank()) model.completeQqOfficialLogin(sessionCookie)
-        }
-    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         val nextAudio = hasPermission(context, Manifest.permission.READ_MEDIA_AUDIO)
@@ -622,35 +610,8 @@ private fun OobePreparationPage(
                     },
                 )
             }
-            item {
-                val neteaseAccount = model.account
-                val qqAccount = model.qqAccount
-                SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
-                    Preference(
-                        title = tr("oobe_netease_login", "网易云音乐登录"),
-                        summary = when {
-                            model.cloudBusy -> tr("verifying_account", "正在验证账号…")
-                            neteaseAccount != null -> tr("oobe_logged_in_as", "已登录：%s").format(neteaseAccount.nickname)
-                            else -> tr("oobe_optional_login_summary", "可选，点击直接登录")
-                        },
-                    ) {
-                        if (model.app.endpoint.isNotBlank()) model.useOfficialService()
-                        neteaseLoginLauncher.launch(OfficialLoginActivity.createIntent(context, clearCookies = false))
-                    }
-                    Preference(
-                        title = tr("oobe_qq_login", "QQ音乐登录"),
-                        summary = when {
-                            model.qqBusy -> tr("verifying_account", "正在验证账号…")
-                            qqAccount != null -> tr("oobe_logged_in_as", "已登录：%s").format(qqAccount.nickname)
-                            else -> tr("oobe_optional_login_summary", "可选，点击直接登录")
-                        },
-                    ) {
-                        if (model.app.qqEndpoint.isNotBlank()) model.useQqOfficialService()
-                        qqLoginLauncher.launch(OfficialLoginActivity.createIntent(context, clearCookies = false, provider = "qq"))
-                    }
-                }
-            }
             item { OobeLanguageCard(model) }
+            item { OobeMusicSourceCard(model) }
         }
     }
 }
@@ -714,6 +675,35 @@ private fun OobeStatusCard(
                     Modifier.size(24.dp),
                     colorFilter = ColorFilter.tint(Color(0xFFE53935)),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OobeMusicSourceCard(model: AuraViewModel) {
+    val values = listOf("netease", "qq", "kugou", "all")
+    val labels = listOf(
+        tr("netease", "网易云音乐"),
+        tr("qq_music", "QQ音乐"),
+        tr("kugou_music", "酷狗概念版"),
+        tr("all_cloud_sources", "全部（聚合）"),
+    )
+    val current = model.settings.value.cloudSource.takeIf { it in values } ?: "kugou"
+    SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
+        GlassDropdownPreference(
+            title = tr("default_music_service", "默认音乐服务"),
+            items = labels,
+            selectedIndex = values.indexOf(current).coerceAtLeast(0),
+            backdrop = LocalToolbarBackdrop.current,
+        ) { index ->
+            val source = values[index]
+            if (source == "all") {
+                model.updateSettings {
+                    it.copy(cloudSource = "all", kugouOnly = false, cloudDisabled = false)
+                }
+            } else {
+                model.selectMusicSource(source)
             }
         }
     }
@@ -787,7 +777,7 @@ private fun OobeAgreementsPage(
                     Text(
                         tr(
                             "oobe_agreement_checkbox",
-                            "我已阅读并同意《用户协议》《免责声明》及《隐私政策》，了解 Aura Player 作为本地与第三方音乐播放器的使用范围与相关说明，自愿按上述条款使用本应用。",
+                            "我已阅读并同意《用户协议》《免责声明》及《隐私政策》，了解 AliveSmusic 作为本地与第三方音乐播放器的使用范围与相关说明，自愿按上述条款使用本应用。",
                         ),
                         Modifier.padding(start = 12.dp),
                         style = MiuixTheme.textStyles.body2,
@@ -894,7 +884,7 @@ private fun OobeFeaturesPage(
             title = tr("oobe_feat_library_title", "本地与云端一体化曲库"),
             description = tr(
                 "oobe_feat_library_desc",
-                "无缝整合本地无损音频与网易云、QQ 音乐云端歌单，也可一键切换纯净本地模式。",
+                "整合本地无损音频与网易云、QQ、酷狗概念版云端歌单，支持收藏、导入外部歌单与纯净本地模式。",
             ),
             accent = if (isDark) Color(0xFFC49A6C) else Color(0xFFB08454),
         ),
@@ -977,7 +967,7 @@ private fun OobeFeaturesPage(
 
 /**
  * Stacked card deck inspired by CloudHomeBannerStack in CloudHomePage.kt,
- * showcasing Aura Player's Apple-style animated vector feature cards.
+ * showcasing AliveSmusic's Apple-style animated vector feature cards.
  */
 @Composable
 private fun OobeFeatureCardStack(
@@ -1424,7 +1414,7 @@ private fun OobeCompletePage(
                 Text(tr("oobe_complete_title", "设置完成！"), fontSize = 36.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(54.dp))
                 Text(tr("oobe_welcome", "欢迎使用"), fontSize = 36.sp, fontWeight = FontWeight.Bold)
-                Text("Aura Player", color = brandAccent, fontSize = 39.sp, fontWeight = FontWeight.Bold)
+                Text("AliveSmusic", color = brandAccent, fontSize = 39.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(.68f))
             }
         }

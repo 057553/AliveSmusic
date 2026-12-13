@@ -3,6 +3,7 @@ package btm.m.auraplayer.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -46,12 +47,15 @@ internal fun CloudPurchasedPage(
     padding: PaddingValues,
     selectedTab: Int,
     isQq: Boolean = false,
+    isKugou: Boolean = false,
 ) {
     val pullToRefreshState = rememberPullToRefreshState()
     var isRefreshing by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isQq, model.account?.userId, model.qqAccount?.userId) {
-        if (isQq) {
+    LaunchedEffect(isQq, isKugou, model.account?.userId, model.qqAccount?.userId, model.kugouAccount?.userId) {
+        if (isKugou) {
+            if ((model.kugouPurchasedAlbums.isEmpty() && model.kugouPurchasedSongs.isEmpty()) && !model.kugouLoading) model.refreshKugou()
+        } else if (isQq) {
             if ((model.qqPurchasedAlbums.isEmpty() && model.qqPurchasedSongs.isEmpty()) && !model.qqLoading) model.refreshQq()
         } else if (model.account != null) {
             val needAlbums = model.cloudPurchasedAlbums.isEmpty() && !model.cloudPurchasedAlbumsLoading
@@ -66,7 +70,10 @@ internal fun CloudPurchasedPage(
         if (!isRefreshing) return@LaunchedEffect
         val start = System.currentTimeMillis()
         try {
-            if (isQq) {
+            if (isKugou) {
+                model.refreshKugou()
+                snapshotFlow { model.kugouLoading }.first { !it }
+            } else if (isQq) {
                 model.refreshQq()
                 snapshotFlow { model.qqLoading }.first { !it }
             } else {
@@ -80,10 +87,24 @@ internal fun CloudPurchasedPage(
         }
     }
 
-    val albums = if (isQq) model.qqPurchasedAlbums else model.cloudPurchasedAlbums
-    val songs = if (isQq) model.qqPurchasedSongs else model.cloudPurchasedSongs
-    val albumsCount = if (isQq) albums.size else maxOf(model.cloudPurchasedAlbumsTotal, albums.size)
-    val songsCount = if (isQq) songs.size else maxOf(model.cloudPurchasedSongsTotal, songs.size)
+    val providerList = isQq || isKugou
+    val albums = when {
+        isKugou -> model.kugouPurchasedAlbums
+        isQq -> model.qqPurchasedAlbums
+        else -> model.cloudPurchasedAlbums
+    }
+    val songs = when {
+        isKugou -> model.kugouPurchasedSongs
+        isQq -> model.qqPurchasedSongs
+        else -> model.cloudPurchasedSongs
+    }
+    val albumsCount = if (providerList) albums.size else maxOf(model.cloudPurchasedAlbumsTotal, albums.size)
+    val songsCount = if (providerList) songs.size else maxOf(model.cloudPurchasedSongsTotal, songs.size)
+    val providerLoading = when {
+        isKugou -> model.kugouLoading
+        isQq -> model.qqLoading
+        else -> false
+    }
     val showSongsTab = selectedTab == 1
 
     PullToRefresh(
@@ -110,7 +131,7 @@ internal fun CloudPurchasedPage(
                 PurchasedOverviewCard(
                     albumsCount = albumsCount,
                     songsCount = songsCount,
-                    isQq = isQq,
+                    isQq = providerList,
                     canPlayAll = showSongsTab && songs.isNotEmpty(),
                     onPlayAll = { if (songs.isNotEmpty()) model.play(songs, 0) },
                 )
@@ -141,7 +162,7 @@ internal fun CloudPurchasedPage(
                         }
                     }
                 }
-                if (!isQq && (model.cloudPurchasedAlbumsLoading || model.cloudPurchasedAlbumsFailed || model.cloudPurchasedAlbumsHasMore)) {
+                if (!providerList && (model.cloudPurchasedAlbumsLoading || model.cloudPurchasedAlbumsFailed || model.cloudPurchasedAlbumsHasMore)) {
                     item("purchased_albums_paging") {
                         CloudPagingFooter(
                             loading = model.cloudPurchasedAlbumsLoading,
@@ -149,7 +170,7 @@ internal fun CloudPurchasedPage(
                             load = model::loadMoreCloudPurchasedAlbums,
                         )
                     }
-                } else if (albums.isEmpty() && !(if (isQq) model.qqLoading else model.cloudPurchasedAlbumsLoading)) {
+                } else if (albums.isEmpty() && !(if (providerList) providerLoading else model.cloudPurchasedAlbumsLoading)) {
                     item("purchased_albums_empty") {
                         PurchasedEmptyStateCard(
                             icon = MiuixIcons.Symbol.Album1.toImageVector(),
@@ -186,7 +207,7 @@ internal fun CloudPurchasedPage(
                         }
                     }
                 }
-                if (!isQq && (model.cloudPurchasedSongsLoading || model.cloudPurchasedSongsFailed || model.cloudPurchasedSongsHasMore)) {
+                if (!providerList && (model.cloudPurchasedSongsLoading || model.cloudPurchasedSongsFailed || model.cloudPurchasedSongsHasMore)) {
                     item("purchased_songs_paging") {
                         CloudPagingFooter(
                             loading = model.cloudPurchasedSongsLoading,
@@ -194,7 +215,7 @@ internal fun CloudPurchasedPage(
                             load = model::loadMoreCloudPurchasedSongs,
                         )
                     }
-                } else if (songs.isEmpty() && !(if (isQq) model.qqLoading else model.cloudPurchasedSongsLoading)) {
+                } else if (songs.isEmpty() && !(if (providerList) providerLoading else model.cloudPurchasedSongsLoading)) {
                     item("purchased_songs_empty") {
                         PurchasedEmptyStateCard(
                             icon = MiuixIcons.Symbol.Music1.toImageVector(),
@@ -370,13 +391,15 @@ private fun PurchasedSongRow(
     val scheme = MiuixTheme.colorScheme
     val openActions = LocalSongActions.current
     val backdrop = LocalToolbarBackdrop.current
+    val interaction = remember { MutableInteractionSource() }
     val subtitle = remember(song.artist, song.album) {
         listOf(song.artist, song.album).filter { it.isNotBlank() }.joinToString(" · ")
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .pressScale(interaction)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

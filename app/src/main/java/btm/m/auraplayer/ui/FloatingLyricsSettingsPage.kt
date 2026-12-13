@@ -309,7 +309,7 @@ fun FloatingLyricsSettingsPage(padding: PaddingValues, open: (String) -> Unit = 
                             title = tr("floating_lyrics_hide_in_app", "应用内自动隐藏"),
                             summary = tr(
                                 "floating_lyrics_hide_in_app_summary",
-                                "处于 Aura Player 应用内时自动隐藏悬浮歌词（当前设置页预览除外）",
+                                "处于 AliveSmusic 应用内时自动隐藏悬浮歌词（当前设置页预览除外）",
                             ),
                             checked = config.hideInApp,
                         ) { checked ->

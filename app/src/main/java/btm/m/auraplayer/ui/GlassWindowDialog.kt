@@ -258,56 +258,62 @@ fun WindowDialog(
             }
             .pointerInput(Unit) { detectTapGestures { /* Consume taps inside the dialog. */ } }
             .then(
-                if (usesHyperGlass()) {
-                    Modifier.hyperGlassSurface(
-                        activeBackdrop, dialogShape,
-                        material = GlassDialogDefaults.material(),
-                        stroke = GlassDialogDefaults.stroke(),
-                        fill = GlassDialogDefaults.containerColor(),
-                    )
-                } else if (usesSoftGlass()) {
-                    Modifier.softGlassSurface(activeBackdrop, dialogShape, fill = backgroundColor, thick = true)
-                } else if (materialUi && expressiveScheme != null) {
-                    Modifier
-                        .shadow(16.dp, dialogShape, clip = false)
-                        .clip(dialogShape)
-                        .background(expressiveScheme.surfaceContainerHigh, dialogShape)
-                } else if (oneUi && onePalette != null) {
-                    Modifier
-                        .shadow(14.dp, dialogShape, clip = false)
-                        .clip(dialogShape)
-                        .background(Color(onePalette.card), dialogShape)
-                } else {
-                    val advancedMaterial = LocalAdvancedMaterialEnabled.current
-                    val mochi = activeBackdrop != null && usesMochiGlass()
-                    Modifier
-                        .clip(dialogShape)
-                        .then(
-                            if (advancedMaterial && activeBackdrop != null) {
-                                Modifier.drawLiquidGlassBackdrop(
-                                    backdrop = activeBackdrop,
-                                    shape = { dialogShape },
-                                    effects = {
-                                        vibrancy()
-                                        blur(8.dp.toPx())
-                                        lens(16.dp.toPx(), 16.dp.toPx(), chromaticAberration = true)
-                                    },
-                                    highlight = {
-                                        Highlight.Default.copy(alpha = .70f)
-                                    },
-                                    thick = true,
-                                )
-                            } else Modifier
+                Modifier.aliveAwareGlassSurface(activeBackdrop, dialogShape, backgroundColor)
+                    ?: if (usesHyperGlass()) {
+                        Modifier.hyperGlassSurface(
+                            activeBackdrop, dialogShape,
+                            material = GlassDialogDefaults.material(),
+                            stroke = GlassDialogDefaults.stroke(),
+                            fill = GlassDialogDefaults.containerColor(),
                         )
-                        .background(
-                            color = backgroundColor.copy(alpha = when {
-                                mochi -> .30f
-                                advancedMaterial -> .87f
-                                else -> 1f
-                            }),
-                            shape = dialogShape,
-                        )
-                }
+                    } else if (usesSoftGlass()) {
+                        Modifier.softGlassSurface(activeBackdrop, dialogShape, fill = backgroundColor, thick = true)
+                    } else if (usesSolidGlass()) {
+                        Modifier
+                            .shadow(16.dp, dialogShape, clip = false)
+                            .clip(dialogShape)
+                            .background(MiuixTheme.colorScheme.surfaceContainer, dialogShape)
+                    } else if (materialUi && expressiveScheme != null) {
+                        Modifier
+                            .shadow(16.dp, dialogShape, clip = false)
+                            .clip(dialogShape)
+                            .background(expressiveScheme.surfaceContainerHigh, dialogShape)
+                    } else if (oneUi && onePalette != null) {
+                        Modifier
+                            .shadow(14.dp, dialogShape, clip = false)
+                            .clip(dialogShape)
+                            .background(Color(onePalette.card), dialogShape)
+                    } else {
+                        val advancedMaterial = LocalAdvancedMaterialEnabled.current
+                        val mochi = activeBackdrop != null && usesMochiGlass()
+                        Modifier
+                            .clip(dialogShape)
+                            .then(
+                                if (advancedMaterial && activeBackdrop != null) {
+                                    Modifier.drawLiquidGlassBackdrop(
+                                        backdrop = activeBackdrop,
+                                        shape = { dialogShape },
+                                        effects = {
+                                            vibrancy()
+                                            blur(8.dp.toPx())
+                                            lens(16.dp.toPx(), 16.dp.toPx(), chromaticAberration = true)
+                                        },
+                                        highlight = {
+                                            Highlight.Default.copy(alpha = .70f)
+                                        },
+                                        thick = true,
+                                    )
+                                } else Modifier
+                            )
+                            .background(
+                                color = backgroundColor.copy(alpha = when {
+                                    mochi -> .30f
+                                    advancedMaterial -> .87f
+                                    else -> 1f
+                                }),
+                                shape = dialogShape,
+                            )
+                    }
             )
             .padding(horizontal = insideMargin.width, vertical = insideMargin.height)
 

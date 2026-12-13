@@ -12,6 +12,8 @@ import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberOverscrollEffect
@@ -23,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -281,6 +284,8 @@ internal fun HomeProfileHeader(
     pageMargin: Dp,
     motionPlayMode: BannerMotionPlayMode = BannerMotionPlayMode.LOOP,
     pullState: ImmersiveHomePullState? = null,
+    /** 0 = 完全展开，1 = 已收进顶部小胶囊；只读不触发重组，交给 graphicsLayer 消费。 */
+    collapseProgress: () -> Float = { 0f },
     onClick: (() -> Unit)? = null,
 ) {
     val motionInfo by produceState(MotionPhotoInfo(), bannerUri) {
@@ -384,6 +389,7 @@ internal fun HomeProfileHeader(
                     replayNonce = replayNonce,
                     backgroundStyle = styleConfig.backgroundStyle,
                     pullState = pullState,
+                    restingHeight = adaptiveHeight,
                     modifier = Modifier.matchParentSize(),
                 )
                 HomeProfileRow(
@@ -602,7 +608,7 @@ internal fun resolveAdaptiveBannerHeightDp(
     return scaled.coerceIn(styleMinFloor, effectiveMax).dp
 }
 
-private const val IMMERSIVE_PULL_MAX_DP = 240f
+private const val IMMERSIVE_PULL_MAX_DP = 120f
 private const val IMMERSIVE_PULL_BLUR_REF_DP = 116f
 private const val IMMERSIVE_PULL_MAX_BLUR_DP = 18f
 private const val IMMERSIVE_PULL_RESISTANCE = 0.56f
@@ -613,7 +619,15 @@ internal class ImmersiveHomePullState(
     private val maxPullPx: Float,
     private val blurRefPx: Float,
     private val delegate: OverscrollEffect?,
+    /** 只有列表确实停在顶端时才允许产生"整页下拉"；滚到列表底部再往上拽不该触发。 */
+    private val atTop: () -> Boolean = { true },
 ) {
+    /** 本次手势开始时列表是否停在顶端。滚到底再一把拉回顶端的那一下不允许进入下拉态。 */
+    private var gestureStartedAtTop = false
+
+    fun onGestureStart() {
+        gestureStartedAtTop = atTop()
+    }
     private var rawPullPx = 0f
     private var pullSettleJob: Job? = null
     private var blurSettleJob: Job? = null
@@ -714,6 +728,12 @@ internal class ImmersiveHomePullState(
             source: NestedScrollSource,
             performScroll: (Offset) -> Offset,
         ): Offset {
+            // 列表没停在顶端时，这里只做普通滚动，边界外多出来的位移直接吃掉。
+            // 之前的实现会把这段位移交给底层的拉伸效果，滚到底部再猛拽就会把整页往下拉。
+            if (!atTop() && _pullOffsetPx.floatValue <= 0.01f && rawPullPx <= 0.01f) {
+                val scrolled = performScroll(delta)
+                return if (kotlin.math.abs(scrolled.y - delta.y) > 0.01f) Offset(scrolled.x, delta.y) else scrolled
+            }
             if (_pullOffsetPx.floatValue <= 0.01f && delegate?.isInProgress == true) {
                 return delegate.applyToScroll(delta, source, performScroll)
             }
@@ -747,7 +767,9 @@ internal class ImmersiveHomePullState(
                 }
                 val scrolled = performScroll(delta)
                 val unconsumedY = delta.y - scrolled.y
-                if (unconsumedY > 0.01f && source == NestedScrollSource.UserInput) {
+                // 只有「手势开始时列表就在顶端」才允许进下拉态：
+                // 滚到最底部再一把拉下来，列表会被拽回顶端并继续触发整页下拉，这正是要避免的。
+                if (unconsumedY > 0.01f && source == NestedScrollSource.UserInput && atTop() && gestureStartedAtTop) {
                     if (pullSettleJob?.isActive == true || blurSettleJob?.isActive == true) {
                         cancelSettle()
                         rawPullPx = inverseDampedPull(_pullOffsetPx.floatValue)
@@ -778,15 +800,38 @@ internal class ImmersiveHomePullState(
 }
 
 @Composable
-internal fun rememberImmersiveHomePullState(enabled: Boolean): ImmersiveHomePullState? {
+internal fun rememberImmersiveHomePullState(
+    enabled: Boolean,
+    atTop: () -> Boolean = { true },
+): ImmersiveHomePullState? {
     if (!enabled) return null
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val delegate = rememberOverscrollEffect()
     val maxPullPx = with(density) { IMMERSIVE_PULL_MAX_DP.dp.toPx() }
     val blurRefPx = with(density) { IMMERSIVE_PULL_BLUR_REF_DP.dp.toPx() }
+    val topCheck = rememberUpdatedState(atTop)
     return remember(scope, maxPullPx, blurRefPx, delegate) {
-        ImmersiveHomePullState(scope, maxPullPx, blurRefPx, delegate)
+        ImmersiveHomePullState(scope, maxPullPx, blurRefPx, delegate) { topCheck.value() }
+    }
+}
+
+@Composable
+/** 记录每次手势开始时列表是否在顶端；只旁路观察，不消费事件。 */
+internal fun Modifier.immersivePullGestureGate(
+    pullState: ImmersiveHomePullState?,
+    atTop: () -> Boolean,
+): Modifier {
+    if (pullState == null) return this
+    val currentAtTop by rememberUpdatedState(atTop)
+    return this.pointerInput(pullState) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            pullState.onGestureStart()
+            // 等到抬手或取消再放行下一轮
+            do { val event = awaitPointerEvent() } while (event.changes.any { it.pressed })
+            currentAtTop // 读一次保持引用有效
+        }
     }
 }
 
@@ -813,9 +858,12 @@ private fun ImmersiveHomeBannerBackdrop(
     replayNonce: Int = 0,
     backgroundStyle: HomeBackgroundStyle,
     pullState: ImmersiveHomePullState? = null,
+    restingHeight: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val bannerTheme = rememberHomeBannerTheme(bannerUri)
+    val dense = LocalDensity.current
+    val restingBandPx = with(dense) { (restingHeight * 0.18f).toPx() }
     ImmersiveBannerSurfaceBackdrop(
         bannerTheme = bannerTheme,
         backgroundStyle = backgroundStyle,
@@ -826,6 +874,12 @@ private fun ImmersiveHomeBannerBackdrop(
                 bannerUri = bannerUri,
                 motionPlayMode = motionPlayMode,
                 replayNonce = replayNonce,
+                edgeColor = if (backgroundStyle == HomeBackgroundStyle.DEFAULT) null else bannerTheme.surfaceColor,
+                // 顶部不再画色带，直接让图片从页面底色里淡进来。
+                fadeTopFraction = 0.18f,
+                // 按静止高度算色带：下拉把横幅拉高时，顶部色带高度不变，
+                // 否则整块淡出区会跟着拉长，看起来像"整个页面被拽下来了"。
+                fadeTopBandPx = { restingBandPx },
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -889,35 +943,6 @@ internal fun ImmersiveBannerSurfaceBackdrop(
     }
     Box(featheredModifier) {
         Box(Modifier.matchParentSize().miuixLayerBackdrop(heroBackdrop), content = backdropContent)
-        if (LocalAdvancedMaterialEnabled.current) {
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .progressiveTextureBlur(
-                        backdrop = heroBackdrop,
-                        shape = RectangleShape,
-                        blurRadius = if (backgroundStyle == HomeBackgroundStyle.COLOR_BLUR) 7.5f else 5.8f,
-                        gradient = ProgressiveBlur.Bottom.copy(startFraction = 0.22f, endFraction = 0.96f),
-                    )
-                    .drawWithContent {
-                        drawContent()
-                        drawRect(
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                0.26f to Color.Transparent,
-                                0.40f to Color.White.copy(alpha = 0.12f),
-                                0.54f to Color.White.copy(alpha = 0.38f),
-                                0.68f to Color.White.copy(alpha = 0.68f),
-                                0.82f to Color.White.copy(alpha = 0.90f),
-                                0.94f to Color.White.copy(alpha = 0.98f),
-                                1f to Color.White,
-                            ),
-                            blendMode = BlendMode.DstIn,
-                        )
-                    },
-            )
-        }
         Box(
             Modifier
                 .matchParentSize()
@@ -1215,3 +1240,9 @@ fun DirectoryPage(model: AuraViewModel, padding: PaddingValues) {
         }
     }
 }
+
+
+/**
+ * 首页用户卡片收起时的手感：轻微缩小、上移，最后淡出，交给顶部小胶囊接管。
+ * 全部在 graphicsLayer 里读取进度，滚动时不会重组整块横幅。
+ */

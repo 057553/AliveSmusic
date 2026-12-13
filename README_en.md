@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="Aura Player Icon" width="128">
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="AliveSmusic Icon" width="128">
 </p>
 
-<h1 align="center"><strong>Aura Player</strong></h1>
+<h1 align="center"><strong>AliveSmusic</strong></h1>
 
 <p align="center">An open-source Android player for offline music, NetEase Cloud Music, and QQ Music.</p>
 
@@ -13,14 +13,13 @@
 </p>
 
 <p align="center">
-  <a href="https://coldp.github.io/Aura.Player/">Official website</a> |
-  <a href="https://github.com/ColdP/AuraPlayer/releases">Releases</a> |
-  <a href="https://t.me/AuraPlayer39">Telegram group</a> |
-  <a href="https://qm.qq.com/q/swThZQLJi8">QQ group: 2157080278</a>
+  <a href="https://github.com/1989930042-pixel/AliveSmusic">Source code</a> |
+  <a href="https://github.com/1989930042-pixel/AliveSmusic/releases">Releases</a> |
+  <a href="https://www.coolapk.com/u/5232499">Coolapk</a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/github/v/release/ColdP/AuraPlayer?style=flat-square" alt="Release">
+  <img src="https://img.shields.io/github/v/release/1989930042-pixel/AliveSmusic?style=flat-square" alt="Release">
   <img src="https://img.shields.io/badge/Platform-Android-green?style=flat-square&logo=android" alt="Platform">
   <img src="https://img.shields.io/badge/minSdk-33-blue?style=flat-square" alt="Minimum SDK">
   <img src="https://img.shields.io/badge/targetSdk-37-blue?style=flat-square" alt="Target SDK">
@@ -29,9 +28,12 @@
 
 ## Overview
 
-Aura Player (`btm.m.auraplayer`) is a music player for Android 13 (API 33) and above. It uses MIUIX components, glass materials from Backdrop, Mochi Compose, and SoftGlass, and the Media3 audio engine.
+AliveSmusic (`btm.m.auraplayer`) is a music player for Android 13 (API 33) and above. It uses MIUIX components, glass materials from Backdrop, Mochi Compose, and SoftGlass, and the Media3 audio engine.
 
-See `versionName` in [app/build.gradle.kts](app/build.gradle.kts) for the source version. APK downloads and release notes are available on [GitHub Releases](https://github.com/ColdP/AuraPlayer/releases).
+AliveSmusic is a derivative of [AuraPlayer](https://github.com/ColdP/AuraPlayer), distributed under AGPL-3.0-or-later; upstream copyright remains with ColdP and its contributors.
+
+
+See `versionName` in [app/build.gradle.kts](app/build.gradle.kts) for the source version. APK downloads and release notes are available on [GitHub Releases](https://github.com/1989930042-pixel/AliveSmusic/releases).
 
 Earlier changes are documented in the [1.0.2 release notes](RELEASE_NOTES_1.0.2.md), [1.0.1 release notes](RELEASE_NOTES_1.0.1.md), and [1.0.0 release notes](RELEASE_NOTES_1.0.0.md) (Simplified Chinese).
 
@@ -73,7 +75,7 @@ Earlier changes are documented in the [1.0.2 release notes](RELEASE_NOTES_1.0.2.
   - **Rear Display Mode**: optional secondary rear-screen Now Playing & lyrics display powered by Root or Shizuku (with AMOLED pure black mode, lyric spacing, and screen-awake toggle).
 - **Multi-Source & LLM AI Lyrics**: Fetches from NetEase, QQ Music, Kuwo, Kugou, LrcLib, AMLL, and TTML Hub; supports word-by-word timing, translations, pronunciation, duet alignment, edge fade/blur shader, tap-to-seek, 3-second browse focus auto-return, independent main/secondary lyric scaling, and built-in **OpenAI-compatible LLM lyric translation** (auto-language skip rules, cache editor, and raw response history inspector).
 - The **local lyric library** in **Settings → Lyrics** manages LRC and TTML files and supports ZIP import and batch export. You can give matching library entries or lyrics embedded in audio files priority during playback. AI lyric translation supports custom prompts, cache search, and importing translations from files or pasted text.
-- **Floating lyrics and Super Island lyrics** show synced lyrics outside Aura Player. Toggle the floating overlay from the media notification and customize its position, single- or dual-line layout, and word-by-word highlighting. On compatible Xiaomi HyperOS devices, use Super Island and Focus Notifications to display synced lyrics, or share lyrics and playback state with HyperLyrics Enhanced through Lyricon Provider.
+- **Floating lyrics and Super Island lyrics** show synced lyrics outside AliveSmusic. Toggle the floating overlay from the media notification and customize its position, single- or dual-line layout, and word-by-word highlighting. On compatible Xiaomi HyperOS devices, use Super Island and Focus Notifications to display synced lyrics, or share lyrics and playback state with HyperLyrics Enhanced through Lyricon Provider.
 - With **Lyric Bookmarks**, long-press lyrics in Now Playing and save the selected lines. In the library, organize bookmarks into folders, add notes, play the corresponding audio snippets, or share customized cards. Import and export backups as JSON.
 - **Lyric Share Studio**: 12 classic card templates (Aura Mesh, Cinema, Paper, Polaroid, Vinyl, Swiss, etc.) plus all **12 Now Playing lyric themes** (24 templates total; frameless/pill-free lyric theme layouts) with light/dark mode, fonts, custom backgrounds, film filters, line spacing, corner radius, export quality, and blur-animated time-of-day, landmark, and snow/rain weather dropdowns for the **3D Tokyo** template.
 
@@ -108,8 +110,8 @@ Earlier changes are documented in the [1.0.2 release notes](RELEASE_NOTES_1.0.2.
 Use JDK 21 to match CI, Android SDK 37.2 (`platforms;android-37.2`), the Android NDK, and CMake 3.22.1 or later. The project uses Gradle Wrapper 9.6.1. Set `sdk.dir` in `local.properties` and build the debug APK from the repository root.
 
 ```bash
-git clone https://github.com/ColdP/AuraPlayer.git
-cd AuraPlayer
+git clone https://github.com/1989930042-pixel/AliveSmusic.git
+cd AliveSmusic
 ./gradlew :app:assembleDebug
 ./gradlew :app:testDebugUnitTest
 ```
@@ -168,7 +170,7 @@ Issues and pull requests are welcome. Read the [English contributing guide](CONT
 
 ## License and Acknowledgments
 
-Aura Player is distributed under GNU AGPL-3.0-or-later. Ported components and third-party dependencies retain their respective licenses. Find third-party attribution in **Settings → About → Open source notices**. [Project license](LICENSE) · [Repository NOTICE](NOTICE.md) · [In-app notices](app/src/main/assets/NOTICE)
+AliveSmusic is distributed under GNU AGPL-3.0-or-later. Ported components and third-party dependencies retain their respective licenses. Find third-party attribution in **Settings → About → Open source notices**. [Project license](LICENSE) · [Repository NOTICE](NOTICE.md) · [In-app notices](app/src/main/assets/NOTICE)
 
 - Liquid Glass 27 uses Mochi Compose 0.3.0 (Apache-2.0). [Mochi Compose](https://github.com/feice11/mochi-compose/tree/v0.3.0)
 - Soft Glass uses SoftGlass 0.1.7 (Apache-2.0). [SoftGlass](https://github.com/HaoZai000/SoftGlass/tree/0.1.7)
@@ -183,10 +185,10 @@ Aura Player is distributed under GNU AGPL-3.0-or-later. Ported components and th
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=ColdP%2FAuraPlayer&type=date">
+<a href="https://www.star-history.com/?repos=1989930042-pixel%2FAliveSmusic&type=date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ColdP/AuraPlayer&type=date&theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ColdP/AuraPlayer&type=date" />
-    <img alt="Star History chart" src="https://api.star-history.com/chart?repos=ColdP/AuraPlayer&type=date" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=1989930042-pixel/AliveSmusic&type=date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=1989930042-pixel/AliveSmusic&type=date" />
+    <img alt="Star History chart" src="https://api.star-history.com/chart?repos=1989930042-pixel/AliveSmusic&type=date" />
   </picture>
 </a>

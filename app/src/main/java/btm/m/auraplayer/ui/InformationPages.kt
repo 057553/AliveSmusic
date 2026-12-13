@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
@@ -62,19 +63,18 @@ fun AboutPage(
     val context = LocalContext.current
     val unavailable = tr("not_detected", "未检测到")
     val marketName = DeviceProfile.marketName.ifBlank { unavailable }
-    val websiteUrl = "https://coldp.github.io/Aura.Player/"
     var taps by remember { mutableIntStateOf(0) }
     var confetti by remember { mutableIntStateOf(0) }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item { AboutAdvancedMaterialHeader({}, { taps++; if (taps >= 5) { taps = 0; confetti++ } }) }
+            item { AboutBrandHeader({ taps++; if (taps >= 5) { taps = 0; confetti++ } }, { taps++; if (taps >= 5) { taps = 0; confetti++ } }) }
             item {
                 SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, colors = aboutCardColors()) {
-                    Row(Modifier.fillMaxWidth().clickable { openUrl(context, "https://coldp.github.io/OfficialSite") }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Image(painterResource(R.drawable.btm_m_avatar), "btm_m", Modifier.size(52.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+                    Row(Modifier.fillMaxWidth().clickable { openUrl(context, "https://www.coolapk.com/u/5232499") }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Image(painterResource(R.drawable.about_logo), "AliveSmusic", Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)), contentScale = ContentScale.Crop)
                         Column(Modifier.padding(start = 14.dp).weight(1f)) {
-                            Text("btm_m", style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Bold)
-                            Text("coldp.github.io/OfficialSite", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.padding(top = 3.dp))
+                            Text("AliveSmusic", style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Bold)
+                            Text(tr("about_tagline", "本地与云端音乐播放器"), style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.padding(top = 3.dp))
                         }
                         Image(MiuixIcons.Symbol.ChevronForward.toImageVector(), null, Modifier.size(22.dp), colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.onSurfaceVariantSummary))
                     }
@@ -85,17 +85,15 @@ fun AboutPage(
                     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                         DeviceInfoItem(marketName, tr("device_model", "设备型号"))
                         DeviceInfoItem("${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})", tr("android_version", "Android 版本"))
-                        DeviceInfoItem("Android 13+", tr("supported_version", "Aura Player 适配版本"))
+                        DeviceInfoItem("Android 13+", tr("supported_version", "AliveSmusic 适配版本"))
                     }
                 }
             }
             item {
                 SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, colors = aboutCardColors()) {
-                    Preference(tr("official_website", "官网"), websiteUrl) { openUrl(context, websiteUrl) }
-                    Preference(tr("license", "LICENSE"), "AGPL-3.0-or-later") { open("license") }
                     Preference(tr("github_repository", "GitHub Repository"), "github.com/ColdP/AuraPlayer") { openUrl(context, "https://github.com/ColdP/AuraPlayer") }
-                    Preference(tr("telegram_group", "Telegram 群组"), "t.me/AuraPlayer39") { openUrl(context, "https://t.me/AuraPlayer39") }
-                    Preference(tr("qq_group", "QQ 群"), "2157080278") { openUrl(context, "https://qm.qq.com/q/swThZQLJi8") }
+                    Preference(tr("license", "LICENSE"), "AGPL-3.0-or-later") { open("license") }
+                    Preference(tr("upstream_project", "上游项目"), "AuraPlayer · ColdP") { openUrl(context, "https://github.com/ColdP/AuraPlayer") }
                 }
             }
             item {
@@ -107,27 +105,36 @@ fun AboutPage(
                     Preference(tr("enter_oobe", "进入 OOBE")) { onEnterOobe() }
                 }
             }
-            item { Text("© ${Year.now().value} btm_m", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .56f), modifier = Modifier.padding(start = 12.dp)) }
+            item { Text("© ${Year.now().value} AliveSmusic", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = .56f), modifier = Modifier.padding(start = 12.dp)) }
         }
         if (confetti > 0) CompletionConfetti(confetti, Modifier.fillMaxSize(), pieceCount = 200, restingCountRange = 3..7, durationMillis = 7000)
     }
 }
 
 @Composable
-private fun AboutAdvancedMaterialHeader(onLogoClick: () -> Unit, onVersionClick: () -> Unit) {
-    val density = LocalDensity.current
-    val dark = MiuixTheme.colorScheme.surface.luminance() < .5f
-    val versionColor = MiuixTheme.colorScheme.onSurface.copy(alpha = .78f).toArgb()
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
-        val width = (maxWidth - 18.dp).coerceAtMost(380.dp)
-        val logoSize = width * (.94f / 3.91f) * 2.78f * .8f * .95f
-        val textWidth = width * (2.97f / 3.91f) * .9f
-        val textHeight = textWidth * (105f / 623f)
-        val headerHeight = (logoSize + textHeight + 90.dp).coerceAtLeast(250.dp)
-        AndroidView(factory = { HyperCeilerBrandView(it) }, update = { view ->
-            view.configure(with(density) { logoSize.roundToPx() }, with(density) { textWidth.roundToPx() },
-                "Aura Player | ${BuildConfig.VERSION_NAME}-${BuildConfig.BUILD_DATE}", versionColor, dark, onLogoClick, onVersionClick)
-        }, modifier = Modifier.fillMaxWidth().height(headerHeight))
+private fun AboutBrandHeader(onLogoClick: () -> Unit, onVersionClick: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Image(
+            painterResource(R.drawable.about_logo),
+            "AliveSmusic",
+            Modifier.size(94.dp).clip(RoundedCornerShape(26.dp)).clickable { onLogoClick() },
+            contentScale = ContentScale.Crop,
+        )
+        Text(
+            "AliveSmusic",
+            style = MiuixTheme.textStyles.title1,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(top = 14.dp),
+        )
+        Text(
+            tr("about_version", "版本 %s (%d)").format(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
+            style = MiuixTheme.textStyles.body2,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.padding(top = 4.dp).clickable { onVersionClick() },
+        )
     }
 }
 

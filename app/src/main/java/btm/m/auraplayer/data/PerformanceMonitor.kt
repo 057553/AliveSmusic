@@ -410,7 +410,7 @@ object PerformanceMonitorCollector {
         audioPipelineSummary: String,
         uiSummary: String,
     ): String = buildString {
-        appendLine("Aura Player Performance Snapshot")
+        appendLine("AliveSmusic Performance Snapshot")
         appendLine("Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${BuildConfig.BUILD_DATE}")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
         appendLine("Privilege: ${privilegeState.name}")

@@ -9,21 +9,27 @@ enum class NavigationStyle(val preferenceValue: String, val displayName: String)
     HARMONY_OS_FLOATING("harmony_os_floating", "Harmony 悬浮导航栏"),
     MATERIAL("material", "Material 导航栏"),
     ONE("one", "One UI 导航栏"),
-    SOFT_GLASS("soft_glass", "柔光玻璃导航栏");
+    SOFT_GLASS("soft_glass", "柔光玻璃导航栏"),
+    COUI("coui", "ColorOS 胶囊导航栏"),
+    ALIVE("alive", "Alive 活体玻璃导航栏");
 
+    /** 只保留两套材质：HyperOS 底部与液态玻璃，其余旧值统一落到 HyperOS 底部。 */
     val layoutStyle: NavigationStyle
-        get() = if (this == SOFT_GLASS) HYPER_OS_FLOATING else this
+        get() = if (this == LIQUID_GLASS) LIQUID_GLASS else HYPER_OS
 
     internal val followsLiquidGlassVersion: Boolean
         get() = this == LIQUID_GLASS
 
     companion object {
         const val PREFERENCE_KEY = "nav_style"
-        const val DEFAULT_VALUE = "hyper_os_floating"
+        const val DEFAULT_VALUE = "hyper_os"
+
+        /** 设置页只暴露这两套材质，顺序即展示顺序。 */
+        val selectable: List<NavigationStyle> = listOf(HYPER_OS, LIQUID_GLASS)
 
         @JvmStatic
         fun fromPreference(value: String?): NavigationStyle =
-            entries.firstOrNull { it.preferenceValue == value } ?: HYPER_OS_FLOATING
+            if (value == LIQUID_GLASS.preferenceValue) LIQUID_GLASS else HYPER_OS
     }
 }
 

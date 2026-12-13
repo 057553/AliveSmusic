@@ -22,8 +22,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
@@ -66,6 +68,11 @@ internal fun HomeBannerBackdrop(
     bannerUri: String,
     motionPlayMode: BannerMotionPlayMode = BannerMotionPlayMode.LOOP,
     replayNonce: Int = 0,
+    edgeColor: Color? = null,
+    /** >0 时图片顶部按该比例淡出，露出页面底色；用于沉浸横幅，避免出现一条中间色带。 */
+    fadeTopFraction: Float = 0f,
+    /** 给定后按固定像素高度淡出（下拉时高度会变，用比例会把色带一起拉高），返回 -1 表示不用。 */
+    fadeTopBandPx: (() -> Float)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (bannerUri.isBlank()) {
@@ -108,6 +115,31 @@ internal fun HomeBannerBackdrop(
     }
 
     Box(modifier) {
+        val mediaLayer = if (fadeTopFraction > 0f) {
+            Modifier.matchParentSize()
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    // 淡出色带按固定像素算；下拉把横幅拉高时色带不会跟着变高。
+                    val bandPx = fadeTopBandPx?.invoke() ?: -1f
+                    val stop = if (bandPx >= 0f && size.height > 0f) {
+                        (bandPx / size.height).coerceIn(0f, 0.6f)
+                    } else {
+                        fadeTopFraction
+                    }
+                    drawRect(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            stop to Color.Black,
+                            1f to Color.Black,
+                        ),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+        } else {
+            Modifier.matchParentSize()
+        }
+        Box(mediaLayer) {
         AsyncImage(
             model = stillRequest,
             contentDescription = null,
@@ -152,6 +184,27 @@ internal fun HomeBannerBackdrop(
                 MotionMediaKind.STATIC -> Unit
             }
         }
+        }
+        // 只有底部向页面底色收口；顶部改由图片自身淡出，避免出现「背景 / 色带 / 横幅」三段。
+        val edge = edgeColor ?: MiuixTheme.colorScheme.surface
+        Box(
+            Modifier.matchParentSize().background(
+                if (fadeTopFraction > 0f) {
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.66f to Color.Transparent,
+                        1f to edge,
+                    )
+                } else {
+                    Brush.verticalGradient(
+                        0f to edge,
+                        0.28f to Color.Transparent,
+                        0.62f to Color.Transparent,
+                        1f to edge,
+                    )
+                },
+            ),
+        )
     }
 }
 

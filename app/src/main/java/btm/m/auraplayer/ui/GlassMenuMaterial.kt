@@ -22,6 +22,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 /** One material implementation for flat and cascading dropdown surfaces. */
 @Composable
 internal fun Modifier.glassMenuSurface(backdrop: Backdrop?, shape: Shape): Modifier {
+    Modifier.aliveAwareGlassSurface(backdrop, shape, MiuixTheme.colorScheme.surfaceContainer)?.let { return it }
+    if (usesSolidGlass()) return background(MiuixTheme.colorScheme.surfaceContainer, shape)
     if (usesHyperGlass()) {
         val visuals = GlassPopupDefaults.visuals()
         return hyperGlassSurface(

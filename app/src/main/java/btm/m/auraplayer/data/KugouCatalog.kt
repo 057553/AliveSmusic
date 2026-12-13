@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package btm.m.auraplayer.data
+
+import org.json.JSONObject
+
+/** 酷狗的 ID 可能是纯数字，也可能是 collection_3_xxx 这类字符串，统一转成稳定的 Long 做本地 key。 */
+object KugouIds {
+    fun numeric(raw: String): Long {
+        val text = raw.trim()
+        if (text.isEmpty()) return 0L
+        return text.toLongOrNull() ?: ("kugou:$text").hashCode().toLong()
+    }
+}
+
+internal fun String.kugouUrl(): String {
+    val text = replace("\\/", "/")
+        // 酷狗的 sizable_cover / union_cover 是模板地址，{size} 必须替换成实际像素
+        .replace("{size}", "400")
+        .replace("%7Bsize%7D", "400")
+        .replace("%7bsize%7d", "400")
+        .trim()
+    return when {
+        text.isEmpty() -> ""
+        text.startsWith("//") -> "https:$text"
+        text.startsWith("http://") -> "https://" + text.removePrefix("http://")
+        else -> text
+    }
+}
+
+/** 只接受绝对地址：歌手专辑接口的 cover/pic 有时是裸文件名，直接用会加载失败。 */
+internal fun JSONObject.kugouImage(vararg keys: String): String {
+    for (key in keys) {
+        val raw = opt(key)?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: continue
+        val url = raw.kugouUrl()
+        if (url.startsWith("http://") || url.startsWith("https://")) return url
+    }
+    return ""
+}
+
+/** 酷狗歌单。globalCollectionId 用于公开歌单取曲目，listId 用于自己的歌单取曲目。 */
+data class KugouPlaylist(
+    val globalCollectionId: String,
+    val listId: String,
+    val name: String,
+    val artwork: String,
+    val count: Int,
+    val type: Int,
+    val source: Int,
+    val description: String = "",
+    val creatorId: String = "",
+    val albumId: String = "",
+    /** 上游标记：`is_def == 2` 就是「我喜欢」默认歌单（对齐 md3Music）。 */
+    val isDef: Int = 0,
+) {
+    /** 收藏的专辑会混在用户歌单列表里（type=1 且 source=2）。 */
+    val isCollectedAlbum: Boolean get() = type == 1 && source == 2
+    val isOwn: Boolean get() = type == 0 && source == 0
+    val isLiked: Boolean get() = isDef == 2 || name == "我喜欢" ||
+        (isOwn && (name.contains("喜欢") || name.contains("收藏")))
+
+    fun toCloudPlaylist(): CloudPlaylist = CloudPlaylist(
+        id = KugouIds.numeric(globalCollectionId.ifBlank { listId }),
+        name = name,
+        count = count,
+        artwork = artwork,
+        specialType = if (isLiked) 5 else 0,
+        creatorId = creatorId.toLongOrNull() ?: 0L,
+        provider = PROVIDER_KUGOU,
+        remoteId = globalCollectionId.ifBlank { listId },
+    )
+
+    fun toCatalogAlbum(): CatalogAlbum? {
+        if (!isCollectedAlbum) return null
+        val id = albumId.ifBlank { globalCollectionId }.takeIf { it.isNotBlank() } ?: return null
+        return CatalogAlbum(
+            id = KugouIds.numeric(id),
+            title = name,
+            artwork = artwork,
+            artistId = 0L,
+            artist = "",
+            count = count,
+            provider = PROVIDER_KUGOU,
+            remoteId = id,
+        )
+    }
+}
+
+data class KugouAlbum(
+    val id: String,
+    val name: String,
+    val artwork: String,
+    val artist: String,
+    val artistId: String,
+    val published: Long = 0L,
+    val globalCollectionId: String = "",
+    val description: String = "",
+) {
+    fun toCatalogAlbum(): CatalogAlbum = CatalogAlbum(
+        id = KugouIds.numeric(id),
+        title = name,
+        artwork = artwork,
+        artistId = artistId.toLongOrNull() ?: 0L,
+        artist = artist,
+        published = published,
+        provider = PROVIDER_KUGOU,
+        remoteId = id,
+    )
+
+    fun toPurchasedAlbum(): CloudPurchasedAlbum = CloudPurchasedAlbum(
+        id = KugouIds.numeric(id),
+        title = name,
+        artist = artist,
+        artwork = artwork,
+        artistId = artistId.toLongOrNull() ?: 0L,
+        provider = PROVIDER_KUGOU,
+        remoteId = id,
+    )
+}
+
+data class KugouArtist(
+    val id: String,
+    val name: String,
+    val avatar: String,
+    val description: String = "",
+    val songCount: Int = 0,
+    val albumCount: Int = 0,
+)
+
+data class KugouChart(
+    val id: String,
+    val name: String,
+    val artwork: String,
+    val count: Int,
+    val updateText: String = "",
+    val tracks: List<NeteaseChartTrackPreview> = emptyList(),
+)

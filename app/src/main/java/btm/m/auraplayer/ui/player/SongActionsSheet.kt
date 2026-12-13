@@ -1,6 +1,8 @@
 package btm.m.auraplayer.ui.player
 
 import androidx.compose.foundation.Image
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -10,12 +12,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import btm.m.auraplayer.AuraViewModel
+import btm.m.auraplayer.R
 import btm.m.auraplayer.data.*
 import btm.m.auraplayer.ui.*
 import com.kyant.backdrop.Backdrop
@@ -48,7 +53,8 @@ internal fun SongActionsSheet(model: AuraViewModel, request: SongActionRequest, 
                               dismiss: () -> Unit, onDismissFinished: () -> Unit,
                               openPage: (String) -> Unit = {}) {
     val song = request.song
-    val showCloudUpload = !song.cloud && model.showLocalCloudUpload
+    // 仅酷狗模式下不显示网易云音乐云盘上传入口。
+    val showCloudUpload = !song.cloud && model.showLocalCloudUpload && !model.settings.value.kugouOnly
     val editTags = LocalOpenTagEditor.current
     val foreground = sheetForeground()
     val expressive = if (LocalAppUiStyle.current == AppUiStyle.MATERIAL) {
@@ -68,6 +74,11 @@ internal fun SongActionsSheet(model: AuraViewModel, request: SongActionRequest, 
     LaunchedEffect(song.key) { artists = model.resolveSongArtists(song) }
     val historyRevision = model.history.revision
     val favorite = model.isFavorite(song)
+    val favScale by animateFloatAsState(
+        targetValue = if (favorite) 1f else 0.9f,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 280f),
+        label = "favoriteScale",
+    )
     val isOneUi = expressive == null && LocalAppUiStyle.current == AppUiStyle.ONE
     @Composable fun action(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, summary: String? = null,
                             enabled: Boolean = true, position: SheetItemPosition = SheetItemPosition.SINGLE, onClick: () -> Unit) {
@@ -115,8 +126,9 @@ internal fun SongActionsSheet(model: AuraViewModel, request: SongActionRequest, 
                             fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     IconButton(onClick = { model.toggleFavorite(song) }, modifier = Modifier.size(44.dp)) {
-                        Image(if (favorite) MiuixIcons.Symbol.FavoritesFill.toImageVector() else MiuixIcons.Symbol.Favorites.toImageVector(),
-                            if (favorite) tr("unfavorite", "取消收藏") else tr("favorite", "收藏"), Modifier.size(24.dp),
+                        Image(painterResource(if (favorite) R.drawable.ic_player_favorite_on else R.drawable.ic_player_favorite),
+                            if (favorite) tr("unfavorite", "取消收藏") else tr("favorite", "收藏"),
+                            Modifier.size(24.dp).graphicsLayer { scaleX = favScale; scaleY = favScale },
                             colorFilter = ColorFilter.tint(if (favorite) expressive.primary else expressive.onSurface))
                     }
                 }
@@ -129,8 +141,9 @@ internal fun SongActionsSheet(model: AuraViewModel, request: SongActionRequest, 
                             fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     IconButton(onClick = { model.toggleFavorite(song) }, modifier = Modifier.size(48.dp)) {
-                        Image(if (favorite) MiuixIcons.Symbol.FavoritesFill.toImageVector() else MiuixIcons.Symbol.Favorites.toImageVector(),
-                            if (favorite) tr("unfavorite", "取消收藏") else tr("favorite", "收藏"), Modifier.size(26.dp), colorFilter = ColorFilter.tint(foreground))
+                        Image(painterResource(if (favorite) R.drawable.ic_player_favorite_on else R.drawable.ic_player_favorite),
+                            if (favorite) tr("unfavorite", "取消收藏") else tr("favorite", "收藏"),
+                            Modifier.size(26.dp).graphicsLayer { scaleX = favScale; scaleY = favScale }, colorFilter = ColorFilter.tint(foreground))
                     }
                 }
             }
@@ -246,7 +259,7 @@ internal fun SongActionsSheet(model: AuraViewModel, request: SongActionRequest, 
 }
 
 @Composable
-private fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean, backdrop: Backdrop?,
+internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean, backdrop: Backdrop?,
                                dismiss: () -> Unit, onDismissFinished: () -> Unit) {
     val foreground = sheetForeground()
     val revision = model.history.revision
@@ -254,34 +267,100 @@ private fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean, 
     var failed by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var createOpen by remember { mutableStateOf(false) }
-    val cloud = model.cloudPlaylists.filter { it.creatorId == model.account?.userId && it.specialType != 5 }
+    val currentSource = model.settings.value.cloudSource
+    val targetSource = when {
+        currentSource == "kugou" || currentSource == "qq" || currentSource == "netease" -> currentSource
+        song.isKugou -> "kugou"
+        song.isQq -> "qq"
+        song.netease -> "netease"
+        else -> "local"
+    }
+    val kugouOwn = model.kugouPlaylists.filter { it.specialType != 5 && model.isKugouOwnPlaylist(it) }
+    val neteaseOwn = model.cloudPlaylists.filter { it.creatorId == model.account?.userId && it.specialType != 5 }
+    val qqOwn = model.qqPlaylists.filter { it.specialType != 5 }
     OverlayBottomSheet(show, title = tr("add_to_playlist", "收藏到歌单"), onDismissRequest = { if (!busy) dismiss() },
         onDismissFinished = onDismissFinished, modifier = Modifier.neutralSheetMaterial(backdrop),
         backgroundColor = androidx.compose.ui.graphics.Color.Transparent, insideMargin = DpSize(0.dp, 0.dp), allowDismiss = !busy,
         dragHandleColor = foreground.copy(alpha = .45f)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 12.dp)) {
-            if (song.cloud) {
-                if (model.account == null) Text(tr("login_required", "请先登录网易云音乐"), Modifier.padding(20.dp), color = foreground)
-                cloud.forEach { playlist ->
-                    BasicComponent(title = playlist.name, summary = tr("cloud_playlist", "云端歌单"), enabled = !busy,
-                        startAction = { Artwork(playlist.artwork, Modifier.padding(end = 12.dp).size(44.dp), cornerRadius = ListArtworkCornerRadius) },
-                        onClick = { busy = true; failed = false; model.addSongToCloudPlaylist(playlist, song) { success ->
-                            busy = false; failed = !success; if (success) dismiss()
-                        } })
+            when {
+                !song.cloud -> {
+                    model.history.playlists().forEach { playlist ->
+                        BasicComponent(title = playlist.name, summary = tr("local_playlist", "本地歌单"), onClick = {
+                            model.history.savePlaylists(model.history.playlists().map {
+                                if (it.id == playlist.id) it.copy(songKeys = (it.songKeys + song.key).distinct()) else it
+                            }); dismiss()
+                        })
+                    }
+                    BasicComponent(title = tr("new_playlist", "新建歌单"), onClick = { createOpen = true })
                 }
-                if (model.cloudPlaylistsHasMore || model.cloudPlaylistsLoading || model.cloudPlaylistsFailed)
-                    CloudPagingFooter(model.cloudPlaylistsLoading, model.cloudPlaylistsFailed, model::loadMoreCloudPlaylists)
-                if (model.account != null && cloud.isEmpty() && !model.cloudPlaylistsLoading)
-                    Text(tr("no_playlists", "暂无可用歌单"), Modifier.padding(20.dp), color = foreground.copy(alpha = .68f))
-            } else {
-                model.history.playlists().forEach { playlist ->
-                    BasicComponent(title = playlist.name, summary = tr("local_playlist", "本地歌单"), onClick = {
-                        model.history.savePlaylists(model.history.playlists().map {
-                            if (it.id == playlist.id) it.copy(songKeys = (it.songKeys + song.key).distinct()) else it
-                        }); dismiss()
-                    })
+                targetSource == "kugou" -> {
+                    if (model.kugouAccount == null) {
+                        Text(tr("kugou_login_required", "请先登录酷狗概念版"), Modifier.padding(20.dp), color = foreground)
+                    }
+                    if (!song.isKugou) {
+                        Text(
+                            tr("playlist_wrong_source_kugou", "当前音源为酷狗概念版，这首歌不是酷狗歌曲，无法加入酷狗歌单"),
+                            Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                            color = foreground.copy(alpha = .7f),
+                        )
+                    }
+                    kugouOwn.forEach { playlist ->
+                        BasicComponent(title = playlist.name, summary = tr("kugou_playlist", "酷狗歌单"),
+                            enabled = !busy && song.isKugou,
+                            startAction = { Artwork(playlist.artwork, Modifier.padding(end = 12.dp).size(44.dp), cornerRadius = ListArtworkCornerRadius) },
+                            onClick = {
+                                busy = true; failed = false
+                                model.kugouAddSongToPlaylist(playlist, song) { success ->
+                                    busy = false; failed = !success; if (success) dismiss()
+                                }
+                            })
+                    }
+                    if (model.kugouAccount != null && kugouOwn.isEmpty() && !model.kugouLoading) {
+                        Text(tr("no_playlists", "暂无可用歌单"), Modifier.padding(20.dp), color = foreground.copy(alpha = .68f))
+                    }
+                    BasicComponent(title = tr("new_playlist", "新建歌单"), enabled = song.isKugou, onClick = { createOpen = true })
                 }
-                BasicComponent(title = tr("new_playlist", "新建歌单"), onClick = { createOpen = true })
+                targetSource == "qq" -> {
+                    if (model.qqAccount == null && model.app.qqUin.isBlank()) {
+                        Text(tr("qq_login_required", "请先登录 QQ音乐"), Modifier.padding(20.dp), color = foreground)
+                    }
+                    Text(
+                        tr("qq_playlist_add_unsupported", "QQ音乐暂不支持从客户端添加歌单，歌单可在 QQ音乐 App 内管理"),
+                        Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                        color = foreground.copy(alpha = .68f),
+                    )
+                    qqOwn.forEach { playlist ->
+                        BasicComponent(title = playlist.name, summary = tr("qq_playlist", "QQ音乐歌单"), enabled = false,
+                            startAction = { Artwork(playlist.artwork, Modifier.padding(end = 12.dp).size(44.dp), cornerRadius = ListArtworkCornerRadius) },
+                            onClick = {})
+                    }
+                }
+                else -> {
+                    if (model.account == null) {
+                        Text(tr("login_required", "请先登录网易云音乐"), Modifier.padding(20.dp), color = foreground)
+                    }
+                    if (!song.netease) {
+                        Text(
+                            tr("playlist_wrong_source_netease", "当前音源为网易云音乐，这首歌不是网易云歌曲，无法加入网易云歌单"),
+                            Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                            color = foreground.copy(alpha = .7f),
+                        )
+                    }
+                    neteaseOwn.forEach { playlist ->
+                        BasicComponent(title = playlist.name, summary = tr("cloud_playlist", "云端歌单"),
+                            enabled = !busy && song.netease,
+                            startAction = { Artwork(playlist.artwork, Modifier.padding(end = 12.dp).size(44.dp), cornerRadius = ListArtworkCornerRadius) },
+                            onClick = { busy = true; failed = false; model.addSongToCloudPlaylist(playlist, song) { success ->
+                                busy = false; failed = !success; if (success) dismiss()
+                            } })
+                    }
+                    if (model.cloudPlaylistsHasMore || model.cloudPlaylistsLoading || model.cloudPlaylistsFailed)
+                        CloudPagingFooter(model.cloudPlaylistsLoading, model.cloudPlaylistsFailed, model::loadMoreCloudPlaylists)
+                    if (model.account != null && neteaseOwn.isEmpty() && !model.cloudPlaylistsLoading)
+                        Text(tr("no_playlists", "暂无可用歌单"), Modifier.padding(20.dp), color = foreground.copy(alpha = .68f))
+                    BasicComponent(title = tr("new_playlist", "新建歌单"), enabled = song.netease, onClick = { createOpen = true })
+                }
             }
             if (busy) Text(tr("saving", "正在保存…"), Modifier.padding(20.dp), color = foreground)
             if (failed) Text(tr("playlist_add_failed", "添加失败，请点击歌单重试"), Modifier.padding(20.dp), color = foreground)
@@ -290,8 +369,23 @@ private fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean, 
     WindowDialog(createOpen, title = tr("new_playlist", "新建歌单"), titleTextAlign = androidx.compose.ui.text.style.TextAlign.Start,
         onDismissRequest = { createOpen = false }) {
         AuraTextField(name, { name = it }, singleLine = true, label = tr("playlist_name", "歌单名称"), modifier = Modifier.fillMaxWidth())
-        GlassDialogButton({ model.history.savePlaylists(model.history.playlists() + LocalPlaylist(UUID.randomUUID().toString(), name.trim(), listOf(song.key)))
-            createOpen = false; dismiss()
+        GlassDialogButton({
+            when {
+                !song.cloud -> {
+                    model.history.savePlaylists(model.history.playlists() + LocalPlaylist(UUID.randomUUID().toString(), name.trim(), listOf(song.key)))
+                    createOpen = false; dismiss()
+                }
+                targetSource == "kugou" && song.isKugou -> {
+                    model.kugouCreatePlaylistAndAddSong(name.trim(), song) { ok ->
+                        if (ok) { createOpen = false; dismiss() }
+                    }
+                }
+                targetSource == "netease" && song.netease -> {
+                    model.createCloudPlaylistAndAddSong(name.trim(), song) { ok ->
+                        if (ok) { createOpen = false; dismiss() }
+                    }
+                }
+            }
         }, Modifier.fillMaxWidth().padding(top = 12.dp), enabled = name.isNotBlank()) { Text(tr("create", "创建")) }
     }
 }

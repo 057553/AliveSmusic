@@ -92,7 +92,15 @@ internal fun AppPage(
         drawContent()
     } else null
     val progressiveBackdrop = progressiveRecording ?: rememberMiuixBackdropFromKyant(backdrop)
-    val toolbarCollapse = remember(scroll) { { scroll.state.collapsedFraction.coerceIn(0f, 1f) } }
+    val toolbarCollapse = remember(scroll) {
+        {
+            // 没有大标题时（沉浸式首页、歌单详情页）顶栏高度等于收起高度，
+            // collapsedFraction 会退化成 0/0 = NaN。NaN 会让顶栏材质以「全不透明」绘制，
+            // 在横幅上方盖出一块浅色带，看起来就像横幅与背景的过渡方向反了。
+            val fraction = scroll.state.collapsedFraction
+            if (fraction.isNaN()) 0f else fraction.coerceIn(0f, 1f)
+        }
+    }
     val recordedBackdropProgress = if (progressiveRecording != null) {
         animateFloatAsState(toolbarCollapse(), tween(280, easing = FastOutSlowInEasing), label = "topBarMaterialProgress")
     } else null
@@ -123,25 +131,28 @@ internal fun AppPage(
             val topBarMaterialProgress by recordedBackdropProgress ?: animateFloatAsState(
                 collapsedFraction, tween(280, easing = FastOutSlowInEasing), label = "topBarMaterialProgress",
             )
+            // 小标题与材质共用一个进度，缓入缓出，避免标题先跳出来、材质再跟上。
+            val titleReveal = ((topBarMaterialProgress - 0.14f) / 0.52f).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
             if (uiStyle == AppUiStyle.MATERIAL) {
                 val scheme = rememberActiveExpressiveScheme()
                 val scrolledColor = topBarTint ?: scheme.surfaceContainer
                 val defaultSurface = scheme.surface
                 val baseColor = if (pageBackground != null) scrolledColor.copy(alpha = 0f) else defaultSurface
-                val barContainer = lerp(baseColor, scrolledColor, collapsedFraction)
-                val dividerColor = scheme.outlineVariant.copy(alpha = 0.45f * collapsedFraction)
+                val barContainer = lerp(baseColor, scrolledColor, topBarMaterialProgress)
                 val titleColor = scheme.onSurface
                 val hasNav = navigationIcon != null || onBack != null
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .background(barContainer)
-                        .drawBehind {
-                            if (collapsedFraction > 0.01f) {
-                                val h = 1.dp.toPx()
-                                drawRect(dividerColor, topLeft = Offset(0f, size.height - h), size = Size(size.width, h))
-                            }
-                        },
+                        // 实心色块会在底边切出一条硬线；改为向下渐隐，横幅过渡才自然。
+                        .background(
+                            Brush.verticalGradient(
+                                0f to barContainer.copy(alpha = 0f),
+                                0.20f to barContainer,
+                                0.68f to barContainer.copy(alpha = barContainer.alpha * 0.82f),
+                                1f to barContainer.copy(alpha = 0f),
+                            ),
+                        ),
                 ) {
                     if (compactTopBar) {
                         Row(
@@ -193,10 +204,12 @@ internal fun AppPage(
                                             ),
                                     )
                                 }
-                                val collapsedTitleAlpha = ((collapsedFraction - 0.52f) / 0.48f).coerceIn(0f, 1f)
                                 Box(
                                     Modifier.windowInsetsPadding(WindowInsets.statusBars).height(52.dp).fillMaxWidth()
-                                        .graphicsLayer { alpha = collapsedTitleAlpha }
+                                        .graphicsLayer {
+                                            alpha = titleReveal
+                                            translationY = (1f - titleReveal) * 4.dp.toPx()
+                                        }
                                         .padding(start = if (hasNav) 70.dp else 20.dp, end = 64.dp),
                                     contentAlignment = Alignment.CenterStart,
                                 ) {
@@ -225,8 +238,9 @@ internal fun AppPage(
             ) {
                 Column(Modifier.fillMaxWidth()) {
                     if (compactTopBar) {
+                        val compactTitle = if (title.length > 26) title.take(26) + "…" else title
                         SmallTopAppBar(
-                            title = title,
+                            title = compactTitle,
                             scrollBehavior = scroll,
                             color = ComposeColor.Transparent,
                             navigationIcon = {
@@ -269,7 +283,10 @@ internal fun AppPage(
                                 }
                                 Box(
                                     Modifier.windowInsetsPadding(WindowInsets.statusBars).height(52.dp).fillMaxWidth()
-                                        .graphicsLayer { alpha = scroll.state.collapsedFraction }
+                                        .graphicsLayer {
+                                            alpha = titleReveal
+                                            translationY = (1f - titleReveal) * 5.dp.toPx()
+                                        }
                                         .padding(horizontal = 64.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -382,27 +399,31 @@ private fun LegacyProgressiveTopBarBackground(
 ) {
     if (progress <= 0f) return
     if (!LocalAdvancedMaterialEnabled.current) {
-        Box(modifier.graphicsLayer { alpha = progress }.background(tint))
+        Box(
+            modifier.graphicsLayer { alpha = progress }.background(
+                Brush.verticalGradient(
+                    0f to tint,
+                    0.62f to tint.copy(alpha = tint.alpha * 0.80f),
+                    1f to tint.copy(alpha = 0f),
+                ),
+            ),
+        )
         return
     }
-    Box(modifier.graphicsLayer { alpha = progress }) {
-        Box(
-            Modifier.matchParentSize()
-                .expandDrawHeight(TOP_BAR_MATERIAL_HEIGHT_FACTOR)
-                .drawPlainBackdrop(
-                    backdrop = backdrop,
-                    shape = { androidx.compose.ui.graphics.RectangleShape },
-                    effects = {
-                        blur(blurRadius.toPx())
-                        runtimeShaderEffect(
-                            key = "about-progressive-blur-alpha-mask",
-                            shaderString = PROGRESSIVE_BLUR_ALPHA_MASK_SHADER,
-                            uniformShaderName = "content",
-                        ) { setFloatUniform("size", size.width, size.height) }
-                    },
-                )
-        )
-    }
+    // 模糊亮带在横幅上方会切出一条硬边（截图里那条白带）。这里改成从屏幕顶端就开始的
+    // 柔光渐变：顶端最强，向下连续衰减到 0，没有任何可见边界。
+    Box(
+        modifier.graphicsLayer { alpha = progress }.background(
+            Brush.verticalGradient(
+                0f to tint.copy(alpha = 0f),
+                0.18f to tint.copy(alpha = 0.72f),
+                0.36f to tint.copy(alpha = 0.60f),
+                0.60f to tint.copy(alpha = 0.34f),
+                0.82f to tint.copy(alpha = 0.12f),
+                1f to tint.copy(alpha = 0f),
+            ),
+        ),
+    )
 }
 
 @Composable
@@ -419,23 +440,16 @@ private fun ProgressiveTopBarBackground(
         return
     }
     Box(modifier.graphicsLayer { alpha = progress }) {
-        if (backdrop != null) Box(
-            Modifier.matchParentSize().progressiveTextureBlur(
-                backdrop = backdrop,
-                shape = androidx.compose.ui.graphics.RectangleShape,
-                blurRadius = blurRadius,
-                gradient = ProgressiveBlur.Top.copy(startFraction = PROGRESSIVE_TOP_BAR_BLUR_FADE_START),
-            )
-        )
+        // 之前这里还画了一层 progressiveTextureBlur：它从 48% 高度才开始，
+        // 在横幅上会直接切出一条白带（截图里的分界），只剩柔光渐变即可。
         Box(
             Modifier.matchParentSize().background(
                 Brush.verticalGradient(
-                    0f to tint.copy(alpha = PROGRESSIVE_TOP_BAR_OVERLAY_ALPHA),
-                    0.18f to tint.copy(alpha = 0.84f),
-                    0.36f to tint.copy(alpha = 0.64f),
-                    0.54f to tint.copy(alpha = 0.40f),
-                    0.72f to tint.copy(alpha = 0.18f),
-                    0.86f to tint.copy(alpha = 0.05f),
+                    0f to tint.copy(alpha = 0f),
+                    0.16f to tint.copy(alpha = 0.70f),
+                    0.36f to tint.copy(alpha = 0.56f),
+                    0.56f to tint.copy(alpha = 0.34f),
+                    0.76f to tint.copy(alpha = 0.14f),
                     1f to tint.copy(alpha = 0f),
                 )
             )

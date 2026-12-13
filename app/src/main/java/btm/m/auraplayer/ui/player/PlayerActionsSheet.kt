@@ -34,6 +34,7 @@ import top.yukonga.miuix.kmp.icon.symbol.EditSubtitle
 import top.yukonga.miuix.kmp.icon.symbol.File
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Merge
+import top.yukonga.miuix.kmp.icon.symbol.Playlist
 import top.yukonga.miuix.kmp.icon.symbol.SearchDevice
 import top.yukonga.miuix.kmp.icon.symbol.Timer
 import top.yukonga.miuix.kmp.icon.symbol.VolumeUp
@@ -48,6 +49,7 @@ internal fun PlayerActionsSheet(
     show: Boolean,
     menuBackdrop: com.kyant.backdrop.Backdrop,
     lyricSizeInMoreSheet: Boolean,
+    onAddToPlaylist: () -> Unit = {},
     dismiss: () -> Unit,
     openPage: (String) -> Unit,
     closePlayer: () -> Unit,
@@ -148,6 +150,13 @@ internal fun PlayerActionsSheet(
                 }
                 action(MiuixIcons.Symbol.VolumeUp.toImageVector(), tr("audio_effects", "音效"), presetName(effectsState.current),
                     position = if (song.cloud) SheetItemPosition.BOTTOM else SheetItemPosition.SINGLE) { dismiss(); closePlayer(); openPage("audio_effects") }
+            }
+            divider()
+            Column(group1Modifier, verticalArrangement = Arrangement.spacedBy(if (effectiveExpressive != null) 2.dp else 0.dp)) {
+                action(MiuixIcons.Symbol.Playlist.toImageVector(), tr("add_to_playlist", "收藏到歌单"), position = SheetItemPosition.SINGLE) {
+                    dismiss()
+                    onAddToPlaylist()
+                }
             }
             fun openCollectionFromSheet(launch: () -> Unit) {
                 dismiss()

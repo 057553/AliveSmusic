@@ -781,7 +781,7 @@ private fun PolaroidPosterLayout(props: PosterRenderProps) {
                         Spacer(Modifier.width(10.dp))
                     }
                     Column(Modifier.weight(1f)) {
-                        Text(props.title.ifBlank { "Aura Player" }, color = titleColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = props.fontFamily, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(props.title.ifBlank { "AliveSmusic" }, color = titleColor, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = props.fontFamily, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (props.artist.isNotBlank()) {
                             Text(props.artist, color = artistColor, fontSize = 11.5.sp, fontFamily = props.fontFamily, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }

@@ -44,8 +44,8 @@ android {
         applicationId = "btm.m.auraplayer"
         minSdk = 33
         targetSdk = 37
-        versionCode = 1020039
-        versionName = "1.0.2"
+        versionCode = 2040100
+        versionName = "2.4.1"
         buildConfigField("String", "BUILD_DATE", "\"$buildDate\"")
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -80,8 +80,12 @@ android {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (hasReleaseSigning) {
-                signingConfig = signingConfigs.getByName("release")
+            // 没有正式 keystore 时回落到 debug 签名：assembleRelease 产出的包可直接安装验证，
+            // 只是不能上架。与 /Volumes/szy/YJappV6 的做法保持一致。
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
             }
         }
     }
@@ -109,6 +113,7 @@ dependencies {
     implementation("top.yukonga.miuix.kmp:miuix-blur-android:$miuixVersion")
     implementation("top.yukonga.miuix.kmp:miuix-material-android:$miuixVersion")
     implementation("top.yukonga.miuix.kmp:miuix-glass-android:$miuixVersion")
+    implementation("io.github.itoseo:coui:17.0.0")
     implementation("io.github.kyant0:backdrop:2.0.0")
     implementation("com.github.HaoZai000.SoftGlass:softglass:0.1.7")
     implementation("io.github.feice11:mochi-compose:0.3.0") {

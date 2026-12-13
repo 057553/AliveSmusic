@@ -56,6 +56,10 @@ internal fun sheetForeground(): Color = when (LocalAppUiStyle.current) {
 @Composable
 internal fun Modifier.neutralSheetMaterial(backdrop: Backdrop?): Modifier {
     val shape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
+    val light = MiuixTheme.colorScheme.surface.luminance() > .5f
+    Modifier.aliveAwareGlassSurface(
+        backdrop, shape, if (light) Color(0xFFF5F5F5) else Color(0xFF202022),
+    )?.let { return it }
     if (usesHyperGlass()) {
         return hyperGlassSurface(
             backdrop,
@@ -72,7 +76,6 @@ internal fun Modifier.neutralSheetMaterial(backdrop: Backdrop?): Modifier {
         val shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
         return clip(shape).background(Color(palette.card), shape)
     }
-    val light = MiuixTheme.colorScheme.surface.luminance() > .5f
     val solidSurface = if (light) Color(0xFFF5F5F5) else Color(0xFF202022)
     val tint = solidSurface.copy(alpha = .80f)
     val overlay = if (usesMochiGlass()) tint.copy(alpha = .30f) else tint

@@ -60,7 +60,7 @@ internal fun NavigationMaterialPage(model: AuraViewModel, padding: PaddingValues
     val defaults = NavigationMaterialSettings.defaults(style)
     val cover = rememberRandomLocalCover(model)
     val mochi = style.followsLiquidGlassVersion && usesMochiGlass(followAppGlassMaterial = false)
-    val softGlass = style == NavigationStyle.SOFT_GLASS
+    val softGlass = style == NavigationStyle.HYPER_OS
     val adjustableLens = !mochi && style != NavigationStyle.HYPER_OS && !softGlass
     var confirmReset by remember(style) { mutableStateOf(false) }
     var advancedExpanded by rememberSaveable(style.preferenceValue) { mutableStateOf(false) }
@@ -113,10 +113,12 @@ internal fun NavigationMaterialPage(model: AuraViewModel, padding: PaddingValues
                         MaterialPercent(tr("nav_material_thickness", "折射厚度"), material.thickness, 200, defaults.thickness,
                             { store.update(style) { value -> value.copy(thickness = it) } }, store::save)
                     }
-                    if (!mochi && !softGlass) {
+                    if (!mochi && (!softGlass || style == NavigationStyle.HYPER_OS)) {
                         MaterialPercent(tr("nav_material_highlight", "高光强度"), material.highlight, 200, defaults.highlight,
                             { store.update(style) { value -> value.copy(highlight = it) } }, store::save)
                     }
+                    MaterialPercent(tr("nav_material_shadow", "阴影"), material.shadow, 200, defaults.shadow,
+                        { store.update(style) { value -> value.copy(shadow = it) } }, store::save)
                     if (style == NavigationStyle.HYPER_OS_FLOATING || softGlass) {
                         MaterialPercent(tr("nav_material_selection", "选中胶囊不透明度"), material.selectionOpacity, 300, defaults.selectionOpacity,
                             { store.update(style) { value -> value.copy(selectionOpacity = it) } }, store::save)
@@ -127,6 +129,14 @@ internal fun NavigationMaterialPage(model: AuraViewModel, padding: PaddingValues
                     if (adjustableLens) {
                         SwitchPreference(tr("nav_material_dispersion", "色散"), checked = material.dispersion ?: (style == NavigationStyle.LIQUID_GLASS),
                             onCheckedChange = { checked -> store.update(style) { it.copy(dispersion = checked) }; store.save() })
+                    }
+                    if (style == NavigationStyle.HYPER_OS) {
+                        MaterialPercent(tr("nav_material_inner_glow", "内晕光"), material.innerGlow, 300, defaults.innerGlow,
+                            { store.update(style) { value -> value.copy(innerGlow = it) } }, store::save)
+                        MaterialPercent(tr("nav_material_inner_glow_range", "内晕光范围"), material.innerGlowRange, 200, defaults.innerGlowRange,
+                            { store.update(style) { value -> value.copy(innerGlowRange = it) } }, store::save)
+                        MaterialPercent(tr("nav_material_follow_light", "跟手光"), material.followLight, 200, defaults.followLight,
+                            { store.update(style) { value -> value.copy(followLight = it) } }, store::save)
                     }
                     Preference(tr("nav_material_reset", "恢复默认参数")) { confirmReset = true }
                 }

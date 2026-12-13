@@ -1,5 +1,17 @@
 # Source acknowledgements
 
+AliveSmusic 2.4.1 — a fork of Aura Player (https://github.com/ColdP/AuraPlayer),
+Copyright 2026 btm_m and contributors, AGPL-3.0-or-later.
+Source repository: https://github.com/1989930042-pixel/AliveSmusic
+Changes: AliveSmusic branding, new launcher icon, Coolapk link in About, plus the
+feature work recorded in the fork's commit history. Upstream copyright and all
+notices below remain in force.
+
+- libkugou_server.so (`app/src/main/jniLibs/arm64-v8a/`, `com.md3music.premium.KugouApiService`) —
+  embedded Rust Kugou API server taken from zzyoxml/md3Music (https://github.com/zzyoxml/md3Music),
+  Copyright its contributors, AGPL-3.0. Redistributed unmodified as a prebuilt library; its
+  upstream source is available in the md3Music repository.
+
 - HyperChanger — btm_m and contributors; AGPL-3.0-or-later. Navigation renderers, glass dropdowns/dialogs/search, title bars, motion, theme picker, About/Donate layouts and associated original assets are ported from the user-provided source checkout. Host injection and Xposed settings transport are excluded.
 - Retro Music — Hemanth Savarala and contributors; GPL-3.0-or-later. `RetroHomePage.kt` and `HomeLibrary.kt` adapt HomeFragment/HomeAdapter, default home XML geometry, Repository, LastAddedRepository and TopPlayedRepository to MIUIX Compose. MediaLibrary follows its merged MediaStore collection and in-memory locale sorting approach.
 - MIUIX — Yukonga and contributors; Apache-2.0. UI, preference components, extended icons and progressive blur. The files in `ui/cascade/` adapt WindowIconCascadingDropdownMenu, CascadingListPopupLayout, CascadingMorphContent, MorphHeaderRow and the popup reveal mask from MIUIX; changes replace popup hosting and surfaces with the HyperChanger Backdrop recipe.

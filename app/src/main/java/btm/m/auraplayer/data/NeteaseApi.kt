@@ -802,6 +802,14 @@ class NeteaseApi(
         request("playlist/tracks", mapOf("op" to "add", "pid" to "$playlistId", "tracks" to songIds.joinToString(",")))
         invalidatePlaylist(playlistId)
     }
+    suspend fun createPlaylist(name: String): Long? {
+        val clean = name.trim()
+        if (clean.isBlank()) return null
+        val response = request("playlist/create", mapOf("name" to clean))
+        return response.optJSONObject("playlist")?.optLong("id")?.takeIf { it > 0L }
+            ?: response.optJSONObject("playlist")?.optLong("playlistId")?.takeIf { it > 0L }
+    }
+
     suspend fun removeSongsFromPlaylist(playlistId: Long, songIds: List<Long>) {
         if (songIds.isEmpty()) return
         request("playlist/tracks", mapOf("op" to "del", "pid" to "$playlistId", "tracks" to songIds.joinToString(",")))

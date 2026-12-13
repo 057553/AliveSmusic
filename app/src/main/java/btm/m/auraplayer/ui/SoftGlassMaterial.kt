@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
@@ -38,6 +39,9 @@ import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.blur.textureBlur
 
+/** 柔光玻璃的唯一参数源：由 HyperOS 底部的材质条目注入。 */
+internal val LocalSoftGlassNavigationMaterial = staticCompositionLocalOf { NavigationMaterial() }
+
 @Composable
 internal fun Modifier.softGlassSurface(
     backdrop: Backdrop?,
@@ -50,7 +54,9 @@ internal fun Modifier.softGlassSurface(
     layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
     onDrawSurface: (DrawScope.() -> Unit)? = null,
     dark: Boolean = MiuixTheme.colorScheme.surface.luminance() < .5f,
-    navigationMaterial: NavigationMaterial = NavigationMaterial(),
+    navigationMaterial: NavigationMaterial = LocalSoftGlassNavigationMaterial.current,
+    opticsInnerGlow: Boolean = true,
+    opticsFollowLight: Boolean = true,
 ): Modifier {
     if (backdrop == null || !LocalAdvancedMaterialEnabled.current || !isRuntimeShaderSupported()) {
         val positioned = if (layerBlock == null) this else graphicsLayer(layerBlock)
@@ -109,14 +115,25 @@ internal fun Modifier.softGlassSurface(
         }
         applyEffects
     }
-    val softShadow: (() -> SoftShadow?)? = remember(shadow) {
-        shadow?.let { sourceShadow ->
-            { sourceShadow()?.let { SoftShadow(it.radius, it.offset, it.color, it.alpha, it.blendMode) } }
-        }
-    }
+    val shadowScale = navigationMaterial.shadowScale()
+    val surfaceShadow = shadow?.invoke()
     val tintAlpha = navigationMaterial.alpha(if (thick) .24f else if (dark) .18f else .22f)
-    val surface: DrawScope.() -> Unit = onDrawSurface ?: remember(fill, tintAlpha, alpha) {
+    val baseSurface: DrawScope.() -> Unit = onDrawSurface ?: remember(fill, tintAlpha, alpha) {
         { drawRect(fill.copy(alpha = tintAlpha * alpha)) }
+    }
+    // Draw the inner glow as part of the glass surface, above the backdrop but below the
+    // component's children. Relying on a modifier outside the glass layer can be covered by
+    // some render paths, which is why search surfaces previously looked like plain outlines.
+    val surface: DrawScope.() -> Unit = {
+        baseSurface()
+        if (opticsInnerGlow) {
+            drawMaterialInnerGlow(
+                path = outlinePath(shape),
+                scale = navigationMaterial.innerGlowScale(),
+                dark = dark,
+                rangeScale = navigationMaterial.innerGlowRangeScale(),
+            )
+        }
     }
     val miuixBlurRadius = if (thick) 5.2f else 4.2f
     val miuixBlur = if (blurScale == 0f) Modifier else Modifier.textureBlur(
@@ -125,14 +142,24 @@ internal fun Modifier.softGlassSurface(
         blurRadius = miuixBlurRadius * blurScale,
         noiseCoefficient = 0f,
     )
-    return this.then(miuixBlur).then(drawBackdrop(
-        backdrop = source,
-        shape = { shape },
-        effects = effects,
-        shadow = softShadow,
-        layerBlock = layerBlock,
-        onDrawSurface = surface,
-    ))
+    return this
+        .materialSurfaceShadow(shape, surfaceShadow, shadowScale)
+        .materialOptics(
+            shape = shape,
+            material = navigationMaterial,
+            dark = dark,
+            innerGlow = false,
+            followLight = opticsFollowLight,
+        )
+        .then(miuixBlur)
+        .then(drawBackdrop(
+            backdrop = source,
+            shape = { shape },
+            effects = effects,
+            shadow = null,
+            layerBlock = layerBlock,
+            onDrawSurface = surface,
+        ))
 }
 
 private fun GlassEffectScope.cornerRadiusPx(): Float = when (val outlineShape = shape) {

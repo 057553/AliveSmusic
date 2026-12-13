@@ -851,6 +851,7 @@ private fun OnlineSourceTabRow(
 @Composable
 private fun Modifier.onlineSearchSheetMaterial(backdrop: Backdrop?, dark: Boolean): Modifier {
     val shape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
+    Modifier.aliveAwareGlassSurface(backdrop, shape, if (dark) Color(0xFF1D1D20) else Color(0xFFF6F6F8))?.let { return it }
     if (usesHyperGlass()) {
         val base = GlassBottomSheetDefaults.material()
         val denseMaterial = remember(base) {
@@ -903,6 +904,7 @@ private fun Modifier.glassControlSurface(
     highlightBrush: Brush,
 ): Modifier {
     val blurred = if (backdrop != null && LocalAdvancedMaterialEnabled.current) {
+        Modifier.aliveAwareGlassSurface(backdrop, shape, fill)?.let { return it.border(1.dp, highlightBrush, shape) }
         if (usesHyperGlass()) {
             hyperGlassSurface(backdrop, shape, stroke = null, shadow = null, fill = fill)
                 .clip(shape)

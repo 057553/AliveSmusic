@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="Aura Player 图标" width="128">
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="AliveSmusic 图标" width="128">
 </p>
 
-<h1 align="center"><strong>Aura Player</strong></h1>
+<h1 align="center"><strong>AliveSmusic</strong></h1>
 
 <p align="center">支持离线播放、网易云音乐和 QQ 音乐的开源 Android 播放器。</p>
 
@@ -13,14 +13,13 @@
 </p>
 
 <p align="center">
-  <a href="https://coldp.github.io/Aura.Player/">官方网站</a> |
-  <a href="https://github.com/ColdP/AuraPlayer/releases">发布版本</a> |
-  <a href="https://t.me/AuraPlayer39">Telegram 群组</a> |
-  <a href="https://qm.qq.com/q/swThZQLJi8">QQ 群：2157080278</a>
+  <a href="https://github.com/1989930042-pixel/AliveSmusic">源码仓库</a> |
+  <a href="https://github.com/1989930042-pixel/AliveSmusic/releases">发布版本</a> |
+  <a href="https://www.coolapk.com/u/5232499">酷安</a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/github/v/release/ColdP/AuraPlayer?style=flat-square" alt="发布版本">
+  <img src="https://img.shields.io/github/v/release/1989930042-pixel/AliveSmusic?style=flat-square" alt="发布版本">
   <img src="https://img.shields.io/badge/Platform-Android-green?style=flat-square&logo=android" alt="平台">
   <img src="https://img.shields.io/badge/minSdk-33-blue?style=flat-square" alt="最低 SDK">
   <img src="https://img.shields.io/badge/targetSdk-37-blue?style=flat-square" alt="目标 SDK">
@@ -29,9 +28,12 @@
 
 ## 项目简介
 
-Aura Player（包名 `btm.m.auraplayer`）是一款面向 Android 13（API 33）及以上的音乐播放器，使用 MIUIX 界面组件、Backdrop、Mochi Compose 与 SoftGlass 玻璃材质，以及 Media3 音频引擎。
+AliveSmusic（包名 `btm.m.auraplayer`）是一款面向 Android 13（API 33）及以上的音乐播放器，使用 MIUIX 界面组件、Backdrop、Mochi Compose 与 SoftGlass 玻璃材质，以及 Media3 音频引擎。
 
-源码版本见 [app/build.gradle.kts](app/build.gradle.kts) 中的 `versionName`。APK 下载和版本更新记录见 [GitHub Releases](https://github.com/ColdP/AuraPlayer/releases)。
+AliveSmusic 是 [AuraPlayer](https://github.com/ColdP/AuraPlayer) 的衍生版本，按 AGPL-3.0-or-later 分发；上游版权归 ColdP 及各位贡献者所有。
+
+
+源码版本见 [app/build.gradle.kts](app/build.gradle.kts) 中的 `versionName`。APK 下载和版本更新记录见 [GitHub Releases](https://github.com/1989930042-pixel/AliveSmusic/releases)。
 
 历史更新记录见 [1.0.2 发布说明](RELEASE_NOTES_1.0.2.md)、[1.0.1 发布说明](RELEASE_NOTES_1.0.1.md)和 [1.0.0 发布说明](RELEASE_NOTES_1.0.0.md)。
 
@@ -108,8 +110,8 @@ Aura Player（包名 `btm.m.auraplayer`）是一款面向 Android 13（API 33）
 使用 JDK 21（与 CI 一致）、Android SDK 37.2（`platforms;android-37.2`）、Android NDK 和 CMake（最低 3.22.1）。项目的 Gradle Wrapper 使用 9.6.1。在 `local.properties` 中配置 `sdk.dir` 后，从仓库根目录构建 Debug APK。
 
 ```bash
-git clone https://github.com/ColdP/AuraPlayer.git
-cd AuraPlayer
+git clone https://github.com/1989930042-pixel/AliveSmusic.git
+cd AliveSmusic
 ./gradlew :app:assembleDebug
 ./gradlew :app:testDebugUnitTest
 ```
@@ -183,10 +185,10 @@ Aura-Player/
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=ColdP%2FAuraPlayer&type=date">
+<a href="https://www.star-history.com/?repos=1989930042-pixel%2FAliveSmusic&type=date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ColdP/AuraPlayer&type=date&theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ColdP/AuraPlayer&type=date" />
-    <img alt="Star History 图表" src="https://api.star-history.com/chart?repos=ColdP/AuraPlayer&type=date" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=1989930042-pixel/AliveSmusic&type=date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=1989930042-pixel/AliveSmusic&type=date" />
+    <img alt="Star History 图表" src="https://api.star-history.com/chart?repos=1989930042-pixel/AliveSmusic&type=date" />
   </picture>
 </a>

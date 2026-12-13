@@ -56,6 +56,27 @@ public final class LyricLine {
         boolean words = sylStart != null && sylStart.length > 0
                 && sylEnd != null && sylEnd.length == sylStart.length
                 && charEnd != null && charEnd.length == sylStart.length;
+        // Line-timed lyrics (plain LRC) get synthesized per-character timing so the
+        // karaoke fill and syllable lift still animate instead of appearing all at once.
+        if (!words) {
+            int chars = this.text.length();
+            int span = this.end - this.start;
+            if (chars > 0 && span > 0) {
+                int[] synthStart = new int[chars];
+                int[] synthEnd = new int[chars];
+                int[] synthCharEnd = new int[chars];
+                float per = span / (float) chars;
+                for (int k = 0; k < chars; k++) {
+                    synthStart[k] = this.start + Math.round(per * k);
+                    synthEnd[k] = Math.max(synthStart[k] + 1, this.start + Math.round(per * (k + 1)));
+                    synthCharEnd[k] = k + 1;
+                }
+                sylStart = synthStart;
+                sylEnd = synthEnd;
+                charEnd = synthCharEnd;
+                words = true;
+            }
+        }
         this.sylStart = words ? sylStart : null;
         this.sylEnd = words ? sylEnd : null;
         this.charEnd = words ? charEnd : null;

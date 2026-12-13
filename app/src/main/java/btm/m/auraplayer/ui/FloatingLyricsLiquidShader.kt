@@ -13,7 +13,7 @@ import android.graphics.Shader
 
 /**
  * Pure Android AGSL RuntimeShader for razor-sharp border-only diagonal rim highlight
- * (matching Aura Player's bottom nav bar & icon buttons) plus RenderNode Gaussian blur
+ * (matching AliveSmusic's bottom nav bar & icon buttons) plus RenderNode Gaussian blur
  * helper for the in-app material preview card.
  */
 internal object FloatingLyricsEdgeShaderSource {

@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
+import btm.m.auraplayer.ui.aliveAwareGlassSurface
 import btm.m.auraplayer.ui.miuixHyperGlassSurface
 import btm.m.auraplayer.ui.mochiGlassBackdrop
 import btm.m.auraplayer.ui.rememberKyantBackdropFromMiuix
@@ -30,6 +31,9 @@ internal fun Modifier.playerMenuMaterial(backdrop: Backdrop, tint: Color, radius
         val solidColor = if (tint.alpha >= .99f) tint else lerp(fallbackBase, tint.copy(alpha = 1f), tint.alpha)
         return background(solidColor, shape)
     }
+    Modifier.aliveAwareGlassSurface(
+        rememberKyantBackdropFromMiuix(backdrop), shape, tint.copy(alpha = 1f),
+    )?.let { return it }
     if (usesHyperGlass()) {
         return miuixHyperGlassSurface(backdrop, shape, fill = tint.copy(alpha = 1f))
     }

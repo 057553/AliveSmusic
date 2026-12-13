@@ -770,6 +770,7 @@ internal fun OneUiSegmentedTabs(
             ) {
                 tabs.forEachIndexed { index, title ->
                     val isSelected = index == currentIndex
+                    val interaction = remember { MutableInteractionSource() }
                     val bg by animateColorAsState(
                         targetValue = if (isSelected) Color(palette.segmentThumb) else Color.Transparent,
                         animationSpec = tween(180),
@@ -777,13 +778,14 @@ internal fun OneUiSegmentedTabs(
                     )
                     Box(
                         modifier = Modifier
+                            .pressScale(interaction, pressedScale = .96f)
                             .height(34.dp)
                             .then(
                                 if (isSelected) Modifier.shadow(1.dp, CircleShape, clip = false) else Modifier
                             )
                             .clip(CircleShape)
                             .background(bg, CircleShape)
-                            .clickable {
+                            .clickable(interactionSource = interaction, indication = null) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSelected(index)
                             }
@@ -830,13 +832,15 @@ internal fun OneUiSegmentedTabs(
                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                     tabs.forEachIndexed { index, title ->
                         val isSelected = index == currentIndex
+                        val interaction = remember { MutableInteractionSource() }
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .pressScale(interaction, pressedScale = .96f)
                                 .fillMaxHeight()
                                 .clip(CircleShape)
                                 .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
+                                    interactionSource = interaction,
                                     indication = null,
                                 ) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

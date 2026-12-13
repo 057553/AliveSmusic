@@ -57,6 +57,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -358,6 +359,7 @@ fun GlassIconDropdownMenu(
     enabled: Boolean = true,
     maxHeight: Dp? = null,
     dismissOnItemClick: Boolean = true,
+    forceDownward: Boolean = false,
     onExpandedChange: (Boolean) -> Unit = {},
     trigger: (@Composable (onClick: () -> Unit, enabled: Boolean) -> Unit)? = null,
     content: @Composable () -> Unit = {},
@@ -388,6 +390,7 @@ fun GlassIconDropdownMenu(
             alignment = PopupPositionProvider.Align.End,
             horizontalOffset = 0.dp,
             useAnchorVerticalPosition = true,
+            forceDownward = forceDownward,
             dismissOnItemClick = dismissOnItemClick,
         )
     }
@@ -424,6 +427,8 @@ internal fun GlassDropdownPopup(
     alignment: PopupPositionProvider.Align = PopupPositionProvider.Align.End,
     horizontalOffset: Dp = GlassMenuHorizontalOffset,
     useAnchorVerticalPosition: Boolean = false,
+    /** 菜单永远从锚点下方展开：不再因为测量后放不下而中途翻到上方，避免「先上后下」的闪现。 */
+    forceDownward: Boolean = false,
     dismissOnItemClick: Boolean = true,
     onBack: (() -> Unit)? = null,
     onDismissFinished: (() -> Unit)? = null,
@@ -482,6 +487,16 @@ internal fun GlassDropdownPopup(
     )
     if (parentBounds == IntRect.Zero) return
 
+    // 触发点下方放不下整张菜单时，弹窗会翻到上方；此时动画应从底边向上生长。
+    // popupSize 首帧为 0，若直接参与判断会在动画中途改变 origin，看起来像「先往上弹再闪下来」，
+    // 因此把结论锁在首次测量之后，并且对指定菜单强制向下。
+    val windowHeight = LocalWindowInfo.current.containerSize.height
+    val measuredGrowUpward = useAnchorVerticalPosition && popupSize.height > 0 &&
+        parentBounds.bottom + popupSize.height > windowHeight
+    val lockedGrowUpward = remember { mutableStateOf<Boolean?>(null) }
+    if (popupSize.height > 0 && lockedGrowUpward.value == null) lockedGrowUpward.value = measuredGrowUpward
+    LaunchedEffect(show) { if (show) lockedGrowUpward.value = null }
+    val growUpward = !forceDownward && (lockedGrowUpward.value ?: false)
     val positionProvider = ListPopupDefaults.DropdownPositionProvider
     val shadowPadding = with(LocalDensity.current) { GlassMenuShadowPadding.roundToPx() }
     val horizontalOffsetPx = with(LocalDensity.current) { horizontalOffset.roundToPx() }
@@ -510,6 +525,7 @@ internal fun GlassDropdownPopup(
                         alpha = alpha.value,
                         backdrop = backdrop,
                         onSizeChanged = { popupSize = it },
+                        growUpward = growUpward,
                     ) {
                         if (content != null) content() else GlassDropdownEntries(entries, dropdownColors) { entryIndex, itemIndex ->
                             entries[entryIndex].items[itemIndex].onClick?.invoke()
@@ -593,8 +609,11 @@ private fun GlassPopupSurface(
     alpha: Float,
     backdrop: Backdrop?,
     onSizeChanged: (IntSize) -> Unit,
+    growUpward: Boolean = false,
     content: @Composable () -> Unit,
 ) {
+    // 菜单向上展开时必须从底边生长，否则会先在上方完整出现再“掉”下来。
+    val surfaceOrigin = if (growUpward) TransformOrigin(.5f, 1f) else TransformOrigin(.5f, 0f)
     val uiStyle = LocalAppUiStyle.current
     if (uiStyle == AppUiStyle.MATERIAL) {
         val scheme = rememberActiveExpressiveScheme()
@@ -609,7 +628,7 @@ private fun GlassPopupSurface(
                         scaleX = scale
                         scaleY = scale
                         this.alpha = alpha
-                        transformOrigin = TransformOrigin(.5f, 0f)
+                        transformOrigin = surfaceOrigin
                     }
                     .shadow(12.dp, m3Shape, clip = false)
                     .clip(m3Shape)
@@ -652,7 +671,7 @@ private fun GlassPopupSurface(
                     scaleX = scale
                     scaleY = scale
                     this.alpha = alpha
-                    transformOrigin = TransformOrigin(.5f, 0f)
+                    transformOrigin = surfaceOrigin
                 }
                 .glassMenuSurface(backdrop, shape)
                 .then(touchHighlight.gestureModifier)

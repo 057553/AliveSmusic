@@ -141,6 +141,8 @@ internal class ListeningProfileTracker(
         val uri = item?.localConfiguration?.uri
         val uriString = uri?.toString().orEmpty()
         val source = when {
+            uri?.scheme == "aura" && uri.host == "kugou" -> ListeningSource.KUGOU
+            songKey.startsWith("cloud:kugou:") -> ListeningSource.KUGOU
             uri?.scheme == "aura" && uri.host == "netease" -> ListeningSource.NETEASE
             uri?.scheme == "aura" && uri.host == "qqmusic" -> ListeningSource.QQ
             songKey.startsWith("cloud:qq:") -> ListeningSource.QQ
@@ -154,6 +156,7 @@ internal class ListeningProfileTracker(
                 ?: songKey.removePrefix("cloud:").toLongOrNull()
                 ?: 0L
             ListeningSource.QQ -> songKey.removePrefix("cloud:qq:").toLongOrNull() ?: 0L
+            ListeningSource.KUGOU -> 0L
             ListeningSource.LOCAL -> extras?.getLong("songId")
                 ?: uri?.lastPathSegment?.toLongOrNull()
                 ?: 0L
@@ -169,7 +172,8 @@ internal class ListeningProfileTracker(
             albumId = extras?.getLong("albumId") ?: 0L,
             artistId = extras?.getLong("artistId") ?: 0L,
             albumRemoteId = extras?.getString("albumRemoteId").orEmpty(),
-            artwork = md.artworkUri?.toString().orEmpty(),
+            artwork = md.artworkUri?.toString()?.takeIf { it.isNotBlank() }
+                ?: extras?.getString("artwork").orEmpty(),
             uri = uriString,
             durationMs = durationMs,
             playingSinceElapsedMs = if (isPlaying) SystemClock.elapsedRealtime() else 0L,

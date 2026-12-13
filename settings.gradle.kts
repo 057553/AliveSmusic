@@ -21,5 +21,5 @@ dependencyResolutionManagement {
         maven("https://maven.aliyun.com/repository/public")
     }
 }
-rootProject.name = "Aura Player"
+rootProject.name = "AliveSmusic"
 include(":app")

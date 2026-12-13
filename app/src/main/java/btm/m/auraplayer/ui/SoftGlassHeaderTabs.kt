@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -19,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import btm.m.auraplayer.ui.navigation.NavigationMaterial
+import btm.m.auraplayer.ui.softGlassSurface
 import com.kyant.backdrop.effects.*
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.shapes.Capsule
@@ -67,8 +69,9 @@ internal fun SoftGlassHeaderTabs(
     selected: Int,
     navigationStyle: String = "",
     material: NavigationMaterial? = null,
+    forceSoft: Boolean = false,
     onSelected: (Int) -> Unit,
-) = SoftGlassHeaderTabs(tabs, selected, 1f, navigationStyle = navigationStyle, material = material, onSelected = onSelected)
+) = SoftGlassHeaderTabs(tabs, selected, 1f, navigationStyle = navigationStyle, material = material, forceSoft = forceSoft, onSelected = onSelected)
 
 @Composable
 internal fun SoftGlassHeaderTabs(
@@ -79,28 +82,31 @@ internal fun SoftGlassHeaderTabs(
     scrollable: Boolean = false,
     navigationStyle: String = "",
     material: NavigationMaterial? = null,
+    forceSoft: Boolean = false,
     onSelected: (Int) -> Unit,
 ) {
-    when (if (usesHyperGlass() && material != null) AppUiStyle.HYPER else LocalAppUiStyle.current) {
-        AppUiStyle.MATERIAL -> {
-            MaterialExpressiveSegmentedTabs(
-                tabs = tabs,
-                selected = selected,
-                scrollable = scrollable,
-                onSelected = onSelected,
-            )
-            return
+    if (!forceSoft) {
+        when (if (usesHyperGlass() && material != null) AppUiStyle.HYPER else LocalAppUiStyle.current) {
+            AppUiStyle.MATERIAL -> {
+                MaterialExpressiveSegmentedTabs(
+                    tabs = tabs,
+                    selected = selected,
+                    scrollable = scrollable,
+                    onSelected = onSelected,
+                )
+                return
+            }
+            AppUiStyle.ONE -> {
+                OneUiSegmentedTabs(
+                    tabs = tabs,
+                    selected = selected,
+                    scrollable = scrollable,
+                    onSelected = onSelected,
+                )
+                return
+            }
+            AppUiStyle.HYPER -> Unit
         }
-        AppUiStyle.ONE -> {
-            OneUiSegmentedTabs(
-                tabs = tabs,
-                selected = selected,
-                scrollable = scrollable,
-                onSelected = onSelected,
-            )
-            return
-        }
-        AppUiStyle.HYPER -> Unit
     }
     val backdrop = LocalToolbarBackdrop.current
     val scheme = MiuixTheme.colorScheme
@@ -122,34 +128,53 @@ internal fun SoftGlassHeaderTabs(
     val surfaceTint by animateColorAsState(colors.surfaceTint, tween(320, easing = FastOutSlowInEasing), label = "tabsSurfaceTint")
     val shape = remember { Capsule() }
     val advancedMaterial = LocalAdvancedMaterialEnabled.current
-    val glass = if (advancedMaterial && backdrop != null && isRuntimeShaderSupported()) Modifier.drawAppGlassBackdrop(
-        backdrop = backdrop,
-        shape = { shape },
-        effects = {
-            vibrancy()
-            if (glassSpec != null) {
-                blur(glassSpec.blurRadius.toPx())
-                lens(
-                    glassSpec.refractionHeight.toPx(),
-                    glassSpec.refractionAmount.toPx(),
-                    depthEffect = glassSpec.depthEffect,
-                    chromaticAberration = glassSpec.chromaticAberration,
-                )
-            } else {
-                blur(3.dp.toPx())
-                lens(10.dp.toPx(), 24.dp.toPx(), depthEffect = true, chromaticAberration = true)
-            }
-        },
-        highlight = { Highlight.Default.copy(alpha = glassSpec?.highlightAlpha ?: .62f) },
-        onDrawSurface = { drawRect(surfaceTint.copy(alpha = glassSpec?.surfaceAlpha ?: .6f)) },
-    ) else Modifier.background(if (!advancedMaterial) surfaceTint.copy(alpha = 1f) else surfaceTint, shape)
+    val glass = if (advancedMaterial && backdrop != null && isRuntimeShaderSupported()) {
+        if (forceSoft || usesSoftGlass()) {
+            Modifier.softGlassSurface(
+                backdrop = backdrop,
+                shape = shape,
+                fill = surfaceTint,
+                dark = dark,
+                navigationMaterial = material ?: btm.m.auraplayer.ui.LocalSoftGlassNavigationMaterial.current,
+                shadow = if (forceSoft) null else ({ SearchMaterialTokens.shadow(SearchMaterialTokens.Filter, dark) }),
+            )
+        } else Modifier.drawAppGlassBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = {
+                vibrancy()
+                if (glassSpec != null) {
+                    blur(glassSpec.blurRadius.toPx())
+                    lens(
+                        glassSpec.refractionHeight.toPx(),
+                        glassSpec.refractionAmount.toPx(),
+                        depthEffect = glassSpec.depthEffect,
+                        chromaticAberration = glassSpec.chromaticAberration,
+                    )
+                } else {
+                    blur(3.dp.toPx())
+                    lens(10.dp.toPx(), 24.dp.toPx(), depthEffect = true, chromaticAberration = true)
+                }
+            },
+            highlight = { Highlight.Default.copy(alpha = glassSpec?.highlightAlpha ?: .62f) },
+            onDrawSurface = { drawRect(surfaceTint.copy(alpha = glassSpec?.surfaceAlpha ?: .6f)) },
+        )
+    } else Modifier.background(if (!advancedMaterial) surfaceTint.copy(alpha = 1f) else surfaceTint, shape)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val tabsWidth = ((maxWidth - LocalAuraLayout.current.pageMargin * 2).coerceAtLeast(0.dp) * widthScale).coerceAtMost(maxWidth) * finalWidthScale
         BoxWithConstraints(Modifier.align(Alignment.Center).width(tabsWidth).padding(vertical = 8.dp)) {
+        val softShadow = if (forceSoft) {
+            Modifier.materialSurfaceShadow(
+                shape,
+                SearchMaterialTokens.shadow(SearchMaterialTokens.Filter, dark),
+                (material ?: btm.m.auraplayer.ui.LocalSoftGlassNavigationMaterial.current).shadowScale(),
+            )
+        } else Modifier
         Box(
             Modifier.matchParentSize()
-                .clip(shape)
-                .then(glass),
+                .then(softShadow)
+                .then(glass)
+                .clip(shape),
         )
         Row(
             Modifier.fillMaxWidth().height(53.dp * 0.93f * 0.97f * 0.92f).padding(4.dp).then(if (scrollable) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
@@ -157,6 +182,7 @@ internal fun SoftGlassHeaderTabs(
         ) {
             tabs.forEachIndexed { index, label ->
                 val active = index == selected
+                val interaction = remember { MutableInteractionSource() }
                 val tabBackground by animateColorAsState(
                     if (active) colors.selectedContainer else Color.Transparent,
                     tween(220, easing = FastOutSlowInEasing),
@@ -169,10 +195,11 @@ internal fun SoftGlassHeaderTabs(
                 )
                 Box(
                     (if (scrollable) Modifier.width(80.dp) else Modifier.weight(1f))
+                        .pressScale(interaction, pressedScale = .97f)
                         .fillMaxHeight()
                         .clip(shape)
                         .background(tabBackground)
-                        .clickable { onSelected(index) },
+                        .clickable(interactionSource = interaction, indication = null) { onSelected(index) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(

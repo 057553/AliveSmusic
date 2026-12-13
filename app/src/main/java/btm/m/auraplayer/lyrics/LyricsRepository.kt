@@ -4,6 +4,8 @@ package btm.m.auraplayer.lyrics
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
+import btm.m.auraplayer.data.isKugou
+import btm.m.auraplayer.data.netease
 import btm.m.auraplayer.data.Song
 import btm.m.auraplayer.playback.LyricTranslationSource
 import kotlinx.coroutines.*
@@ -131,8 +133,12 @@ class LyricsRepository(
                     answers.trySend(Answer(rank, rows))
                 }
             }
-            val neteaseSong = song.cloud && song.provider != "qq"
-            val pkg = if (neteaseSong) "com.netease.cloudmusic" else "btm.m.auraplayer"
+            val neteaseSong = song.netease
+            val pkg = when {
+                neteaseSong -> "com.netease.cloudmusic"
+                song.isKugou -> "com.kugou.android"
+                else -> "btm.m.auraplayer"
+            }
             val query = NcmLyrics.build(song.title, song.artist, song.album, song.duration)
             val order = OnlineLyrics.order(pkg)
             if (neteaseSong) {
