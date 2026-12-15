@@ -1811,6 +1811,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun play(queue: List<Song>, start: Int = 0, shuffle: Boolean = false, sourceId: Long = 0L) {
         if (queue.isEmpty()) return
         val player = controller ?: run { error = tr("player_connecting", "播放服务正在连接，请稍后重试"); return }
+        val auraQueue = applyPlaybackSource(queue)
         cancelHeartbeat()
         originalHeartbeatQueue = null
         roamingModeActive = false
@@ -1819,8 +1820,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         roamingLoadMoreJob?.cancel()
         if (playbackMode == HEARTBEAT_PLAYBACK_MODE || playbackMode == ROAMING_PLAYBACK_MODE) playbackMode = 0
         cloudQueue = null
-        registerSongs(queue)
-        val items = queue.map { mediaItem(it, sourceId) }
+        registerSongs(auraQueue)
+        val items = auraQueue.map { mediaItem(it, sourceId) }
         val startIndex = if (shuffle) items.indices.random() else start.coerceIn(0, items.lastIndex)
         if (shuffle) {
             player.repeatMode = Player.REPEAT_MODE_ALL
@@ -1838,6 +1839,54 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         player.play()
     }
     private fun mediaItem(song: Song): MediaItem = mediaItem(song, 0L, false, null)
+    /** Aura+: 按「播放音源」设置把队列云端歌曲映射到目标平台; 失败或未匹配则保留原音源。仅映射前 16 首, 避免长队列阻塞。 */
+    private fun applyPlaybackSource(queue: List<Song>): List<Song> {
+        val target = settings.value.playbackSource
+        if (target.isEmpty()) return queue
+        if (queue.none { it.cloud }) return queue
+        return queue.mapIndexed { index, song ->
+            if (index >= 16) song else mapSongToPlaybackSource(song, target)
+        }
+    }
+
+    private fun mapSongToPlaybackSource(song: Song, target: String): Song {
+        if (!song.cloud) return song
+        val currentProvider = when {
+            song.provider == PROVIDER_QQ -> PROVIDER_QQ
+            song.provider == PROVIDER_KUGOU -> PROVIDER_KUGOU
+            else -> "netease"
+        }
+        if (currentProvider == target) return song
+        return runBlocking {
+            runCatching {
+                btm.m.auraplayer.data.CrossSourceResolver.resolve(song, target) { keyword ->
+                    when (target) {
+                        PROVIDER_KUGOU -> app.kugou.searchSongs(keyword, 1, 15).map { k ->
+                            Song(
+                                id = 0,
+                                title = k.title,
+                                artist = k.artist,
+                                album = k.album,
+                                duration = k.durationMs,
+                                uri = "aura://kugou/" + k.hash + "?albumAudioId=" + k.albumAudioId +
+                                    (if (k.lyricRef.isNotEmpty()) "&lyricRef=" + k.lyricRef else ""),
+                                artwork = k.artwork,
+                                cloud = true,
+                                provider = PROVIDER_KUGOU,
+                                vip = k.vip,
+                                albumRemoteId = k.albumAudioId,
+                            )
+                        }
+                        PROVIDER_QQ -> qqApiSnapshot().searchCategory(keyword, SearchCategory.SONG, 0, false)
+                            .items.mapNotNull { it.song }.filter { it.provider == PROVIDER_QQ }
+                        else -> app.api.searchCategory(keyword, SearchCategory.SONG, 0, false)
+                            .items.mapNotNull { it.song }
+                    }
+                } ?: song
+            }.getOrDefault(song)
+        }
+    }
+
     private fun mediaItem(
         song: Song,
         sourceId: Long = 0L,

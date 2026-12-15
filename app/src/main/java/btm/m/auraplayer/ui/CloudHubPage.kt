@@ -102,9 +102,13 @@ internal fun CloudHubPage(
         model.qqAccount != null -> "qq"
         else -> "kugou"
     }
-    val showNetease = !settings.kugouOnly && source != "qq" && source != "kugou"
-    val showQq = !settings.kugouOnly && source != "netease" && source != "kugou"
-    val showKugou = settings.kugouOnly || (source != "netease" && source != "qq")
+    val auraDisplaySources = run {
+        val multi = settings.cloudDisplaySources.filter { it == "netease" || it == "qq" || it == "kugou" }
+        if (multi.isNotEmpty() && !settings.kugouOnly) multi.toSortedSet() else setOf(source)
+    }
+    val showNetease = !settings.kugouOnly && ("netease" in auraDisplaySources)
+    val showQq = !settings.kugouOnly && ("qq" in auraDisplaySources)
+    val showKugou = settings.kugouOnly || ("kugou" in auraDisplaySources)
     val pullToRefreshState = rememberPullToRefreshState()
     var isRefreshing by remember { mutableStateOf(false) }
 

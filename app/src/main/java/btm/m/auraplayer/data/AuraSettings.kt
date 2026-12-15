@@ -428,6 +428,10 @@ data class Appearance(
     val adaptIrregularCovers: Boolean = false,
     /** Which cloud provider(s) the Cloud tab shows: "netease", "qq", "kugou" or "all". */
     val cloudSource: String = "kugou",
+    /** Aura+: providers displayed on the Cloud tab (subset of netease/qq/kugou). Empty = legacy single-source behavior. */
+    val cloudDisplaySources: Set<String> = emptySet(),
+    /** Aura+: independent playback provider for cloud songs; "" = follow display source. */
+    val playbackSource: String = "",
     /** Cloud search provider, independent of the providers displayed in the Cloud tab. */
     val cloudSearchSource: String = "kugou",
     /** Pure local player mode: hides and disables every cloud feature. */
@@ -639,6 +643,9 @@ class AuraSettings(context: Context) {
             disableAdvancedMaterial = prefs.getBoolean("disableAdvancedMaterial", false),
             adaptIrregularCovers = prefs.getBoolean("adaptIrregularCovers", false),
             cloudSource = prefs.getString("cloudSource", "kugou")!!.takeIf { it in setOf("netease", "qq", "kugou", "all") } ?: "kugou",
+            cloudDisplaySources = (prefs.getStringSet("cloudDisplaySources", null) ?: emptySet())
+                .filter { it == "netease" || it == "qq" || it == "kugou" }.toSortedSet(),
+            playbackSource = prefs.getString("playbackSource", "")!!.takeIf { it == "netease" || it == "qq" || it == "kugou" } ?: "",
             cloudSearchSource = normalizeCloudSearchSource(prefs.getString("cloudSearchSource", null), prefs.getString("cloudSource", "kugou")),
             cloudDisabled = prefs.getBoolean("cloudDisabled", false),
             heartbeatEnabled = prefs.getBoolean("heartbeatEnabled", true),
@@ -689,6 +696,8 @@ class AuraSettings(context: Context) {
         ).let { loaded ->
             val source = loaded.cloudSource.takeIf { it in setOf("netease", "qq", "kugou", "all") } ?: "kugou"
             loaded.copy(
+                cloudDisplaySources = loaded.cloudDisplaySources.filter { it == "netease" || it == "qq" || it == "kugou" }.toSortedSet(),
+                playbackSource = loaded.playbackSource.takeIf { it == "netease" || it == "qq" || it == "kugou" } ?: "",
                 kugouOnly = source == "kugou",
                 homeContent = if (loaded.cloudDisabled) "local"
                     else loaded.homeContent.takeIf { it in homeContentSources } ?: source.takeIf { it != "all" } ?: "kugou",
@@ -701,6 +710,8 @@ class AuraSettings(context: Context) {
         val v = transform(value).let {
             val source = it.cloudSource.takeIf { s -> s in setOf("netease", "qq", "kugou", "all") } ?: "kugou"
             it.copy(
+                cloudDisplaySources = it.cloudDisplaySources.filter { d -> d == "netease" || d == "qq" || d == "kugou" }.toSortedSet(),
+                playbackSource = it.playbackSource.takeIf { s -> s == "netease" || s == "qq" || s == "kugou" } ?: "",
                 kugouOnly = source == "kugou",
                 cloudSource = source,
                 cloudSearchSource = normalizeCloudSearchSource(it.cloudSearchSource, source),
@@ -756,6 +767,8 @@ class AuraSettings(context: Context) {
             .putBoolean("disableAdvancedMaterial", v.disableAdvancedMaterial)
             .putBoolean("adaptIrregularCovers", v.adaptIrregularCovers)
             .putString("cloudSource", v.cloudSource).putString("cloudSearchSource", v.cloudSearchSource)
+            .putStringSet("cloudDisplaySources", v.cloudDisplaySources)
+            .putString("playbackSource", v.playbackSource)
             .putBoolean("cloudDisabled", v.cloudDisabled).putBoolean("heartbeatEnabled", v.heartbeatEnabled)
             .putBoolean("neteaseScrobbleEnabled", v.neteaseScrobbleEnabled)
             .putBoolean("neteaseShowVipBadge", v.neteaseShowVipBadge)
