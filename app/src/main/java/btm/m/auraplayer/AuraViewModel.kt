@@ -1883,7 +1883,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         player.play()
     }
     private fun mediaItem(song: Song): MediaItem = mediaItem(song, 0L, false, null)
-            /** Aura+: 按「播放音源」设置把队列云端歌曲映射到目标平台; 失败或未匹配则保留原音源。仅映射前 16 首, 避免长队列阻塞。 */
+                /** Aura+: 按「播放音源」设置把队列云端歌曲映射到目标平台; 失败或未匹配则保留原音源。仅映射前 16 首, 避免长队列阻塞。 */
     private fun applyPlaybackSource(queue: List<Song>): List<Song> {
         val target = settings.value.playbackSource
         if (target.isEmpty()) return queue
