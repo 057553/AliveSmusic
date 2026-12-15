@@ -2,6 +2,8 @@
 // HyperChanger About / Donate layouts and assets retained as requested.
 package btm.m.auraplayer.ui
 
+import android.widget.Toast
+
 import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -92,6 +94,11 @@ fun AboutPage(
             item {
                 SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, colors = aboutCardColors()) {
                     Preference(tr("github_repository", "GitHub Repository"), "github.com/1989930042-pixel/AliveSmusic") { openUrl(context, "https://github.com/1989930042-pixel/AliveSmusic") }
+                    Preference(tr("qq_group", "QQ 群"), "1137899448") {
+                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("QQ", "1137899448"))
+                        Toast.makeText(context, tr("qq_group_copied", "群号已复制"), Toast.LENGTH_SHORT).show()
+                    }
                     Preference(tr("license", "LICENSE"), "AGPL-3.0-or-later") { open("license") }
                     Preference(tr("upstream_project", "上游项目"), "AuraPlayer · ColdP") { openUrl(context, "https://github.com/ColdP/AuraPlayer") }
                 }

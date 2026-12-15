@@ -179,6 +179,7 @@ internal fun HomeListeningSidebarOverlay(
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit,
     onProgress: (Float) -> Unit,
+    rightAligned: Boolean = false,
 ) {
     val settings = model.settings.value
     val config = settings.homeSidebar
@@ -453,11 +454,11 @@ internal fun HomeListeningSidebarOverlay(
 
         Box(
             modifier = Modifier
-                .align(Alignment.CenterStart)
+                .align(if (rightAligned) Alignment.CenterEnd else Alignment.CenterStart)
                 .width(drawerWidthDp)
                 .fillMaxHeight()
                 .graphicsLayer {
-                    translationX = -drawerWidthPx * (1f - p)
+                    translationX = if (rightAligned) drawerWidthPx * (1f - p) else -drawerWidthPx * (1f - p)
                 }
                 .clip(drawerShape)
                 .then(rightRimBorderModifier)
@@ -472,7 +473,8 @@ internal fun HomeListeningSidebarOverlay(
                             scope.launch { progress.snapTo(next) }
                         },
                         onDragEnd = {
-                            if (progress.value < 0.72f || dragDelta < -drawerWidthPx * 0.22f) {
+                            val closeByDrag = if (rightAligned) dragDelta > drawerWidthPx * 0.22f else dragDelta < -drawerWidthPx * 0.22f
+                            if (progress.value < 0.72f || closeByDrag) {
                                 onDismiss()
                             } else {
                                 scope.launch {

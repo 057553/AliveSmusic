@@ -119,6 +119,8 @@ data class NowPlayingConfig(
     val keepLyricsAwake: Boolean = false,
     val showAudioInfo: Boolean = true,
     val swipeTracks: Boolean = true,
+    /** 歌单列表单击歌曲只播放当前这首，而不是把整个歌单塞进队列。 */
+    val singleTapPlaysOnlySong: Boolean = false,
     val immersiveLyrics: Boolean = false,
     val immersiveSeconds: Int = 5,
     val fullscreenGlass: Boolean = true,
@@ -213,6 +215,7 @@ internal object NowPlayingCodec {
         put("coverAnimation", c.coverAnimation.name); put("immersiveCover", c.immersiveCover); put("showVolume", c.showVolume)
         put("openFromNotification", c.openFromNotification); put("keepLyricsAwake", c.keepLyricsAwake)
         put("showAudioInfo", c.showAudioInfo); put("swipeTracks", c.swipeTracks)
+        put("singleTapPlaysOnlySong", c.singleTapPlaysOnlySong)
         put("immersiveLyrics", c.immersiveLyrics); put("immersiveSeconds", c.immersiveSeconds)
         put("fullscreenGlass", c.fullscreenGlass); put("materialBackground", c.materialBackground.name)
         put("materialColorMix", c.materialColorMix); put("glowProgress", c.glowProgress.name)
@@ -275,6 +278,7 @@ internal object NowPlayingCodec {
             keepLyricsAwake = j.optBoolean("keepLyricsAwake", defaults.keepLyricsAwake),
             showAudioInfo = j.optBoolean("showAudioInfo", defaults.showAudioInfo),
             swipeTracks = j.optBoolean("swipeTracks", defaults.swipeTracks),
+            singleTapPlaysOnlySong = j.optBoolean("singleTapPlaysOnlySong", defaults.singleTapPlaysOnlySong),
             immersiveLyrics = j.optBoolean("immersiveLyrics", defaults.immersiveLyrics),
             immersiveSeconds = j.optInt("immersiveSeconds", defaults.immersiveSeconds).coerceIn(0, 30),
             fullscreenGlass = j.optBoolean("fullscreenGlass", defaults.fullscreenGlass),

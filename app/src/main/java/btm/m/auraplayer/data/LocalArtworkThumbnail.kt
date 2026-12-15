@@ -87,7 +87,7 @@ internal data class LocalArtworkThumbnail(val uri: String, val cacheOnly: Boolea
         const val CACHE_DIRECTORY = "local-artwork-thumbnails"
         private const val SIZE_PX = 224
 
-        suspend fun prefetchCached(context: Context, songs: List<Song>) {
+        suspend fun prefetchCached(context: Context, songs: List<Song>, limit: Int = Int.MAX_VALUE) {
             if (songs.isEmpty()) return
             val imageLoader = SingletonImageLoader.get(context)
             coroutineScope {
@@ -95,7 +95,9 @@ internal data class LocalArtworkThumbnail(val uri: String, val cacheOnly: Boolea
                     .filter { !it.cloud && it.artwork.startsWith("${LocalAudioArtwork.SCHEME}://") }
                     .map { LocalArtworkThumbnail(it.artwork, cacheOnly = true) }
                     .filter { it.cachedBitmap(imageLoader) == null }
-                    .chunked(4)
+                    .take(limit)
+                    // 并发降到 2：滑动时图片解码不该和渲染抢同一个 IO/CPU 预算。
+                    .chunked(2)
                     .forEach { batch ->
                         batch.map { thumbnail ->
                             async { imageLoader.execute(thumbnail.request(context)) }

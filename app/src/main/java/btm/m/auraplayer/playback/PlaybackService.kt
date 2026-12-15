@@ -84,6 +84,12 @@ class PlaybackService : MediaSessionService() {
         private const val MAX_QUALITY_DOWNGRADES = 2
         private const val PRELOAD_WIFI_BYTES = 2L * 1024 * 1024
         private const val PRELOAD_CELLULAR_BYTES = 512L * 1024
+        /** 酷狗 CDN 地址内存缓存有效期；过期或播放报错即失效，避免拿到过期链接。 */
+        private const val KUGOU_URL_TTL_MS = 180_000L
+        /** 进度记忆只针对长音频（播客/听书/长 mix），短歌切走不记。 */
+        private const val RESUME_MIN_DURATION_MS = 10L * 60 * 1000
+        private const val RESUME_MIN_POSITION_MS = 15_000L
+        private const val RESUME_TAIL_GUARD_MS = 30_000L
     }
 
     private var session: MediaSession? = null
@@ -112,6 +118,12 @@ class PlaybackService : MediaSessionService() {
     private var preloadSourceFactory: DataSource.Factory? = null
     private var preloadJob: Job? = null
     private var preloadTargetKey: String? = null
+    /** 酷狗取源结果内存缓存：CDN 地址几分钟内有效，避免每次 prepare/重试都重新走一遍降档探测。 */
+    private val kugouUrlCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, btm.m.auraplayer.data.KugouStream>>()
+    private val positionStore by lazy { getSharedPreferences("aura.playback.positions", MODE_PRIVATE) }
+    private var progressKey: String? = null
+    private var progressPosMs = 0L
+    private var progressDurMs = 0L
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
@@ -153,11 +165,29 @@ class PlaybackService : MediaSessionService() {
                 val albumAudioId = spec.uri.getQueryParameter("albumAudioId").orEmpty()
                 val level = spec.uri.getQueryParameter("quality")
                     ?: PlaybackPreferences(this).defaultQualityForProvider(PROVIDER_KUGOU).level
-                val resolvedUrl = app.kugou.songUrlBlocking(hash, albumAudioId, level)
-                    ?: throw java.io.IOException("KUGOU_NO_URL")
+                val stream = run {
+                    val cacheId = "$hash|$albumAudioId|$level"
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val hit = kugouUrlCache[cacheId]?.takeIf { now - it.first < KUGOU_URL_TTL_MS && !it.second.trial }
+                    hit?.second ?: app.kugou.songUrlBlocking(hash, albumAudioId, level)?.also {
+                        if (!it.trial) kugouUrlCache[cacheId] = now to it
+                    }
+                } ?: throw java.io.IOException("KUGOU_NO_URL")
                 val cacheKey = playbackAudioCacheKey("kugou", hash, level, app.kugouAudioCacheScope())
-                if (cacheKey != null) PlaybackAudioCache.clearTrialKey(cacheKey)
-                spec.withUri(Uri.parse(resolvedUrl))
+                if (cacheKey != null) {
+                    // 只拿到试听片段时按试听处理：不写整曲缓存，避免下次直接命中这段残缺数据
+                    if (stream.trial) {
+                        PlaybackAudioCache.markTrialKey(cacheKey)
+                        PlaybackAudioCache.removeStreamInfo(this, cacheKey)
+                    } else {
+                        PlaybackAudioCache.clearTrialKey(cacheKey)
+                    }
+                }
+                android.util.Log.i(
+                    "AuraKugou",
+                    "播放地址 host=${Uri.parse(stream.url).host}, level=${stream.level}, trial=${stream.trial}",
+                )
+                spec.withUri(Uri.parse(stream.url))
             } else spec
         }
         val cacheSource = androidx.media3.datasource.cache.CacheDataSource.Factory()
@@ -296,6 +326,7 @@ class PlaybackService : MediaSessionService() {
                     retryCountForItem = 0
                     retryItemKey = null
                 }
+                handleProgressMemoryOnTransition(mediaItem, reason)
             }
 
             override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
@@ -388,9 +419,20 @@ class PlaybackService : MediaSessionService() {
             .setCallback(sessionCallback)
             .setMediaButtonPreferences(buildMediaButtonPreferences(initialLyricsActive))
             .build()
+        // media3 1.9 的通知 Provider 注入点在 MediaSessionService 上（Builder 尚无该 setter）。
+        setMediaNotificationProvider(
+            IslandShareMediaNotificationProvider(this) { playerInstance?.currentMediaItem },
+        )
         app.floatingLyricsController.notifyPlaybackChanged()
         app.hyperIslandLyricsController.notifyPlaybackChanged()
         WidgetUpdateCoordinator.requestUpdate(this)
+        // 进度记忆采样：5s 粒度足够（恢复误差 <=5s），只在播放/缓冲时记录，开销可忽略。
+        serviceScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(5_000L)
+                runCatching { snapshotProgress() }
+            }
+        }
         serviceScope.launch {
             while (true) {
                 kotlinx.coroutines.delay(15_000L)
@@ -739,6 +781,7 @@ class PlaybackService : MediaSessionService() {
         }
     }
     override fun onDestroy() {
+        runCatching { snapshotProgress(); flushProgressOnStop() }
         neteaseScrobble?.flushOnStop()
         neteaseScrobble = null
         listeningProfile?.flushOnStop()
@@ -768,6 +811,54 @@ class PlaybackService : MediaSessionService() {
 
     private fun trackKey(item: MediaItem?): String =
         item?.let { it.mediaId.ifBlank { it.localConfiguration?.uri?.toString().orEmpty() } }.orEmpty()
+
+    /** 长音频进度记忆：切走时记下进度，切回时恢复一次；自然播完则清除。 */
+    private fun handleProgressMemoryOnTransition(mediaItem: MediaItem?, reason: Int) {
+        val prefs = playbackPreferences
+        val oldKey = progressKey
+        if (oldKey != null && prefs.resumeLongTracks) {
+            if (reason == androidx.media3.common.Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                positionStore.edit().remove(oldKey).apply()
+            } else if (progressDurMs >= RESUME_MIN_DURATION_MS &&
+                progressPosMs > RESUME_MIN_POSITION_MS &&
+                progressPosMs < progressDurMs - RESUME_TAIL_GUARD_MS
+            ) {
+                positionStore.edit().putString(oldKey, "$progressPosMs|$progressDurMs").apply()
+            }
+        }
+        val newKey = trackKey(mediaItem)
+        progressKey = newKey
+        progressPosMs = 0L
+        progressDurMs = 0L
+        if (newKey.isBlank() || !prefs.resumeLongTracks) return
+        val saved = positionStore.getString(newKey, null) ?: return
+        val parts = saved.split('|')
+        val pos = parts.getOrNull(0)?.toLongOrNull() ?: return
+        val dur = parts.getOrNull(1)?.toLongOrNull() ?: return
+        positionStore.edit().remove(newKey).apply()
+        if (dur >= RESUME_MIN_DURATION_MS && pos > RESUME_MIN_POSITION_MS && pos < dur - RESUME_TAIL_GUARD_MS) {
+            playerInstance?.seekTo(pos)
+        }
+    }
+
+    private fun snapshotProgress() {
+        val p = playerInstance ?: return
+        if (!p.isPlaying && p.playbackState != androidx.media3.common.Player.STATE_BUFFERING) return
+        progressKey = trackKey(p.currentMediaItem)
+        progressPosMs = p.currentPosition.coerceAtLeast(0L)
+        progressDurMs = p.duration.takeIf { it > 0 } ?: 0L
+    }
+
+    private fun flushProgressOnStop() {
+        val key = progressKey ?: return
+        if (!playbackPreferences.resumeLongTracks) return
+        if (progressDurMs >= RESUME_MIN_DURATION_MS &&
+            progressPosMs > RESUME_MIN_POSITION_MS &&
+            progressPosMs < progressDurMs - RESUME_TAIL_GUARD_MS
+        ) {
+            positionStore.edit().putString(key, "$progressPosMs|$progressDurMs").apply()
+        }
+    }
 
     /**
      * Prefetch a small leading range of the next online track into the same disk cache used by playback.
@@ -845,7 +936,10 @@ class PlaybackService : MediaSessionService() {
             StreamQuality.entries
         }
         val index = ladder.indexOfFirst { it.level == currentLevel }
-        return ladder.getOrNull(index - 1)
+        if (index >= 0) return ladder.getOrNull(index - 1)
+        // 旧版本存下来的 quality（high / exhigh 等）不在当前阶梯里，原先直接返回 null，
+        // 等于这类条目一次降档重试都没有，只能跳过；这里退到最低档再试一次。
+        return ladder.firstOrNull()?.takeIf { it.level != currentLevel }
     }
 
     private fun downgradeCurrentItem(player: androidx.media3.common.Player, item: MediaItem, lower: StreamQuality): Boolean {
@@ -928,12 +1022,15 @@ class PlaybackService : MediaSessionService() {
             player.mediaItemCount > 1 &&
             consecutiveFailures < MAX_CONSECUTIVE_FAILURES
         if (canSkip) {
-            PlaybackFailureNotifier.emit(
-                PlaybackFailureEvent(
-                    tr("playback_skipped", "《%s》无法播放，已自动跳过").format(title),
-                    fatal = false,
-                ),
-            )
+            // 关掉「跳过时提示」后队列照常往后走，只是不再弹这条 Toast；硬失败提示仍然保留。
+            if (playbackPreferences.autoSkipToast) {
+                PlaybackFailureNotifier.emit(
+                    PlaybackFailureEvent(
+                        tr("playback_skipped", "《%s》无法播放，已自动跳过").format(title),
+                        fatal = false,
+                    ),
+                )
+            }
             player.seekToNextMediaItem()
             player.prepare()
             if (shouldResume) transportInstance?.play()
@@ -1015,9 +1112,22 @@ class PlaybackService : MediaSessionService() {
         val uri = item.localConfiguration?.uri ?: return
         if (uri.scheme != "aura") return
         val host = uri.host.orEmpty()
-        if (host !in setOf("netease", "qqmusic")) return
         val trackId = uri.lastPathSegment ?: return
         val app = application as? AuraApplication ?: return
+        if (host == "kugou") {
+            // 播放报错说明这条 CDN 地址可能已过期/被拒：清掉该 hash 的全部取源缓存与音频缓存，
+            // 下次重试重新走取源链路，而不是命中坏链接。
+            kugouUrlCache.keys.removeAll { it.startsWith("$trackId|") }
+            val level = uri.getQueryParameter("quality")
+                ?: playbackPreferences.defaultQualityForProvider(PROVIDER_KUGOU).level
+            val key = playbackAudioCacheKey("kugou", trackId, level, app.kugouAudioCacheScope())
+            if (key != null) {
+                runCatching { PlaybackAudioCache.get(this).removeResource(key) }
+                PlaybackAudioCache.removeStreamInfo(this, key)
+            }
+            return
+        }
+        if (host !in setOf("netease", "qqmusic")) return
         val level = uri.getQueryParameter("quality")
             ?: playbackPreferences.defaultQualityForProvider(
                 if (host == "qqmusic") PROVIDER_QQ else "",

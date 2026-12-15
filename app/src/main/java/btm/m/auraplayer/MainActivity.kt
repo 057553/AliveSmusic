@@ -39,6 +39,11 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         acceptMediaIntent(intent)
     }
+    override fun onResume() {
+        super.onResume()
+        // 回前台时校验登录态：Cookie 过期后能主动提示，而不是等接口 401 才显示空列表。
+        model.validateSessions()
+    }
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("mediaPlayerRequest", mediaPlayerRequest)
         outState.putInt("floatingLyricsSettingsRequest", floatingLyricsSettingsRequest)

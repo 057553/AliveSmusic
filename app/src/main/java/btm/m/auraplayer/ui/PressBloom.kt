@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.foundation.shape.CircleShape
 
 /**
@@ -87,6 +88,38 @@ internal fun Modifier.pressScale(
     return graphicsLayer {
         scaleX = scale
         scaleY = scale
+    }
+}
+
+/**
+ * 与 [pressScale] 完全一致的按压弹簧（同样的 spring、同样的回弹曲线），
+ * 区别是把缩放放到 draw 阶段用 canvas 变换完成，不为每个列表行创建离屏图层。
+ * 长列表滚动时可以省掉每行一个 RenderNode 的合成开销，视觉上完全一致。
+ */
+@Composable
+internal fun Modifier.pressScaleInDraw(
+    interactionSource: MutableInteractionSource,
+    pressedScale: Float = .97f,
+): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScaleState = animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "pressScaleInDraw",
+    )
+    return drawWithContent {
+        // 只在 draw 阶段读动画值，避免按压期间每帧重组整行。
+        val value = pressScaleState.value
+        if (value == 1f) {
+            drawContent()
+        } else {
+            scale(value, value, pivot = center) {
+                this@drawWithContent.drawContent()
+            }
+        }
     }
 }
 

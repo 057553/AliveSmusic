@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -808,6 +810,7 @@ internal data class CoverThemeStageParams(
     val onQueue: () -> Unit,
     val onQualityMenuExpanded: (Boolean) -> Unit,
     val onDragActiveChange: (Boolean) -> Unit = {},
+    val onCoverLongPress: () -> Unit = {},
 )
 
 @Composable
@@ -1166,7 +1169,15 @@ internal fun PlayerCoverflowStage(
     val useMiuixHighlight = advancedMaterial && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val miuixCenteredHighlight = remember { EdgeStrokes.Default.copy(width = 0.85.dp) }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .pointerInput(params.interactive) {
+                if (params.interactive) {
+                    detectTapGestures(onLongPress = { params.onCoverLongPress() })
+                }
+            },
+    ) {
         PlayerQueueCounterBadge(
             currentOneBased = targetIndex + 1,
             totalCount = tracks.size,
@@ -1176,7 +1187,7 @@ internal fun PlayerCoverflowStage(
             oneUi = oneUi,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = leftInset + 20.dp, top = topInset + params.headerTopPadding)
+                .padding(start = leftInset + 72.dp, top = topInset + params.headerTopPadding)
                 .height(CoverThemeHeaderTouchHeight),
         )
 
@@ -1311,7 +1322,13 @@ internal fun PlayerCoverflowStage(
                     val adaptIrregular = LocalAdaptIrregularCovers.current && effectiveUri.isNotBlank()
                     val cardRatio = rememberCoverAspectRatio(effectiveUri, enabled = adaptIrregular)
                     Box(
-                        modifier = Modifier.size(metrics.cardSize),
+                        modifier = Modifier
+                            .size(metrics.cardSize)
+                            .pointerInput(isCentered, interactive) {
+                                if (isCentered && interactive) {
+                                    detectTapGestures(onLongPress = { params.onCoverLongPress() })
+                                }
+                            },
                         contentAlignment = Alignment.BottomCenter,
                     ) {
                     Box(

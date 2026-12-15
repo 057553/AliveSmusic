@@ -216,7 +216,11 @@ fun Artwork(
 private fun durationText(ms: Long): String = "${ms / 60000}:${(ms / 1000 % 60).toString().padStart(2, '0')}"
 
 internal fun Song.shouldShowVipBadge(settings: btm.m.auraplayer.data.Appearance): Boolean =
-    cloud && vip && if (provider == btm.m.auraplayer.data.PROVIDER_QQ) settings.qqShowVipBadge else settings.neteaseShowVipBadge
+    cloud && vip && when (provider) {
+        btm.m.auraplayer.data.PROVIDER_QQ -> settings.qqShowVipBadge
+        btm.m.auraplayer.data.PROVIDER_KUGOU -> settings.kugouShowVipBadge
+        else -> settings.neteaseShowVipBadge
+    }
 
 @Composable
 internal fun SongVipBadge(
@@ -252,9 +256,9 @@ fun SongRow(
     val backdrop = LocalToolbarBackdrop.current
     val haptics = LocalHapticFeedback.current
     val isCurrent = model.current?.key == song.key
-    val showVip = song.shouldShowVipBadge(model.settings.value)
+    val showVip = model.showVipBadge(song)
     val rowInteraction = remember { MutableInteractionSource() }
-    val rowPressModifier = Modifier.pressScale(rowInteraction)
+    val rowPressModifier = Modifier.pressScaleInDraw(rowInteraction)
     val rowInteractionModifier = if (onLongPress != null && !selectionMode) {
         Modifier.combinedClickable(
             interactionSource = rowInteraction,
@@ -526,7 +530,8 @@ private fun LazyListScope.songRows(
     selectedKeys: Set<String> = emptySet(),
     onToggleSelect: ((Song) -> Unit)? = null,
     onLongPress: ((Song) -> Unit)? = null,
-    useLocalThumbnails: Boolean = false,
+    // 本地 content 封面统一走 224px 采样 + 磁盘缩略图缓存；网络封面会自动忽略该开关。
+    useLocalThumbnails: Boolean = true,
 ) {
     val rowCount = (tracks.size + columns - 1) / columns
     items(rowCount, key = { tracks[it * columns].key }, contentType = { "song_row" }) { rowIndex ->
@@ -544,7 +549,9 @@ private fun LazyListScope.songRows(
                         model = model,
                         onClick = {
                             if (selectionMode && onToggleSelect != null) onToggleSelect(song)
-                            else onPlay?.invoke(index) ?: model.play(tracks, index)
+                            else if (onPlay != null) onPlay(index)
+                            // 设置里可切换"单击只播这一首"，默认保持整张歌单入队。
+                            else model.playFromListTap(tracks, index)
                         },
                         onLongAction = onRemove?.let { { it(song) } },
                         selectionMode = selectionMode,
@@ -618,6 +625,8 @@ fun SongsPage(
         // Use the smallest song cover to cover the viewport across all row styles.
         val viewportRows = (maxHeight / 44.dp).toInt().coerceIn(1, 40) + 1
         val prefetchRows = 6
+        val fastScrollingState = rememberUpdatedState(isFastScrolling)
+        val prefetchLimit = prefetchRows.coerceAtMost(4) * columns
         LaunchedEffect(songs, columns, headerCount, viewportRows, context) {
             if (songs.isEmpty()) return@LaunchedEffect
             fun songsInRows(startRow: Int, endRow: Int): List<Song> {
@@ -641,12 +650,14 @@ fun SongsPage(
                 items.firstOrNull()?.index?.let { it..items.last().index }
             }.collectLatest { visible ->
                 if (visible == null) return@collectLatest
+                // 拖滚动条时封面本来就不加载，预取没有意义，跳过可以避免和帧渲染抢 IO。
+                if (fastScrollingState.value) return@collectLatest
                 val before = songsInRows(visible.first - prefetchRows, visible.first)
                 val afterStart = visible.last + 1
                 val after = songsInRows(afterStart, afterStart + prefetchRows)
                 val upcoming = if (visible.first < lastStart) before + after else after + before
                 lastStart = visible.first
-                LocalArtworkThumbnail.prefetchCached(context, upcoming)
+                LocalArtworkThumbnail.prefetchCached(context, upcoming, prefetchLimit)
             }
         }
         if (!firstViewportReady && (model.scanning || model.songs.isNotEmpty())) return@BoxWithConstraints
@@ -1563,6 +1574,9 @@ internal fun CollectionPage(
     val listState = rememberLazyListState()
     LaunchedEffect(searchQuery) { listState.scrollToItem(0) }
     val activeTopPadding = if (immersiveTopPadding > 0.dp) immersiveTopPadding else padding.calculateTopPadding()
+    // 平板横屏：hero 的模糊封面背景要从窗口最顶端铺下来，不能停在状态栏下面留一条纯色。
+    // 列表顶部内距归零后由 hero 自己的 topPad 承担，内容位置不变；手机和竖屏保持原样。
+    val heroBleedsTop = LocalAuraLayout.current.let { it.tablet && it.landscape }
     val countText = if (filtering) "${filteredTracks.size} / ${cloud?.total ?: tracks.size} ${tr("song_count", "首歌曲")}"
         else "${cloud?.total ?: tracks.size} ${tr("song_count", "首歌曲")}"
     val durationText = formatAlbumTotalDuration(if (filtering) filteredTracks else tracks)
@@ -1764,7 +1778,7 @@ internal fun CollectionPage(
         onRefresh = { if (draggingKey == null) isRefreshing = true },
         modifier = Modifier.fillMaxSize(),
         pullToRefreshState = pullToRefreshState,
-        contentPadding = PaddingValues(top = activeTopPadding, bottom = padding.calculateBottomPadding()),
+        contentPadding = PaddingValues(top = if (heroBleedsTop) 0.dp else activeTopPadding, bottom = padding.calculateBottomPadding()),
         topAppBarScrollBehavior = LocalPageScroll.current,
         color = MiuixTheme.colorScheme.primary,
         refreshTexts = listOf(
@@ -2013,7 +2027,8 @@ internal fun CollectionPage(
                 songRows(
                     tracks = displayTracks,
                     model = model,
-                    columns = columns,
+                    // 平板歌单详情固定两列，避免三列时单行信息被压得过窄。
+                    columns = minOf(columns, 2),
                     horizontalPadding = pageMargin,
                     onRemove = localPlaylist?.let { playlist ->
                         { song ->
@@ -2171,7 +2186,7 @@ private fun RankSongRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                if (song.shouldShowVipBadge(model.settings.value)) SongVipBadge(MiuixTheme.colorScheme.primary)
+                if (model.showVipBadge(song)) SongVipBadge(MiuixTheme.colorScheme.primary)
                 Text("${song.artist} · ${song.album}", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
