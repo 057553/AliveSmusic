@@ -148,6 +148,38 @@ class PlaybackService : MediaSessionService() {
                     PlaybackAudioCache.saveStreamInfo(this, cacheKey, resolvedInfo)
                 }
                 spec.withUri(Uri.parse(resolvedUrl))
+            } else if (spec.uri.scheme == "aura" && spec.uri.host == "pendingcross") {
+                // Aura+ 兜底: ViewModel 异步替换未完成时, loader 线程同步解析一次。
+                // pendingcross/<base64(key)> 的目标音源由 ViewModel 侧 pendingProviderMap 静态索引提供。
+                val encoded = spec.uri.lastPathSegment ?: throw java.io.IOException("INVALID_PENDING")
+                val key = try {
+                    String(android.util.Base64.decode(encoded, android.util.Base64.URL_SAFE), Charsets.UTF_8)
+                } catch (e: Exception) { throw java.io.IOException("INVALID_PENDING") }
+                val target = btm.m.auraplayer.data.PlaybackPendingIndex.targetFor(key)
+                    ?: throw java.io.IOException("PENDING_NO_TARGET")
+                val original = btm.m.auraplayer.data.PlaybackPendingIndex.songFor(key)
+                    ?: throw java.io.IOException("PENDING_NO_SONG")
+                if (btm.m.auraplayer.data.CrossSourceResolver.isKnownUnavailable(key, target)) {
+                    throw java.io.IOException("PENDING_UNAVAILABLE")
+                }
+                val app2 = application as AuraApplication
+                val mapped = kotlinx.coroutines.runBlocking {
+                    runCatching {
+                        btm.m.auraplayer.data.CrossSourceResolver.resolve(original, target) { keyword ->
+                            when (target) {
+                                btm.m.auraplayer.data.PROVIDER_KUGOU -> app2.kugou.searchSongs(keyword, 1, 15).map { k ->
+                                    btm.m.auraplayer.data.KugouApiBridge.toSong(k)
+                                }
+                                btm.m.auraplayer.data.PROVIDER_QQ -> app2.qq.searchCategory(keyword, btm.m.auraplayer.data.SearchCategory.SONG, 0, false)
+                                    .items.mapNotNull { it.song }.filter { it.provider == btm.m.auraplayer.data.PROVIDER_QQ }
+                                else -> app2.api.searchCategory(keyword, btm.m.auraplayer.data.SearchCategory.SONG, 0, false)
+                                    .items.mapNotNull { it.song }
+                            }
+                        }
+                    }.getOrNull()
+                } ?: throw java.io.IOException("PENDING_UNRESOLVED")
+                if (mapped == original) throw java.io.IOException("PENDING_UNRESOLVED")
+                spec.withUri(android.net.Uri.parse(mapped.uri))
             } else if (spec.uri.scheme == "aura" && spec.uri.host == "kugou") {
                 val hash = spec.uri.lastPathSegment ?: throw java.io.IOException("INVALID_SONG")
                 val albumAudioId = spec.uri.getQueryParameter("albumAudioId").orEmpty()

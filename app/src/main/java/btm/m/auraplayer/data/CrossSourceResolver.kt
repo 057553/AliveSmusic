@@ -12,6 +12,14 @@ import kotlin.math.abs
 object CrossSourceResolver {
 
     private val cache = ConcurrentHashMap<String, Song?>()
+    private val unavailable = ConcurrentHashMap<String, Boolean>()
+
+    fun markUnavailable(songKey: String, target: String) {
+        unavailable[songKey + "@" + target] = true
+    }
+
+    fun isKnownUnavailable(songKey: String, target: String): Boolean =
+        unavailable[songKey + "@" + target] == true
 
     fun normalizeText(raw: String): String = raw
         .replace(Regex("[（(【\\[][^）)\\]】]*[）)\\]】]"), " ")
@@ -53,6 +61,7 @@ object CrossSourceResolver {
         if (providerOf(original) == target) return original
         val cacheKey = original.key + "@" + target
         if (cache.containsKey(cacheKey)) return cache[cacheKey]
+        if (isKnownUnavailable(original.key, target)) return null
         var best: Song? = null
         var bestScore = 0
         val queries = buildList {
