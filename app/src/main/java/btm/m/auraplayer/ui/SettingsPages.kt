@@ -862,8 +862,54 @@ private fun LazyListScope.cloudGeneralItems(model: AuraViewModel) {
                             cloudDisabled = false,
                         )
                     }
+                if (source == "all") {
+                    model.updateSettings {
+                        it.copy(
+                            cloudSource = "all",
+                            kugouOnly = false,
+                            cloudDisabled = false,
+                            cloudDisplaySources = emptySet(),
+                        )
+                    }
                 } else {
+                    model.updateSettings { it.copy(cloudDisplaySources = emptySet()) }
                     model.selectMusicSource(source)
+                }
+            }
+            Group(tr("aura_cloud_plus", "Aura+ 云端增强")) {
+                val comboValues = listOf(
+                    setOf("netease"), setOf("qq"), setOf("kugou"),
+                    setOf("netease", "qq"), setOf("netease", "kugou"), setOf("qq", "kugou"),
+                    setOf("netease", "qq", "kugou"),
+                )
+                val comboLabels = listOf(
+                    tr("netease", "网易云音乐"), tr("qq_music", "QQ音乐"), tr("kugou_music", "酷狗概念版"),
+                    tr("aura_combo_nq", "网易云 + QQ"), tr("aura_combo_nk", "网易云 + 酷狗"),
+                    tr("aura_combo_qk", "QQ + 酷狗"), tr("aura_combo_all", "全部三平台"),
+                )
+                val currentDisplay = value.cloudDisplaySources
+                val currentIndex = comboValues.indexOfFirst { it == currentDisplay }.let { if (it >= 0) it else 2 }
+                GlassDropdownPreference(
+                    title = tr("aura_display_combo", "云页展示平台"),
+                    items = comboLabels,
+                    selectedIndex = currentIndex,
+                    backdrop = LocalToolbarBackdrop.current,
+                ) { index ->
+                    model.updateSettings { it.copy(cloudDisplaySources = comboValues[index], cloudSource = "all", kugouOnly = false) }
+                }
+                val playbackValues = listOf("", "netease", "qq", "kugou")
+                val playbackLabels = listOf(
+                    tr("aura_follow_display", "跟随展示来源"),
+                    tr("netease", "网易云音乐"), tr("qq_music", "QQ音乐"), tr("kugou_music", "酷狗概念版"),
+                )
+                val currentPlayback = value.playbackSource.takeIf { it in setOf("netease", "qq", "kugou") } ?: ""
+                GlassDropdownPreference(
+                    title = tr("aura_playback_source_title", "播放解析音源"),
+                    items = playbackLabels,
+                    selectedIndex = playbackValues.indexOf(currentPlayback).coerceAtLeast(0),
+                    backdrop = LocalToolbarBackdrop.current,
+                ) { index ->
+                    model.updateSettings { it.copy(playbackSource = playbackValues[index]) }
                 }
             }
             SwitchPreference(
