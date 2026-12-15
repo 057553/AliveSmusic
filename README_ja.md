@@ -38,7 +38,7 @@ AliveSmusic は ColdP 氏の [Aura Player](https://github.com/ColdP/AuraPlayer) 
 
 ## 概要
 
-AliveSmusic（パッケージ名 `btm.m.auraplayer`）は、Android 13（API 33）以上向けの音楽プレイヤーです。MIUIX の UI コンポーネント、Backdrop・Mochi Compose のガラスマテリアル、Media3 オーディオエンジンを使用しています。
+AliveSmusic（パッケージ名 `btm.m.alivesmusic`）は、Android 13（API 33）以上向けの音楽プレイヤーです。MIUIX の UI コンポーネント、Backdrop・Mochi Compose のガラスマテリアル、Media3 オーディオエンジンを使用しています。
 
 AliveSmusic は [AuraPlayer](https://github.com/ColdP/AuraPlayer) の派生版であり、AGPL-3.0-or-later で配布されています。上流の著作権は ColdP と各貢献者に帰属します。
 

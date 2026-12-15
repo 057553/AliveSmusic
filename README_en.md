@@ -38,7 +38,7 @@ See [NOTICE.md](NOTICE.md) and the in-app open-source notices for full attributi
 
 ## Overview
 
-AliveSmusic (`btm.m.auraplayer`) is a music player for Android 13 (API 33) and above. It uses MIUIX components, glass materials from Backdrop and Mochi Compose, and the Media3 audio engine.
+AliveSmusic (`btm.m.alivesmusic`) is a music player for Android 13 (API 33) and above. It uses MIUIX components, glass materials from Backdrop and Mochi Compose, and the Media3 audio engine.
 
 AliveSmusic is a derivative of [AuraPlayer](https://github.com/ColdP/AuraPlayer), distributed under AGPL-3.0-or-later; upstream copyright remains with ColdP and its contributors.
 
