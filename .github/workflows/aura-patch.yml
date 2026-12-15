@@ -34,8 +34,8 @@ jobs:
       - name: Apply Aura+ v3b dedup fix
         run: python3 .github/scripts/apply_aura_v3b_fix.py
 
-      - name: Apply Aura+ v4 dedup
-        run: python3 .github/scripts/apply_aura_v4_dedup.py
+      - name: Apply Aura+ v5 structural cleanup
+        run: python3 .github/scripts/apply_aura_v5_cleanup.py
 
       - name: Commit patched sources
         run: |
@@ -46,5 +46,5 @@ jobs:
             echo "NO_CHANGES: nothing to commit (anchors already applied or missed)"
             exit 0
           fi
-          git commit -m "Aura+: remove duplicate playback-source helpers"
+          git commit -m "Aura+: structural cleanup of cross-source helpers"
           git push origin main
