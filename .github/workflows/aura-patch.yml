@@ -1,0 +1,38 @@
+name: Aura+ Remote Patch
+
+'on':
+  repository_dispatch:
+    types: [aura-plus-patch]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: aura-plus-patch
+  cancel-in-progress: false
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Apply Aura+ patch
+        run: python3 .github/scripts/apply_aura_plus_patch.py
+
+      - name: Commit patched sources
+        run: |
+          git config user.name "057553"
+          git config user.email "057553@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "NO_CHANGES: nothing to commit (anchors already applied or missed)"
+            exit 0
+          fi
+          git commit -m "Aura+: 云页多平台展示 + 独立播放音源（跨源匹配播放）"
+          git push origin main
