@@ -860,14 +860,6 @@ private fun LazyListScope.cloudGeneralItems(model: AuraViewModel) {
                             cloudSource = "all",
                             kugouOnly = false,
                             cloudDisabled = false,
-                        )
-                    }
-                if (source == "all") {
-                    model.updateSettings {
-                        it.copy(
-                            cloudSource = "all",
-                            kugouOnly = false,
-                            cloudDisabled = false,
                             cloudDisplaySources = emptySet(),
                         )
                     }
