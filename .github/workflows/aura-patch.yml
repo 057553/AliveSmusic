@@ -31,6 +31,9 @@ jobs:
       - name: Apply Aura+ v3 compile fix
         run: python3 .github/scripts/apply_aura_v3_fix.py
 
+      - name: Apply Aura+ v3b dedup fix
+        run: python3 .github/scripts/apply_aura_v3b_fix.py
+
       - name: Commit patched sources
         run: |
           git config user.name "057553"
@@ -40,5 +43,5 @@ jobs:
             echo "NO_CHANGES: nothing to commit (anchors already applied or missed)"
             exit 0
           fi
-          git commit -m "Aura+: compile fix（去重孤儿块+Player API 修正）"
+          git commit -m "Aura+: dedup SettingsPages orphan if-block"
           git push origin main
