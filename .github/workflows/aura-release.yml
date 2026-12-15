@@ -88,7 +88,8 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew --no-daemon --stacktrace :app:assembleRelease
-          APK=$(find ~/.aura-build "$GITHUB_WORKSPACE/app/build" -name '*.apk' -path '*release*' 2>/dev/null | grep -v 'outputMetadata' | head -1)
+          find ~ -name '*.apk' -type f 2>/dev/null || true
+          APK=$(find ~ -name '*.apk' -type f 2>/dev/null | grep -v 'outputMetadata' | head -1)
           test -n "$APK" || { echo "NO APK"; exit 1; }
           echo "APK=$APK" >> "$GITHUB_ENV"
           echo "FOUND APK: $APK"
