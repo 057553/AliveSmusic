@@ -1839,7 +1839,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         player.play()
     }
     private fun mediaItem(song: Song): MediaItem = mediaItem(song, 0L, false, null)
-        /** Aura+: 按「播放音源」设置把队列云端歌曲映射到目标平台; 失败或未匹配则保留原音源。仅映射前 16 首, 避免长队列阻塞。 */
+            /** Aura+: 按「播放音源」设置把队列云端歌曲映射到目标平台; 失败或未匹配则保留原音源。仅映射前 16 首, 避免长队列阻塞。 */
     private fun applyPlaybackSource(queue: List<Song>): List<Song> {
         val target = settings.value.playbackSource
         if (target.isEmpty()) return queue
@@ -1912,9 +1912,26 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 if (currentPlayer.getMediaItemAt(i).mediaId == song.key) { currentIndex = i; break }
             }
             if (currentIndex < 0) return@launch
-            val finalSong = mapped ?: song.copy(uri = originalUri)
+            var finalSong = mapped ?: song.copy(uri = originalUri)
             if (mapped == null) {
                 btm.m.auraplayer.data.CrossSourceResolver.markUnavailable(song.key, target)
+            } else {
+                // Aura+ v6: 映射成功≠可播。先在 IO 线程探测目标平台真实取链, 失败则保留原音源。
+                val probeOk = runCatching {
+                    val base = android.net.Uri.parse(finalSong.uri)
+                    val hash = base.lastPathSegment.orEmpty()
+                    val aid = base.getQueryParameter("albumAudioId").orEmpty()
+                    val mid = base.lastPathSegment.orEmpty()
+                    when (target) {
+                        PROVIDER_KUGOU -> app.kugou.songUrlBlocking(hash, aid, btm.m.auraplayer.playback.StreamQuality.STANDARD.level) != null
+                        PROVIDER_QQ -> app.qq.resolveBlocking(mid, btm.m.auraplayer.playback.StreamQuality.STANDARD.level) != null
+                        else -> app.api.resolveBlocking(finalSong.id, btm.m.auraplayer.playback.StreamQuality.STANDARD.level) != null
+                    }
+                }.getOrDefault(false)
+                if (!probeOk) {
+                    btm.m.auraplayer.data.CrossSourceResolver.markUnavailable(song.key, target)
+                    finalSong = song.copy(uri = originalUri)
+                }
             }
             val finalItem = mediaItem(finalSong, sourceId)
             runCatching { currentPlayer.replaceMediaItem(currentIndex, finalItem) }
