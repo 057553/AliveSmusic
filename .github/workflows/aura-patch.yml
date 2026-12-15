@@ -22,8 +22,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Apply Aura+ patch
+      - name: Apply Aura+ patch (base)
         run: python3 .github/scripts/apply_aura_plus_patch.py
+
+      - name: Apply Aura+ v2 async patch
+        run: python3 .github/scripts/apply_aura_v2_async.py
 
       - name: Commit patched sources
         run: |
@@ -34,5 +37,5 @@ jobs:
             echo "NO_CHANGES: nothing to commit (anchors already applied or missed)"
             exit 0
           fi
-          git commit -m "Aura+: 云页多平台展示 + 独立播放音源（跨源匹配播放）"
+          git commit -m "Aura+: 跨源播放异步化（热替换+兜底解析）"
           git push origin main
