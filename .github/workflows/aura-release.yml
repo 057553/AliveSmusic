@@ -48,7 +48,9 @@ jobs:
         run: git push origin main || true
 
       - name: Bootstrap keystore on first run
-        if: ${{ secrets.SIGNING_KEY_BASE64 == '' }}
+        env:
+          HAS_KEY: ${{ secrets.SIGNING_KEY_BASE64 }}
+        if: env.HAS_KEY == ''
         id: bootstrap
         run: |
           set -euo pipefail
@@ -65,7 +67,9 @@ jobs:
           echo "KSF=${{ github.workspace }}/signing/release.jks" >> "$GITHUB_ENV"
 
       - name: Use configured keystore (after secrets set)
-        if: ${{ secrets.SIGNING_KEY_BASE64 != '' }}
+        env:
+          HAS_KEY: ${{ secrets.SIGNING_KEY_BASE64 }}
+        if: env.HAS_KEY != ''
         run: |
           set -euo pipefail
           mkdir -p signing
@@ -90,7 +94,9 @@ jobs:
           echo "FOUND APK: $APK"
 
       - name: Upload keystore backup (bootstrap only)
-        if: ${{ secrets.SIGNING_KEY_BASE64 == '' }}
+        env:
+          HAS_KEY: ${{ secrets.SIGNING_KEY_BASE64 }}
+        if: env.HAS_KEY == ''
         uses: actions/upload-artifact@v4
         with:
           name: keystore-backup
