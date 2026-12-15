@@ -45,80 +45,56 @@ jobs:
         run: python3 .github/scripts/sync_upstream.py
 
       - name: Push synced commits
-        run: |
-          BEFORE=$(git rev-parse HEAD)
-          git push origin main || true
-          AFTER=$(git rev-parse origin/main 2>/dev/null || echo "$BEFORE")
+        run: git push origin main || true
 
-      - name: Generate keystore if missing (first run only)
-        id: keystore
-        env:
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-          ALIAS: ${{ secrets.KEY_ALIAS }}
-        run: |
-          set -euo pipefail
-          if [ -z "$KS_PASS" ] || [ -z "$ALIAS" ]; then
-            echo "has_secrets=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "has_secrets=true" >> "$GITHUB_OUTPUT"
-
-      - name: Build unsigned Release APK
-        run: ./gradlew --no-daemon --stacktrace :app:assembleRelease
-
-      - name: Sign with fixed key (or bootstrap key on first run)
-        id: sign
-        env:
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-          ALIAS: ${{ secrets.KEY_ALIAS }}
+      - name: Bootstrap keystore on first run
+        if: ${{ secrets.SIGNING_KEY_BASE64 == '' }}
+        id: bootstrap
         run: |
           set -euo pipefail
           mkdir -p signing
-          if [ -n "${{ secrets.SIGNING_KEY_BASE64 }}" ]; then
-            printf '%s' "${{ secrets.SIGNING_KEY_BASE64 }}" | tr -d '\r\n' | base64 --decode > signing/release.jks
-          else
-            # 首次运行: 生成固定密钥并上传, 之后必须配置 Secrets
-            if [ -f signing/release.jks ]; then :; else
-              echo "Generating new 30-year key (first run bootstrap)..."
-              openssl req -x509 -newkey rsa:4096 -sha256 -days 10950 -nodes \
-                -keyout signing/release.key -out signing/release.crt \
-                -subj "/CN=AuraPlus/O=057553/C=CN"
-              openssl pkcs12 -export -in signing/release.crt -inkey signing/release.key \
-                -out signing/release.jks -name aura-plus -passout pass:aura-plus-bootstrap
-              tar czf keystore-backup.tar.gz -C signing release.jks release.key release.crt
-            fi
-          fi
-          # 统一签名参数
-          if [ -n "${{ secrets.SIGNING_KEY_BASE64 }}" ]; then
-            KSP="$KS_PASS"; KA="$ALIAS"; KKP="${{ secrets.KEY_PASSWORD }}"
-          else
-            KSP="aura-plus-bootstrap"; KA="aura-plus"; KKP="aura-plus-bootstrap"
-          fi
-          UAP=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -1)
-          if [ -z "$UAP" ]; then
-            UAP=$(find ~/.aura-build -name '*.apk' -path '*release*' | head -1)
-          fi
-          test -n "$UAP" || { echo "NO APK FOUND"; find ~ -name '*.apk' 2>/dev/null; exit 1; }
-          cp "$UAP" signing/app-release-unsigned.apk
-          if command -v apksigner >/dev/null 2>&1; then AS=apksigner; else
-            AS=$(find /usr/local/lib/android/sdk -name apksigner | head -1)
-          fi
-          "$AS" sign --ks signing/release.jks --ks-key-alias "$KA" \
-            --ks-pass "pass:$KSP" --key-pass "pass:$KKP" \
-            --out signing/AuraPlus-release.apk signing/app-release-unsigned.apk
-          "$AS" verify signing/AuraPlus-release.apk
-          # 输出签名指纹供核对(同 key 每次一致)
-          "$AS" verify --print-certs signing/AuraPlus-release.apk | tee signing/certs.txt
-          echo "signed=signing/AuraPlus-release.apk" >> "$GITHUB_OUTPUT"
+          openssl req -x509 -newkey rsa:4096 -sha256 -days 10950 -nodes \
+            -keyout signing/release.key -out signing/release.crt \
+            -subj "/CN=AuraPlus/O=057553/C=CN"
+          openssl pkcs12 -export -in signing/release.crt -inkey signing/release.key \
+            -out signing/release.jks -name aura-plus -passout pass:aura-plus-bootstrap
+          tar czf keystore-backup.tar.gz -C signing release.jks release.key release.crt
+          echo "KSP=aura-plus-bootstrap" >> "$GITHUB_ENV"
+          echo "KA=aura-plus" >> "$GITHUB_ENV"
+          echo "KKP=aura-plus-bootstrap" >> "$GITHUB_ENV"
+          echo "KSF=${{ github.workspace }}/signing/release.jks" >> "$GITHUB_ENV"
+
+      - name: Use configured keystore (after secrets set)
+        if: ${{ secrets.SIGNING_KEY_BASE64 != '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p signing
+          printf '%s' "${{ secrets.SIGNING_KEY_BASE64 }}" | tr -d '\r\n' | base64 --decode > signing/release.jks
+          echo "KSP=${{ secrets.KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
+          echo "KA=${{ secrets.KEY_ALIAS }}" >> "$GITHUB_ENV"
+          echo "KKP=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_ENV"
+          echo "KSF=${{ github.workspace }}/signing/release.jks" >> "$GITHUB_ENV"
+
+      - name: Build signed Release APK
+        env:
+          KEYSTORE_FILE: ${{ env.KSF }}
+          KEYSTORE_PASSWORD: ${{ env.KSP }}
+          KEY_ALIAS: ${{ env.KA }}
+          KEY_PASSWORD: ${{ env.KKP }}
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --stacktrace :app:assembleRelease
+          APK=$(find ~/.aura-build "$GITHUB_WORKSPACE/app/build" -name '*.apk' -path '*release*' 2>/dev/null | grep -v 'outputMetadata' | head -1)
+          test -n "$APK" || { echo "NO APK"; exit 1; }
+          echo "APK=$APK" >> "$GITHUB_ENV"
+          echo "FOUND APK: $APK"
 
       - name: Upload keystore backup (bootstrap only)
-        if: steps.keystore.outputs.has_secrets != 'true'
+        if: ${{ secrets.SIGNING_KEY_BASE64 == '' }}
         uses: actions/upload-artifact@v4
         with:
           name: keystore-backup
-          path: |
-            signing/keystore-backup.tar.gz
-            signing/certs.txt
+          path: keystore-backup.tar.gz
           retention-days: 7
 
       - name: Prepare release name
@@ -135,9 +111,14 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: ${{ steps.ver.outputs.name }}
           body: |
-            自动构建：同步上游 ${{ steps.ver.outputs.tag }} + Aura+ 全部功能补丁，固定签名。
+            自动构建：同步上游 + Aura+ 全部功能补丁（云页多平台展示、跨源播放），固定签名。
             - 直接下载 APK 覆盖安装，签名一致，不会掉账号。
-            - 若为首次 bootstrap 构建，请先下载 keystore-backup 并配置仓库 Secrets（SIGNING_KEY_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD = aura-plus-bootstrap / aura-plus）。
-          files: signing/AuraPlus-release.apk
+            - 首次 bootstrap 构建请下载 keystore-backup 并配置仓库 Secrets：
+              SIGNING_KEY_BASE64 = keystore-backup.tar.gz 内 release.jks 的 base64
+              KEYSTORE_PASSWORD = aura-plus-bootstrap
+              KEY_ALIAS = aura-plus
+              KEY_PASSWORD = aura-plus-bootstrap
+            - 配置好 Secrets 后，签名永久固定。
+          files: ${{ env.APK }}
           draft: false
           prerelease: false
