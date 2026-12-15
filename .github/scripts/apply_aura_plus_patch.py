@@ -11,6 +11,9 @@ from pathlib import Path
 REPO = Path(os.environ.get("GITHUB_WORKSPACE", ".")).resolve()
 report = []
 
+def _unescape(s: str) -> str:
+    return s.replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
+
 def read(rel: str) -> str:
     return (REPO / rel).read_text(encoding="utf-8")
 
@@ -18,6 +21,8 @@ def write(rel: str, text: str) -> None:
     (REPO / rel).write_text(text, encoding="utf-8")
 
 def sub(text: str, old: str, new: str, label: str):
+    old = _unescape(old)
+    new = _unescape(new)
     if new.strip() in text and label != "nocheck":
         report.append(f"SKIP {label}: already applied")
         return text, False
