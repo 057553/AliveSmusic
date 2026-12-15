@@ -265,16 +265,7 @@ write(p, t)
 # ============ 5. SettingsPages.kt: 设置界面(展示平台组合 + 播放音源) ============
 p = "app/src/main/java/btm/m/auraplayer/ui/SettingsPages.kt"
 t = read(p)
-t, _ = sub(t, '''                if (source == "all") {
-                    model.updateSettings {
-                        it.copy(
-                            cloudSource = "all",
-                            kugouOnly = false,
-                            cloudDisabled = false,
-                        )
-                    }
-                } else {
-                    model.updateSettings { it.copy(cloudDisplaySources = emptySet()) }
+t, _ = sub(t, '''                } else {
                     model.selectMusicSource(source)
                 }
             }''',
