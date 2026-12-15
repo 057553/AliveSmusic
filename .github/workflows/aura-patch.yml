@@ -37,6 +37,9 @@ jobs:
       - name: Apply Aura+ v5 structural cleanup
         run: python3 .github/scripts/apply_aura_v5_cleanup.py
 
+      - name: Apply Aura+ v6 probe
+        run: python3 .github/scripts/apply_aura_v6_probe.py
+
       - name: Commit patched sources
         run: |
           git config user.name "057553"
@@ -46,5 +49,5 @@ jobs:
             echo "NO_CHANGES: nothing to commit (anchors already applied or missed)"
             exit 0
           fi
-          git commit -m "Aura+: structural cleanup of cross-source helpers"
+          git commit -m "Aura+: probe target source playability before cross-source swap"
           git push origin main
