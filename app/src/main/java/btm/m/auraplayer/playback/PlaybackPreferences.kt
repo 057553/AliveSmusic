@@ -32,10 +32,14 @@ class PlaybackPreferences(context: Context) {
             ?: StreamQuality.STANDARD
         set(value) { prefs.edit().putString("qq_quality", value.level).apply() }
 
-    /** 酷狗音质：标准 128 / 高质 320 / 无损 flac 三档，默认标准。 */
+    /** 酷狗音质：标准 128 / 高品 320 / 无损 flac 三档，默认标准。 */
     var kugouQuality: StreamQuality
-        get() = StreamQuality.entries.firstOrNull { it.level == prefs.getString("kugou_quality", StreamQuality.STANDARD.level) }
-            ?: StreamQuality.STANDARD
+        get() {
+            val raw = prefs.getString("kugou_quality", StreamQuality.STANDARD.level)
+            // 旧版本设置页把 320k 存成了 exhigh，酷狗接口只认 higher，读到就顺手迁移。
+            val normalized = if (raw == StreamQuality.HIGH.level) StreamQuality.HIGHER.level else raw
+            return StreamQuality.entries.firstOrNull { it.level == normalized } ?: StreamQuality.STANDARD
+        }
         set(value) { prefs.edit().putString("kugou_quality", value.level).apply() }
 
     fun defaultQualityForProvider(provider: String): StreamQuality = when (provider) {
@@ -65,6 +69,14 @@ class PlaybackPreferences(context: Context) {
     var autoSkipOnError: Boolean
         get() = prefs.getBoolean("auto_skip_on_error", true)
         set(value) { prefs.edit().putBoolean("auto_skip_on_error", value).apply() }
+    /** 自动跳过时是否弹「已自动跳过」提示；只影响提示，不影响跳过行为本身。 */
+    var autoSkipToast: Boolean
+        get() = prefs.getBoolean("auto_skip_toast", true)
+        set(value) { prefs.edit().putBoolean("auto_skip_toast", value).apply() }
+    /** 长音频（>=10 分钟）切走后再回来时恢复上次进度；短歌不受影响。 */
+    var resumeLongTracks: Boolean
+        get() = prefs.getBoolean("resume_long_tracks", true)
+        set(value) { prefs.edit().putBoolean("resume_long_tracks", value).apply() }
 
     /** 下一首预加载策略；默认仅 Wi-Fi，避免移动网络下额外消耗流量。 */
     var nextTrackPreload: NextTrackPreloadPolicy

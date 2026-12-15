@@ -32,6 +32,12 @@ val Song.kugouHash: String
 val Song.kugouAlbumAudioId: String
     get() = runCatching { android.net.Uri.parse(uri).getQueryParameter("albumAudioId") }.getOrNull().orEmpty()
 
+/**
+ * /song/url 的解析结果。`trial` = true 表示上游只给了试听片段
+ * （fail_process 含 buy，或 fileSize 不足 200 KB），这种地址不能当整曲缓存。
+ */
+data class KugouStream(val url: String, val trial: Boolean, val level: String)
+
 /** 酷狗的一首歌。hash 是主键，albumAudioId 是 /song/url 的音源域 ID。 */
 data class KugouSong(
     val hash: String,
@@ -47,21 +53,38 @@ data class KugouSong(
     val lyricRef: String,
     /** 歌单记录 id：取消喜欢必须传它，hash 在上游会被静默忽略。 */
     val fileId: Long = 0L,
+    /** 标题来自 album_info 的 title/name，或恰好等于专辑名——大概率是专辑名而非歌名，需要回填。 */
+    val titleSuspect: Boolean = false,
 ) {
+    /** 标题是否可信：非空、不是占位值，且解析时没被标为专辑名。 */
+    private val titleTrusted: Boolean get() = !titleSuspect && title.isNotBlank() && title != "未知歌曲"
+
     /** 用 /audio 批量详情补齐歌单行里缺失的时长、音源 ID、封面与歌词引用。 */
-    fun mergeFrom(other: KugouSong): KugouSong = copy(
+    fun mergeFrom(other: KugouSong): KugouSong {
         // parseSong 会把空标题填成「未知歌曲」，这里必须把它当空值，否则详情里的真标题永远补不上来。
-        title = title.takeIf { it.isNotBlank() && it != "未知歌曲" } ?: other.title,
-        artist = artist.takeIf { it.isNotBlank() && it != "未知歌手" } ?: other.artist,
-        album = album.ifBlank { other.album },
-        albumId = albumId.ifBlank { other.albumId },
-        artistId = artistId.ifBlank { other.artistId },
-        durationMs = if (durationMs > 0L) durationMs else other.durationMs,
-        artwork = artwork.ifBlank { other.artwork },
-        albumAudioId = albumAudioId.ifBlank { other.albumAudioId },
-        lyricRef = lyricRef.ifBlank { other.lyricRef },
-        fileId = if (fileId > 0L) fileId else other.fileId,
-    )
+        // 自己可信就保留；否则用对方可信的值；两边都不可信时保留原值，绝不置空（上次清空导致满屏「未知歌曲」）。
+        val mergedTitle = when {
+            titleTrusted -> title
+            other.titleTrusted -> other.title
+            title.isNotBlank() -> title
+            else -> other.title
+        }
+        return copy(
+            title = mergedTitle,
+            // 两边文本一致说明上游本来就这么给（同名主打歌的情况），停止怀疑，避免每次列表都去补查。
+            titleSuspect = if (title.trim() == other.title.trim()) false
+                else if (mergedTitle == other.title) other.titleSuspect else titleSuspect,
+            artist = artist.takeIf { it.isNotBlank() && it != "未知歌手" } ?: other.artist,
+            album = album.ifBlank { other.album },
+            albumId = albumId.ifBlank { other.albumId },
+            artistId = artistId.ifBlank { other.artistId },
+            durationMs = if (durationMs > 0L) durationMs else other.durationMs,
+            artwork = artwork.ifBlank { other.artwork },
+            albumAudioId = albumAudioId.ifBlank { other.albumAudioId },
+            lyricRef = lyricRef.ifBlank { other.lyricRef },
+            fileId = if (fileId > 0L) fileId else other.fileId,
+        )
+    }
     fun toSong(): Song = Song(
         id = stableId(hash),
         title = title,
@@ -126,6 +149,24 @@ class KugouApi(
             "lossless", "hires", "jymaster", "spatial", "sky", "dolby", "vivid" -> "flac"
             else -> "128"
         }
+
+        /** 歌名候选，按可信度从高到低；末尾几项在专辑块里也会同名出现。 */
+        val songTitleKeys = listOf(
+            "SongName", "songname", "song_name", "songName", "title",
+            "ori_audio_name", "FileName", "filename", "audio_name", "audioName",
+            "song_title", "songTitle", "songtitle", "audio_title", "title_name",
+            "remark", "oriSongName", "name",
+        )
+
+        /**
+         * 摊平顺序：专辑块在前，保持与撤回版一致。
+         * `hash` / `album_audio_id` / `duration` / 封面这些决定能否播放的字段优先级不变，
+         * 免得为了歌名改动取值来源，把播放弄坏。
+         */
+        val albumFirstBlocks = listOf("album_info", "albuminfo", "audio", "audio_info", "song_info", "base")
+
+        /** 只含音频块与顶层的顺序，用来捞「肯定不是专辑信息」的歌名。 */
+        val audioOnlyBlocks = listOf("audio", "audio_info", "song_info", "base")
     }
 
     private val service = KugouApiService()
@@ -309,13 +350,12 @@ class KugouApi(
                     firstNonBlank(singer, "id", "singerid", "SingerID", "author_id")
                 }
             }.orEmpty()
-        val rawTitle = firstNonBlank(
-            merged,
-            "SongName", "songname", "song_name", "songName", "title",
-            "ori_audio_name", "FileName", "filename", "audio_name", "audioName",
-            "song_title", "songTitle", "songtitle", "audio_title", "title_name",
-            "remark", "oriSongName", "name",
-        ).orEmpty()
+        // 候选顺序一个字都不删：有些接口唯一的文字字段就在专辑块里，删掉会整列变「未知歌曲」。
+        // 先在「只含音频块+顶层」的视图里找一遍：找到就说明这是真歌名；找不到才退回完整视图
+        // 拿专辑块的文字，并标记为可疑，交给 /audio 详情回填。
+        val audioView = mergeAudioView(item)
+        val audioTitle = firstNonBlankKey(audioView, songTitleKeys)?.second
+        val rawTitle = audioTitle ?: firstNonBlankKey(merged, songTitleKeys)?.second.orEmpty()
         // 歌手页/歌单页的部分接口只给 "歌手 - 歌名" 这种拼串，没有单独的歌手字段，这里回退拆串。
         val artistFromTitle = rawTitle.takeIf { it.contains(" - ") }?.substringBefore(" - ")?.trim().orEmpty()
         val artist = artists.joinToString("、").ifBlank {
@@ -326,6 +366,25 @@ class KugouApi(
             .stripAudioSuffix()
             .ifBlank { rawTitle.substringAfter(" - ").stripAudioSuffix() }
             .ifBlank { rawTitle.stripAudioSuffix() }
+        val albumName = firstNonBlank(merged, "AlbumName", "album_name", "albumname").orEmpty()
+            // 收藏的专辑/部分歌单行只把专辑名放在专辑块的 name/title 里，顶层没有 album_name。
+            // 只补空、不覆盖，且只读专辑块，避免把歌名误当专辑名。
+            .ifBlank {
+                firstNonBlank(
+                    item.optJSONObject("album_info") ?: JSONObject(),
+                    "album_name", "albumname", "AlbumName", "name", "title",
+                ).orEmpty()
+            }
+            .ifBlank {
+                firstNonBlank(
+                    item.optJSONObject("albuminfo") ?: JSONObject(),
+                    "album_name", "albumname", "AlbumName", "name", "title",
+                ).orEmpty()
+            }
+        // 音频视图取不到歌名（说明只有专辑块给了文字），或者拿到的和专辑名一模一样
+        // ——两种情况都判定为可疑标题，交给 /audio 详情回填；回填不到就保留原值，不置空。
+        val titleSuspect = rawTitle.isNotBlank() &&
+            (audioTitle == null || (albumName.isNotBlank() && title.trim() == albumName.trim()))
         val seconds = firstPositiveLong(
             merged, "Duration", "duration", "time_length", "timelength", "HQDuration",
             "SuperDuration", "timelen", "timelength_128", "timelength_320", "timelength_flac",
@@ -359,7 +418,7 @@ class KugouApi(
             hash = hash,
             title = title.ifBlank { "未知歌曲" },
             artist = artist,
-            album = firstNonBlank(merged, "AlbumName", "album_name", "albumname").orEmpty(),
+            album = albumName,
             albumId = albumId,
             artistId = artistId,
             durationMs = durationMs,
@@ -368,17 +427,39 @@ class KugouApi(
             vip = vip,
             lyricRef = lyricRef,
             fileId = firstPositiveLong(merged, "fileid", "FileID", "file_id", "FileId"),
+            titleSuspect = titleSuspect,
         )
     }
 
-    /** /audio 等接口把字段藏在 album_info/audio_info/base 里，做一层非破坏性展开。 */
-    private fun mergeNested(item: JSONObject): JSONObject {
+    /**
+     * /audio 等接口把字段藏在 album_info/audio_info/base 里，做一层非破坏性展开。
+     *
+     * 块顺序保持专辑块在前（与撤回版一致）：`hash` / `album_audio_id` / `duration` / 封面
+     * 这些决定能不能播放的字段，取值来源不变，免得为了改歌名把播放弄坏。
+     */
+    private fun mergeNested(item: JSONObject): JSONObject = flattenBlocks(item, albumFirstBlocks)
+
+    /**
+     * 只展开音频块与顶层的视图。这里捞到的歌名一定不来自 `album_info`
+     * （专辑块里的 `title` / `name` / `subtitle` 存的是专辑名），
+     * 用来判断上游到底有没有给出真正的歌名，不参与其它字段取值。
+     */
+    private fun mergeAudioView(item: JSONObject): JSONObject = flattenBlocks(item, audioOnlyBlocks, topSkipsBlank = true)
+
+    private fun flattenBlocks(item: JSONObject, order: List<String>, topSkipsBlank: Boolean = false): JSONObject {
         val out = JSONObject()
-        for (key in listOf("album_info", "albuminfo", "audio", "audio_info", "song_info", "base")) {
+        for (key in order) {
             val nested = item.optJSONObject(key) ?: continue
-            nested.keys().forEach { k -> if (!out.has(k)) out.put(k, nested.opt(k)) }
+            nested.keys().forEach { k ->
+                if (!out.has(k)) out.put(k, nested.opt(k))
+            }
         }
-        item.keys().forEach { k -> out.put(k, item.opt(k)) }
+        item.keys().forEach { k ->
+            val v = item.opt(k)
+            // 音频块视图里，顶层的空值不覆盖块内已有的文字，避免把真歌名擦掉后误判。
+            if (topSkipsBlank && (v == null || v == JSONObject.NULL || v == "")) return@forEach
+            out.put(k, v)
+        }
         return out
     }
 
@@ -387,24 +468,46 @@ class KugouApi(
     // ------------------------------------------------------------------
 
     /** 返回可直接播放的 CDN 地址；失败返回 null。level 传 StreamQuality.level。 */
-    suspend fun songUrl(hash: String, albumAudioId: String, level: String): String? {
+    suspend fun songUrl(hash: String, albumAudioId: String, level: String): KugouStream? {
         var aid = albumAudioId
         if (aid.isBlank()) {
             aid = songsDetails(listOf(hash))[hash]?.albumAudioId.orEmpty()
         }
         // 切歌失败常见于音质档位无音源或 albumAudioId 过期：依次降档、空 aid 重试。
-        val levels = linkedSetOf(level, "standard", "normal").toList()
+        // 原来的第三档 "normal" 经 qualityParam 会映射成和 standard 同样的 128，纯属重复请求，去掉。
+        val levels = linkedSetOf(level, "higher", "standard").toList()
         for (tryAid in listOf(aid, "").distinct()) {
             for (lv in levels) {
-                requestSongUrl(hash, tryAid, lv)?.let { return it }
+                val stream = requestSongUrl(hash, tryAid, lv)
+                if (stream != null) {
+                    if (lv != level) Log.i(TAG, "酷狗降档取源: $level -> $lv, hash=$hash")
+                    return stream
+                }
+            }
+        }
+        Log.w(TAG, "酷狗所有档位均无音源: hash=$hash, aid=$aid, level=$level")
+        // 兜底：老 /song/url 全失败时再试新版取源接口（md3Music 上游同款路由），
+        // 参数保持一致；部分版权/音源域只在新接口放行。仍失败才返回 null。
+        for (tryAid in listOf(aid, "").distinct()) {
+            for (lv in linkedSetOf(level, "standard")) {
+                val stream = requestSongUrl(hash, tryAid, lv, path = "/song/url/new")
+                if (stream != null) {
+                    Log.i(TAG, "酷狗 /song/url/new 兜底成功: hash=$hash, level=$lv")
+                    return stream
+                }
             }
         }
         return null
     }
 
-    private suspend fun requestSongUrl(hash: String, albumAudioId: String, level: String): String? {
+    private suspend fun requestSongUrl(
+        hash: String,
+        albumAudioId: String,
+        level: String,
+        path: String = "/song/url",
+    ): KugouStream? {
         val json = get(
-            "/song/url",
+            path,
             mapOf(
                 "hash" to hash,
                 "album_audio_id" to albumAudioId,
@@ -417,9 +520,16 @@ class KugouApi(
             is String -> raw
             is JSONArray -> raw.optString(0)
             else -> ""
+        }.ifBlank {
+            // 新接口偶尔把地址放在 backup_url 数组里
+            when (val raw = data.opt("backup_url")) {
+                is String -> raw
+                is JSONArray -> raw.optString(0)
+                else -> ""
+            }
         }
         if (url.isBlank()) {
-            Log.w(TAG, "song/url 无可用地址: hash=$hash, fail=${data.opt("fail_process")}")
+            Log.w(TAG, "$path 无可用地址: hash=$hash, fail=${data.opt("fail_process")}")
             return null
         }
         // fail_process 含 buy、或文件过小，说明只拿到试听片段
@@ -427,11 +537,11 @@ class KugouApi(
         val trial = (fail != null && (0 until fail.length()).any { fail.optString(it) == "buy" }) ||
             data.optLong("fileSize", data.optLong("file_size", 0L)) in 1 until 200 * 1024
         if (trial) Log.w(TAG, "酷狗返回试听片段: hash=$hash")
-        return url
+        return KugouStream(url, trial, level)
     }
 
     /** Media3 的 ResolvingDataSource 是同步回调，这里提供阻塞入口（调用方已在 loader 线程）。 */
-    fun songUrlBlocking(hash: String, albumAudioId: String, level: String): String? =
+    fun songUrlBlocking(hash: String, albumAudioId: String, level: String): KugouStream? =
         kotlinx.coroutines.runBlocking { songUrl(hash, albumAudioId, level) }
 
     /**
@@ -447,8 +557,8 @@ class KugouApi(
             btm.m.auraplayer.playback.StreamQuality.STANDARD to ("MP3" to 128_000),
         )
         val available = candidates.mapNotNull { (quality, audio) ->
-            val url = requestSongUrl(hash, aid, quality.level) ?: requestSongUrl(hash, "", quality.level)
-            if (url.isNullOrBlank()) null else btm.m.auraplayer.playback.CloudQuality(
+            val stream = requestSongUrl(hash, aid, quality.level) ?: requestSongUrl(hash, "", quality.level)
+            if (stream == null) null else btm.m.auraplayer.playback.CloudQuality(
                 quality,
                 btm.m.auraplayer.playback.AudioDetails(audio.first, 0, 0, audio.second),
             )
@@ -1003,7 +1113,7 @@ class KugouApi(
      * 用 album_id 反查专辑曲目按 hash 回填——专辑接口的标题字段是完整的。
      */
     private suspend fun fillMissingTitles(items: List<KugouSong>): List<KugouSong> {
-        val missing = items.filter { it.title.isBlank() || it.title == "未知歌曲" }
+        val missing = items.filter { it.titleSuspect || it.title.isBlank() || it.title == "未知歌曲" }
         if (missing.isEmpty()) return items
         val albumIds = missing.mapNotNull { it.albumId.takeIf { id -> id.isNotBlank() && id != "0" } }
             .distinct().take(6)
@@ -1020,7 +1130,8 @@ class KugouApi(
     private suspend fun enrichTracks(items: List<KugouSong>): List<KugouSong> {
         val need = items.filter {
             it.durationMs <= 0L || it.albumAudioId.isBlank() || it.artwork.isBlank() ||
-                it.lyricRef.isBlank() || it.title.isBlank() || it.title == "未知歌曲" || it.artist == "未知歌手"
+                it.lyricRef.isBlank() || it.title.isBlank() || it.title == "未知歌曲" ||
+                it.artist == "未知歌手" || it.titleSuspect
         }
         if (need.isEmpty()) return items
         val details = songsDetails(need.map { it.hash })
@@ -1440,6 +1551,21 @@ class KugouApi(
                 else -> value.toString()
             }
             if (text.isNotBlank() && text != "null") return text
+        }
+        return null
+    }
+
+    /** 与 [firstNonBlank] 同样的取值规则，额外返回命中的键名，用来看标题是从哪一块捞到的。 */
+    private fun firstNonBlankKey(obj: JSONObject, keys: List<String>): Pair<String, String>? {
+        for (key in keys) {
+            val value = obj.opt(key) ?: continue
+            val text = when (value) {
+                is JSONArray -> (0 until value.length()).firstNotNullOfOrNull { i ->
+                    value.opt(i)?.toString()?.takeIf { it.isNotBlank() && it != "null" }
+                }.orEmpty()
+                else -> value.toString()
+            }
+            if (text.isNotBlank() && text != "null") return key to text
         }
         return null
     }

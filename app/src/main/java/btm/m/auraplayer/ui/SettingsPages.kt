@@ -981,7 +981,7 @@ private fun LazyListScope.neteaseCloudItems(
     val account = model.account
     if (account == null) item(key = "netease_official_login") {
         SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
-            Preference(tr("official_login", "网易云音乐官方登录"), tr("official_login_summary", "直接登录，无需配置服务器或 API 地址")) {
+            Preference(tr("official_login", "网易云音乐官方登录"), tr("official_login_summary", "支持扫码 / 手机号 / 密码，无需配置服务器或 API 地址")) {
                 state.launchOfficialLogin()
             }
             if (model.savedAccounts.isNotEmpty()) {
@@ -990,52 +990,72 @@ private fun LazyListScope.neteaseCloudItems(
         }
     }
     item(key = "netease_account_or_phone") {
-        if (account != null) Group(tr("account", "账号")) {
-            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Artwork(account.avatar, Modifier.size(60.dp), circular = true)
-                Column(Modifier.padding(start = 16.dp)) { Text(account.nickname); Text("UID ${account.userId}", style = MiuixTheme.textStyles.body2) }
-            }
-            Preference(tr("switch_user", "切换账号")) { open("switch_user") }
-        } else if (model.app.endpoint.isNotBlank()) Group(tr("phone_login", "手机号验证码登录")) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                AuraTextField(state.country, { state.country = it.filter(Char::isDigit).take(4) }, label = tr("country_code", "国际区号"), singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth())
-                AuraTextField(state.phone, { state.phone = it.filter(Char::isDigit).take(20) }, label = tr("phone", "手机号"), singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth())
-                GlassDialogButton({ model.sendCaptcha(state.phone, state.country) }, Modifier.fillMaxWidth(),
-                    enabled = model.smsRemaining == 0 && !model.cloudBusy && state.phone.length >= 5 && state.country.isNotBlank() && model.app.endpoint.isNotBlank()) {
-                    Text(if (model.smsRemaining > 0) "${model.smsRemaining}s" else tr("send_captcha", "获取验证码"))
+        var cookieImportOpen by remember { mutableStateOf(false) }
+        if (account != null) {
+            Group(tr("account", "账号")) {
+                Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Artwork(account.avatar, Modifier.size(60.dp), circular = true)
+                    Column(Modifier.padding(start = 16.dp)) { Text(account.nickname); Text("UID ${account.userId}", style = MiuixTheme.textStyles.body2) }
                 }
-                AuraTextField(state.captcha, { state.captcha = it.filter(Char::isDigit).take(8) }, label = tr("captcha", "验证码"), singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.fillMaxWidth())
-                GlassDialogButton({ model.login(state.phone, state.country, state.captcha); state.captcha = "" }, Modifier.fillMaxWidth(),
-                    enabled = !model.cloudBusy && state.phone.length >= 5 && state.captcha.length >= 4 && state.country.isNotBlank() && model.app.endpoint.isNotBlank(),
-                    colors = ButtonDefaults.buttonColorsPrimary()) { Text(if (model.cloudBusy) tr("connecting", "正在连接…") else tr("login", "登录")) }
+                Preference(tr("switch_user", "切换账号")) { open("switch_user") }
+            }
+        } else {
+            if (model.app.endpoint.isNotBlank()) {
+                Group(tr("phone_login", "手机号验证码登录")) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        AuraTextField(state.country, { state.country = it.filter(Char::isDigit).take(4) }, label = tr("country_code", "国际区号"), singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth())
+                        AuraTextField(state.phone, { state.phone = it.filter(Char::isDigit).take(20) }, label = tr("phone", "手机号"), singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth())
+                        GlassDialogButton({ model.sendCaptcha(state.phone, state.country) }, Modifier.fillMaxWidth(),
+                            enabled = model.smsRemaining == 0 && !model.cloudBusy && state.phone.length >= 5 && state.country.isNotBlank() && model.app.endpoint.isNotBlank()) {
+                            Text(if (model.smsRemaining > 0) "${model.smsRemaining}s" else tr("send_captcha", "获取验证码"))
+                        }
+                        AuraTextField(state.captcha, { state.captcha = it.filter(Char::isDigit).take(8) }, label = tr("captcha", "验证码"), singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.fillMaxWidth())
+                        GlassDialogButton({ model.login(state.phone, state.country, state.captcha); state.captcha = "" }, Modifier.fillMaxWidth(),
+                            enabled = !model.cloudBusy && state.phone.length >= 5 && state.captcha.length >= 4 && state.country.isNotBlank() && model.app.endpoint.isNotBlank(),
+                            colors = ButtonDefaults.buttonColorsPrimary()) { Text(if (model.cloudBusy) tr("connecting", "正在连接…") else tr("login", "登录")) }
+                    }
+                }
+            }
+            // 登录页打不开（风控、网络受限）时的兜底：直接粘贴浏览器里的 Cookie。
+            SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
+                Preference(
+                    tr("import_cookie", "手动导入 Cookie（高级）"),
+                    tr("import_cookie_summary", "登录页打不开或反复风控时，从浏览器复制 Cookie 粘贴进来"),
+                ) { cookieImportOpen = true }
+            }
+        }
+        if (cookieImportOpen) {
+            var text by remember { mutableStateOf("") }
+            WindowDialog(
+                true,
+                title = tr("import_cookie", "手动导入 Cookie（高级）"),
+                summary = tr("import_cookie_hint", "需要包含 MUSIC_U；多条 Cookie 用分号分隔"),
+                onDismissRequest = { cookieImportOpen = false },
+            ) {
+                AuraTextField(text, { text = it }, label = "Cookie", modifier = Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    GlassDialogButton({ cookieImportOpen = false }, Modifier.weight(1f)) { Text(tr("cancel", "取消")) }
+                    GlassDialogButton(
+                        onClick = {
+                            if (text.isNotBlank()) model.completeOfficialLogin(text.trim())
+                            cookieImportOpen = false
+                        },
+                        modifier = Modifier.weight(1f),
+                        enabled = text.isNotBlank() && !model.cloudBusy,
+                        colors = ButtonDefaults.buttonColorsPrimary(),
+                    ) { Text(tr("save", "保存")) }
+                }
             }
         }
     }
     item(key = "netease_features") {
         SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
-            val neteaseQualityOptions = listOf(
-                btm.m.auraplayer.playback.StreamQuality.STANDARD,
-                btm.m.auraplayer.playback.StreamQuality.HIGHER,
-                btm.m.auraplayer.playback.StreamQuality.HIGH,
-                btm.m.auraplayer.playback.StreamQuality.LOSSLESS,
-                btm.m.auraplayer.playback.StreamQuality.SPATIAL,
-                btm.m.auraplayer.playback.StreamQuality.SURROUND,
-                btm.m.auraplayer.playback.StreamQuality.VIVID,
-                btm.m.auraplayer.playback.StreamQuality.MASTER,
-            )
-            val neteaseQualityLabels = listOf(
-                tr("quality_standard", "标准"),
-                tr("quality_higher", "较高"),
-                tr("quality_high", "极高"),
-                tr("quality_lossless", "无损"),
-                tr("quality_spatial", "高清臻音"),
-                tr("quality_surround", "沉浸环绕声"),
-                tr("quality_vivid", "臻音全景声"),
-                tr("quality_master", "超清母带"),
-            )
+            // 与播放页「选择音质」共用同一份目录，顺序和文案都不再各写一套。
+            val neteaseQualityOptions = btm.m.auraplayer.ui.player.neteaseQualityCatalog()
+            val neteaseQualityLabels = neteaseQualityOptions.map { btm.m.auraplayer.ui.player.qualityName(it) }
             GlassDropdownPreference(
                 title = tr("default_playback_quality", "默认播放音质"),
                 items = neteaseQualityLabels,
@@ -1108,11 +1128,41 @@ private fun LazyListScope.qqCloudItems(
 ) {
     val qqAccount = model.qqAccount
     if (qqAccount == null) item(key = "qq_official_login") {
+        var cookieImportOpen by remember { mutableStateOf(false) }
         SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
-            Preference(tr("qq_official_login", "QQ音乐官方登录"), tr("qq_official_login_summary", "直接登录，无需配置服务器或 API 地址")) {
+            Preference(tr("qq_official_login", "QQ音乐官方登录"), tr("qq_official_login_summary", "支持扫码 / QQ 账号密码，无需配置服务器或 API 地址")) {
                 state.launchOfficialLogin(false)
             }
             if (model.savedQqAccounts.isNotEmpty()) Preference(tr("switch_user", "切换账号")) { open("qq_switch_user") }
+        }
+        SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
+            Preference(
+                tr("import_cookie", "手动导入 Cookie（高级）"),
+                tr("import_cookie_summary", "登录页打不开或反复风控时，从浏览器复制 Cookie 粘贴进来"),
+            ) { cookieImportOpen = true }
+        }
+        if (cookieImportOpen) {
+            var text by remember { mutableStateOf("") }
+            WindowDialog(
+                true,
+                title = tr("import_cookie", "手动导入 Cookie（高级）"),
+                summary = tr("import_qq_cookie_hint", "需要包含 uin 与 qqmusic_key/qm_keyst；多条 Cookie 用分号分隔"),
+                onDismissRequest = { cookieImportOpen = false },
+            ) {
+                AuraTextField(text, { text = it }, label = "Cookie", modifier = Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    GlassDialogButton({ cookieImportOpen = false }, Modifier.weight(1f)) { Text(tr("cancel", "取消")) }
+                    GlassDialogButton(
+                        onClick = {
+                            if (text.isNotBlank()) model.completeQqOfficialLogin(text.trim())
+                            cookieImportOpen = false
+                        },
+                        modifier = Modifier.weight(1f),
+                        enabled = text.isNotBlank() && !model.qqBusy,
+                        colors = ButtonDefaults.buttonColorsPrimary(),
+                    ) { Text(tr("save", "保存")) }
+                }
+            }
         }
     }
     if (qqAccount != null) item(key = "qq_account") {
@@ -1136,24 +1186,8 @@ private fun LazyListScope.qqCloudItems(
     }
     item(key = "qq_features") {
         SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
-            val qqQualityOptions = listOf(
-                btm.m.auraplayer.playback.StreamQuality.STANDARD,
-                btm.m.auraplayer.playback.StreamQuality.HIGH,
-                btm.m.auraplayer.playback.StreamQuality.LOSSLESS,
-                btm.m.auraplayer.playback.StreamQuality.HIRES,
-                btm.m.auraplayer.playback.StreamQuality.SPATIAL,
-                btm.m.auraplayer.playback.StreamQuality.VIVID,
-                btm.m.auraplayer.playback.StreamQuality.MASTER,
-            )
-            val qqQualityLabels = listOf(
-                tr("quality_standard", "标准"),
-                tr("qq_quality_high", "HQ 高品质"),
-                tr("qq_quality_lossless", "SQ 无损品质"),
-                tr("quality_hires", "Hi-Res"),
-                tr("qq_quality_spatial", "臻品音质"),
-                tr("qq_quality_vivid", "臻品全景声"),
-                tr("qq_quality_master", "臻品母带"),
-            )
+            val qqQualityOptions = btm.m.auraplayer.ui.player.qqQualityCatalog()
+            val qqQualityLabels = qqQualityOptions.map { btm.m.auraplayer.ui.player.qualityName(it, isQq = true) }
             GlassDropdownPreference(
                 title = tr("default_playback_quality", "默认播放音质"),
                 items = qqQualityLabels,

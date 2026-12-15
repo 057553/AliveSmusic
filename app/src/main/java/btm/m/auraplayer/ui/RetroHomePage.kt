@@ -55,6 +55,10 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import btm.m.auraplayer.AuraViewModel
+import btm.m.auraplayer.data.ArchivePeriod
+import btm.m.auraplayer.data.ListeningArchiveSnapshot
+import btm.m.auraplayer.data.ListeningProfileAggregator
+import btm.m.auraplayer.data.ListeningSource
 import btm.m.auraplayer.data.*
 import coil3.compose.AsyncImage
 import com.kyant.backdrop.Backdrop
@@ -272,6 +276,32 @@ internal fun HomePage(
     }
 }
 
+/** 首页欢迎卡右侧的本月听歌聚合（时长 + 热力图），口径与侧边栏/「我的」页一致。 */
+@Composable
+internal fun rememberHomeListeningSnapshot(model: AuraViewModel): ListeningArchiveSnapshot? {
+    val profileRev = model.app.listeningProfileStore.revision
+    val neteaseRev = model.app.neteaseListenStore.revision
+    val historyRev = model.history.revision
+    var snapshot by remember { mutableStateOf<ListeningArchiveSnapshot?>(null) }
+    LaunchedEffect(profileRev, neteaseRev, historyRev, model.songs.size, model.account?.userId) {
+        val userId = model.account?.userId ?: 0L
+        snapshot = withContext(Dispatchers.IO) {
+            ListeningProfileAggregator.aggregate(
+                profileRecords = model.app.listeningProfileStore.allRecords(),
+                neteaseRecords = model.app.neteaseListenStore.allForUser(userId),
+                localSongs = model.songs,
+                history = model.history,
+                period = ArchivePeriod.MONTH,
+                sources = ListeningSource.ALL_SET,
+                topSongsLimit = 0,
+                topAlbumsLimit = 0,
+                allTimeLabel = "",
+            )
+        }
+    }
+    return snapshot
+}
+
 @Composable
 internal fun HomeProfileHeader(
     avatarUri: String,
@@ -286,6 +316,8 @@ internal fun HomeProfileHeader(
     pullState: ImmersiveHomePullState? = null,
     /** 0 = 完全展开，1 = 已收进顶部小胶囊；只读不触发重组，交给 graphicsLayer 消费。 */
     collapseProgress: () -> Float = { 0f },
+    /** 本月听歌聚合；仅平板宽屏在用户行右侧展示时长+迷你热力图，null 不占位。 */
+    listening: ListeningArchiveSnapshot? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val motionInfo by produceState(MotionPhotoInfo(), bannerUri) {
@@ -324,6 +356,7 @@ internal fun HomeProfileHeader(
     )
     when (bannerStyle) {
         LocalBannerStyle.NONE -> HomeProfileRow(
+                    listening = listening,
             avatarUri = avatarUri,
             displayName = displayName,
             signature = signature,
@@ -364,6 +397,7 @@ internal fun HomeProfileHeader(
                         ),
                 )
                 HomeProfileRow(
+                    listening = listening,
                     avatarUri = avatarUri,
                     displayName = displayName,
                     signature = signature,
@@ -393,6 +427,7 @@ internal fun HomeProfileHeader(
                     modifier = Modifier.matchParentSize(),
                 )
                 HomeProfileRow(
+                    listening = listening,
                     avatarUri = avatarUri,
                     displayName = displayName,
                     signature = signature,
@@ -445,6 +480,7 @@ internal fun HomeProfileHeader(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                 ) {
                     HomeProfileRow(
+                    listening = listening,
                         avatarUri = avatarUri,
                         displayName = displayName,
                         signature = signature,
@@ -495,6 +531,7 @@ internal fun HomeProfileHeader(
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                 ) {
                     HomeProfileRow(
+                    listening = listening,
                         avatarUri = avatarUri,
                         displayName = displayName,
                         signature = signature,
@@ -550,6 +587,7 @@ internal fun HomeProfileHeader(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     HomeProfileRow(
+                    listening = listening,
                         avatarUri = avatarUri,
                         displayName = displayName,
                         signature = signature,
@@ -1033,6 +1071,7 @@ private fun HomeProfileRow(
     titleColor: Color = Color.Unspecified,
     subtitleColor: Color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
     avatarRingColor: Color = Color.Transparent,
+    listening: ListeningArchiveSnapshot? = null,
 ) {
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         Box(
@@ -1056,6 +1095,107 @@ private fun HomeProfileRow(
             }
             signature.takeIf { it.isNotBlank() }?.let {
                 Text(it, style = MiuixTheme.textStyles.body2, color = subtitleColor, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+            }
+        }
+        // 平板宽屏：右侧放本月听歌时长 + 迷你热力图（口径/配色参考听歌侧边栏），
+        // 填充横向留白，避免欢迎卡显得空高。
+        val stats = listening
+        if (stats != null && LocalAuraLayout.current.tablet) {
+            Spacer(Modifier.weight(1f))
+            val accent = if (titleColor != Color.Unspecified) titleColor else MiuixTheme.colorScheme.primary
+            val totalMin = (stats.totalDurationSec / 60L).toInt().coerceAtLeast(0)
+            val hours = totalMin / 60
+            val mins = totalMin % 60
+            val levels = remember(stats) {
+                val raw = stats.heatmapLevels
+                if (raw.size >= 30) raw.takeLast(30) else List(30 - raw.size) { 0 } + raw
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                // 30 天听歌热力条（单行），颜色随欢迎卡文字色自适应。
+                Column(
+                    modifier = Modifier.width(132.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            tr("sidebar_heatmap_title", "听歌热力图"),
+                            style = MiuixTheme.textStyles.footnote2,
+                            color = subtitleColor,
+                            maxLines = 1,
+                        )
+                        Text(
+                            tr("my_stats_this_month", "本月"),
+                            style = MiuixTheme.textStyles.footnote2,
+                            color = subtitleColor,
+                            maxLines = 1,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        levels.forEach { level ->
+                            val lvl = level.coerceIn(0, 4)
+                            val cellColor = if (lvl == 0) {
+                                subtitleColor.copy(alpha = 0.16f)
+                            } else {
+                                accent.copy(alpha = 0.22f + 0.19f * lvl)
+                            }
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(10.dp)
+                                    .clip(RoundedCornerShape(2.5.dp))
+                                    .background(cellColor),
+                            )
+                        }
+                    }
+                }
+                // 竖向分隔线
+                Box(
+                    Modifier
+                        .width(1.dp)
+                        .height(38.dp)
+                        .background(subtitleColor.copy(alpha = 0.22f)),
+                )
+                // 时长：小时 + 分钟，数字用等宽数字特性。
+                Row(verticalAlignment = Alignment.Bottom) {
+                    if (hours > 0) {
+                        Text(
+                            hours.toString(),
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = titleColor,
+                            maxLines = 1,
+                        )
+                        Text(
+                            tr("sidebar_unit_hours", "小时"),
+                            fontSize = 11.sp,
+                            color = subtitleColor,
+                            modifier = Modifier.padding(bottom = 4.dp, start = 2.dp, end = 6.dp),
+                        )
+                    }
+                    Text(
+                        if (hours == 0 && mins == 0 && stats.totalDurationSec > 0L) "<1" else mins.toString(),
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = titleColor,
+                        maxLines = 1,
+                    )
+                    Text(
+                        tr("sidebar_unit_minutes", "分钟"),
+                        fontSize = 11.sp,
+                        color = subtitleColor,
+                        modifier = Modifier.padding(bottom = 4.dp, start = 2.dp),
+                    )
+                }
             }
         }
     }

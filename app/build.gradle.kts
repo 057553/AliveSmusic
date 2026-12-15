@@ -41,11 +41,11 @@ android {
         }
     }
     defaultConfig {
-        applicationId = "btm.m.auraplayer"
+        applicationId = "btm.m.alivesmusic"
         minSdk = 33
         targetSdk = 37
-        versionCode = 2040300
-        versionName = "2.4.3"
+        versionCode = 2060000
+        versionName = "2.6.0"
         buildConfigField("String", "BUILD_DATE", "\"$buildDate\"")
         ndk {
             abiFilters += listOf("arm64-v8a")

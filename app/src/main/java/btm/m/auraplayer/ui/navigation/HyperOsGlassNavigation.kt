@@ -125,6 +125,17 @@ internal fun HyperOsGlassNavigation(
     backdrop: Backdrop?,
     accent: Color,
     modifier: Modifier = Modifier,
+    /**
+     * 图标额外旋转角度。平板 Rail 把整条底栏立起来 90°，图标在这里转 -90° 抵消，
+     * 屏幕上保持正向；滑块、拖拽、跟手光仍是同一份实现，不做任何简化。
+     */
+    iconRotation: Float = 0f,
+    /**
+     * 只画「图标 + 滑块」，不画底材。平板 Rail 用一层自己竖着画的玻璃当外壳，
+     * 里面的底栏要是再画一层玻璃，就会把外壳的采样（竖着的那块背景）盖掉，
+     * 露出旋转坐标系里错位的采样结果。
+     */
+    transparentSurface: Boolean = false,
     onSelect: (Int) -> Unit,
 ) {
     if (tabIds.isEmpty()) return
@@ -232,11 +243,23 @@ internal fun HyperOsGlassNavigation(
             modifier = Modifier.fillMaxWidth(),
             defaultWindowInsetsPadding = false,
             height = height,
-            material = GlassNavigationBarDefaults.material().translucentHyperGlass(recipe),
-            stroke = GlassNavigationBarDefaults.stroke().withNavigationHighlight(recipe),
+            material = if (transparentSurface) {
+                GlassNavigationBarDefaults.material().let { base ->
+                    base.copy(
+                        blurRadius = 0.dp,
+                        first = base.first.copy(color = Color.Transparent),
+                        second = base.second?.copy(color = Color.Transparent),
+                        third = base.third?.copy(color = Color.Transparent),
+                    )
+                }
+            } else {
+                GlassNavigationBarDefaults.material().translucentHyperGlass(recipe)
+            },
+            stroke = if (transparentSurface) null else GlassNavigationBarDefaults.stroke().withNavigationHighlight(recipe),
             selectedColor = Color.Transparent,
             unselectedColor = Color.Transparent,
-            shadow = GlassShadows.Float.takeIf { backdrop != null }?.withMaterialShadow(recipe.shadowScale()),
+            shadow = if (transparentSurface) null
+            else GlassShadows.Float.takeIf { backdrop != null }?.withMaterialShadow(recipe.shadowScale()),
         )
 
         // Restore the inner rim light that the Miuix bar does not know about.
@@ -322,7 +345,12 @@ internal fun HyperOsGlassNavigation(
                             Icon(
                                 auraTabImageVector(id),
                                 null,
-                                Modifier.size(GlassNavigationBarDefaults.IconSize),
+                                Modifier
+                                    .size(GlassNavigationBarDefaults.IconSize)
+                                    .then(
+                                        if (iconRotation == 0f) Modifier
+                                        else Modifier.graphicsLayer { rotationZ = iconRotation },
+                                    ),
                                 tint = tint,
                             )
                         }

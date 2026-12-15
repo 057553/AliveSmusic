@@ -41,6 +41,8 @@ internal sealed interface TapSeekAction {
     data object CancelledDoubleTap : TapSeekAction
     data class SeekNow(val targetMs: Long) : TapSeekAction
     data class ScheduleSeek(val targetMs: Long, val delayMs: Long, val generation: Int) : TapSeekAction
+    /** 双击跳转模式下第一击：只记录待跳转行，等第二击窗口。 */
+    data object AwaitSecondTap : TapSeekAction
 }
 
 /**
@@ -49,6 +51,10 @@ internal sealed interface TapSeekAction {
  */
 internal class LyricTapSeekGuard {
     var delayMs: Long = 0L
+    /** 双击跳转：第一击只登记目标行，窗口内第二击才 seek；单击不跳转。 */
+    var doubleTapSeek: Boolean = false
+    /** 双击判定窗口，与 delayMs 解耦，避免复用后端的防误触延时。 */
+    var doubleTapWindowMs: Long = 320L
     private var pendingTargetMs: Long? = null
     private var lastTapUpAtMs: Long = -1L
     private var suppressCurrentTouch = false
@@ -58,6 +64,12 @@ internal class LyricTapSeekGuard {
         get() = pendingTargetMs != null
 
     fun onTouchDown(atMs: Long): Boolean {
+        if (doubleTapSeek) {
+            val withinWindow = lastTapUpAtMs >= 0L && (atMs - lastTapUpAtMs) in 0L..doubleTapWindowMs
+            suppressCurrentTouch = pendingTargetMs != null || withinWindow
+            if (suppressCurrentTouch) lastTapUpAtMs = atMs
+            return suppressCurrentTouch
+        }
         if (delayMs <= 0L) {
             suppressCurrentTouch = false
             return false
@@ -77,6 +89,20 @@ internal class LyricTapSeekGuard {
     }
 
     fun onTouchTapUp(targetMs: Long?, atMs: Long): TapSeekAction {
+        if (doubleTapSeek) {
+            if (suppressCurrentTouch) {
+                val target = pendingTargetMs ?: targetMs
+                suppressCurrentTouch = false
+                lastTapUpAtMs = -1L
+                pendingTargetMs = null
+                generation++
+                return if (target != null) TapSeekAction.SeekNow(target) else TapSeekAction.None
+            }
+            lastTapUpAtMs = atMs
+            pendingTargetMs = targetMs
+            generation++
+            return if (targetMs != null) TapSeekAction.AwaitSecondTap else TapSeekAction.None
+        }
         if (delayMs <= 0L) {
             suppressCurrentTouch = false
             return if (targetMs != null) TapSeekAction.SeekNow(targetMs) else TapSeekAction.None
@@ -97,6 +123,18 @@ internal class LyricTapSeekGuard {
 
     fun onTouchDragOrCancel() {
         suppressCurrentTouch = false
+    }
+
+    val currentGeneration: Int
+        get() = generation
+
+    /** 双击窗口过期：丢弃第一击的待跳转行。 */
+    fun discardIfGeneration(gen: Int) {
+        if (gen != generation) return
+        if (pendingTargetMs == null) return
+        pendingTargetMs = null
+        lastTapUpAtMs = -1L
+        generation++
     }
 
     fun consumeScheduled(gen: Int): Long? {
@@ -264,6 +302,13 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
 
     private val tapSeekGuard = LyricTapSeekGuard()
     private var pendingSeekRunnable: Runnable? = null
+    /** 双击跳转歌词：单击只高亮不跳转，窗口内第二击才 seek。 */
+    var doubleTapSeek: Boolean = false
+        set(value) {
+            field = value
+            tapSeekGuard.doubleTapSeek = value
+            if (!value) cancelPendingSeek()
+        }
     var tapSeekDelayMs: Long = 0L
         set(value) {
             val clamped = value.coerceAtLeast(0L)
@@ -964,6 +1009,18 @@ class PlayerLyricView(context: Context, uiScale: Float = 1f) : View(context) {
                             }
                             pendingSeekRunnable = runnable
                             longPressHandler.postDelayed(runnable, action.delayMs)
+                        }
+                        TapSeekAction.AwaitSecondTap -> {
+                            // 第一击只登记，等第二击；窗口过期自动丢弃，不跳转。
+                            pendingSeekRunnable?.let { longPressHandler.removeCallbacks(it) }
+                            val gen = tapSeekGuard.currentGeneration
+                            val runnable = Runnable {
+                                pendingSeekRunnable = null
+                                tapSeekGuard.discardIfGeneration(gen)
+                                invalidate()
+                            }
+                            pendingSeekRunnable = runnable
+                            longPressHandler.postDelayed(runnable, tapSeekGuard.doubleTapWindowMs)
                         }
                         TapSeekAction.CancelledDoubleTap -> {
                             if (manual == 0f) manualUntil = 0L

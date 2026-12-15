@@ -230,6 +230,11 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
                 SwitchPreference(tr("player_show_audio_info", "正在播放界面显示音频信息"), checked = state.showAudioInfo) { value -> store.update { it.copy(showAudioInfo = value) } }
                 SwitchPreference(tr("player_swipe_tracks", "左右滑动切歌"), checked = state.swipeTracks) { value -> store.update { it.copy(swipeTracks = value) } }
                 SwitchPreference(
+                    title = tr("player_single_tap_one_song", "歌单单击只播这一首"),
+                    summary = tr("player_single_tap_one_song_summary", "关闭时点击列表中的歌曲会把整个歌单加入播放队列"),
+                    checked = state.singleTapPlaysOnlySong,
+                ) { value -> store.update { it.copy(singleTapPlaysOnlySong = value) } }
+                SwitchPreference(
                     title = tr("player_lyric_size_in_more", "在「更多」中调整歌词大小"),
                     summary = tr("player_lyric_size_in_more_summary", "将歌词大小从歌词选项移到「更多」面板，以下拉菜单选择"),
                     checked = state.lyricSizeInMoreSheet,

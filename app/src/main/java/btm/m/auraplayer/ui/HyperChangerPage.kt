@@ -53,6 +53,7 @@ import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
 internal val LocalAuraCouiBackdrop = staticCompositionLocalOf<CouiBackdrop?> { null }
+internal val LocalRailContentInset = staticCompositionLocalOf { 0.dp }
 
 @Composable
 internal fun AppPage(
@@ -73,9 +74,13 @@ internal fun AppPage(
     header: @Composable () -> Unit = {},
     overlay: @Composable BoxScope.() -> Unit = {},
     coveredBlur: Dp = 0.dp,
+    // 只有首页要「内容可滑到悬浮导航栏下方」：它自己用 contentPadding 承担左避让。
+    // 其余页面继续由容器统一避让，避免整页内容顶到 Rail 底下。
+    bleedRailContent: Boolean = false,
     content: @Composable (PaddingValues, ScrollBehavior) -> Unit,
 ) {
     val scroll = MiuixScrollBehavior()
+    val railInset = LocalRailContentInset.current
     val uiStyle = LocalAppUiStyle.current
     val isOne = uiStyle == AppUiStyle.ONE
     val onePalette = if (isOne) rememberActiveOneUiPalette() else null
@@ -144,6 +149,7 @@ internal fun AppPage(
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .padding(start = railInset)
                         // 实心色块会在底边切出一条硬线；改为向下渐隐，横幅过渡才自然。
                         .background(
                             Brush.verticalGradient(
@@ -236,7 +242,7 @@ internal fun AppPage(
                 legacyBlurRadius = if (isOne) ONE_LEGACY_PROGRESSIVE_TOP_BAR_BLUR else LEGACY_PROGRESSIVE_TOP_BAR_BLUR,
                 legacyBackdrop = if (useLegacyTopBarBackdrop) pageBackground?.let { backdrop } else null,
             ) {
-                Column(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(start = railInset)) {
                     if (compactTopBar) {
                         val compactTitle = if (title.length > 26) title.take(26) + "…" else title
                         SmallTopAppBar(
@@ -325,7 +331,12 @@ internal fun AppPage(
             }
         ) {
             if (!useLegacyTopBarBackdrop) pageBackground?.invoke(this)
-            CompositionLocalProvider(LocalPageScroll provides scroll) { content(padding, scroll) }
+            Box(
+                if (bleedRailContent) Modifier.fillMaxSize()
+                else Modifier.fillMaxSize().padding(start = railInset),
+            ) {
+                CompositionLocalProvider(LocalPageScroll provides scroll) { content(padding, scroll) }
+            }
         }
     }
     overlay()

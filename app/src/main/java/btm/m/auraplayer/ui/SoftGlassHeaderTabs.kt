@@ -70,8 +70,9 @@ internal fun SoftGlassHeaderTabs(
     navigationStyle: String = "",
     material: NavigationMaterial? = null,
     forceSoft: Boolean = false,
+    pillInset: Dp? = null,
     onSelected: (Int) -> Unit,
-) = SoftGlassHeaderTabs(tabs, selected, 1f, navigationStyle = navigationStyle, material = material, forceSoft = forceSoft, onSelected = onSelected)
+) = SoftGlassHeaderTabs(tabs, selected, 1f, navigationStyle = navigationStyle, material = material, forceSoft = forceSoft, pillInset = pillInset, onSelected = onSelected)
 
 @Composable
 internal fun SoftGlassHeaderTabs(
@@ -83,6 +84,7 @@ internal fun SoftGlassHeaderTabs(
     navigationStyle: String = "",
     material: NavigationMaterial? = null,
     forceSoft: Boolean = false,
+    pillInset: Dp? = null,
     onSelected: (Int) -> Unit,
 ) {
     if (!forceSoft) {
@@ -161,7 +163,8 @@ internal fun SoftGlassHeaderTabs(
         )
     } else Modifier.background(if (!advancedMaterial) surfaceTint.copy(alpha = 1f) else surfaceTint, shape)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val tabsWidth = ((maxWidth - LocalAuraLayout.current.pageMargin * 2).coerceAtLeast(0.dp) * widthScale).coerceAtMost(maxWidth) * finalWidthScale
+        val inset = pillInset ?: LocalAuraLayout.current.pageMargin
+        val tabsWidth = ((maxWidth - inset * 2).coerceAtLeast(0.dp) * widthScale).coerceAtMost(maxWidth) * finalWidthScale
         BoxWithConstraints(Modifier.align(Alignment.Center).width(tabsWidth).padding(vertical = 8.dp)) {
         val softShadow = if (forceSoft) {
             Modifier.materialSurfaceShadow(

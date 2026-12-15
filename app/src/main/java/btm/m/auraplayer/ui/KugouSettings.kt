@@ -19,7 +19,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.data.HomeBannerTarget
-import btm.m.auraplayer.playback.StreamQuality
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -105,14 +104,11 @@ internal fun LazyListScope.kugouCloudItems(model: AuraViewModel, open: (String) 
     }
     item(key = "kugou_features") {
         SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
-            val options = listOf(StreamQuality.STANDARD, StreamQuality.HIGH, StreamQuality.LOSSLESS)
+            val options = btm.m.auraplayer.ui.player.kugouQualityCatalog()
+            val labels = options.map { btm.m.auraplayer.ui.player.qualityName(it, isKugou = true) }
             GlassDropdownPreference(
                 title = tr("default_playback_quality", "默认播放音质"),
-                items = listOf(
-                    tr("quality_standard", "标准"),
-                    tr("qq_quality_high", "HQ 高品质"),
-                    tr("kugou_quality_lossless", "无损 FLAC"),
-                ),
+                items = labels,
                 selectedIndex = options.indexOf(model.kugouQuality).coerceAtLeast(0),
                 backdrop = LocalToolbarBackdrop.current,
             ) { index -> model.changeKugouQuality(options[index]) }

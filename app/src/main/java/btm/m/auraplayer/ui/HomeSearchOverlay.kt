@@ -18,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -142,6 +143,7 @@ internal fun HomeSearchOverlay(
     onDismiss: () -> Unit,
     onClosed: () -> Unit,
     onProgress: (Float) -> Unit,
+    railInset: Dp = 0.dp,
 ) {
     val motion = remember { Animatable(0f) }
     val latestOnClosed by rememberUpdatedState(onClosed)
@@ -180,25 +182,57 @@ internal fun HomeSearchOverlay(
             .semantics { paneTitle = searchTitle },
     ) {
         val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val fieldTop = topInset + 64.dp
         val filterRows = (if (showScopeTabs) 1 else 0) + (if (showCategoryTabs) 1 else 0)
+        val hasFilters = filterContent != null && filterRows > 0
+        val auraLayout = LocalAuraLayout.current
+        // 平板宽横屏：第一行「搜索框 + 取消」，第二行筛选条；三者（含结果列表）统一宽度对齐。
+        val inlineFilters = hasFilters && auraLayout.tablet && auraLayout.landscape && maxWidth >= 820.dp
+        val fieldTop = if (inlineFilters) topInset + 10.dp else topInset + 64.dp
         val filtersHeight = when {
-            filterContent == null || filterRows == 0 -> 0.dp
+            !hasFilters -> 0.dp
+            inlineFilters -> 56.dp
             filterRows == 1 -> 58.dp
             else -> 116.dp
         }
-        val resultsTop = fieldTop + 76.dp + filtersHeight
+        // 平板上筛选条独占一行，结果列表从「搜索框行 + 间距 + 筛选行 + 间距」之后开始。
+        val resultsTop = if (inlineFilters) fieldTop + 56.dp + 8.dp + filtersHeight + 12.dp
+        else fieldTop + 76.dp + filtersHeight
         val resultsFadeEnd = resultsTop - 4.dp
         val source = anchorInWindow.translate(-origin)
         val buttonSize = with(density) { source.minDimension.toDp() }
         // 「取消」停在搜索框右侧的右上角：搜索框让出按钮宽度，两者同一行。
         val fieldMargin = 16.dp
         val buttonGap = 8.dp
-        val fieldWidth = minOf(maxWidth - fieldMargin * 2 - buttonSize - buttonGap, 560.dp)
-        val fieldLeft = maxWidth - fieldMargin - buttonSize - buttonGap - fieldWidth
-        val targetLeft = fieldLeft + fieldWidth + buttonGap
+        val contentStart = railInset + fieldMargin
+        val availableWidth = maxWidth - contentStart - fieldMargin
+        val rowWidth = if (inlineFilters) minOf(availableWidth, 1080.dp) else minOf(availableWidth, 720.dp)
         val fieldHeight = 56.dp
+        val targetLeft: Dp
+        val fieldLeft: Dp
+        val fieldWidth: Dp
+        val filterLeft: Dp
+        val filterWidth: Dp
+        if (inlineFilters) {
+            // 第一行整行宽 rowWidth；搜索框占满除取消钮外的部分，取消钮贴右缘。
+            // 筛选条与结果列表都直接用 rowWidth，三者左右边缘完全对齐。
+            targetLeft = contentStart + rowWidth - buttonSize
+            fieldLeft = contentStart
+            fieldWidth = (rowWidth - buttonSize - buttonGap).coerceAtLeast(120.dp)
+            filterLeft = contentStart
+            filterWidth = rowWidth
+        } else {
+            // 手机端保持原有布局：搜索框贴右、上限 560dp，取消钮紧跟其右，不受平板单行改造影响。
+            fieldWidth = minOf(maxWidth - fieldMargin * 2 - buttonSize - buttonGap, 560.dp)
+            fieldLeft = maxWidth - fieldMargin - buttonSize - buttonGap - fieldWidth
+            targetLeft = fieldLeft + fieldWidth + buttonGap
+            filterLeft = 0.dp
+            filterWidth = maxWidth
+        }
+        val filterTop = if (inlineFilters) fieldTop + 56.dp + 8.dp else fieldTop + 64.dp
         val targetTop = fieldTop + (fieldHeight - buttonSize) / 2
+        // 结果列表在单行模式下与整行（含筛选区）左对齐，宽度用满，避免右列溢出屏幕。
+        val listLeft = if (inlineFilters) contentStart else fieldLeft
+        val listWidth = rowWidth
         val sourceLeft = with(density) { source.center.x.toDp() } - buttonSize / 2
         val sourceTop = with(density) { source.center.y.toDp() } - buttonSize / 2
         Box(Modifier.fillMaxSize()
@@ -247,11 +281,14 @@ internal fun HomeSearchOverlay(
                 }, label = "searchResults",
             ) { snapshot ->
                 val listState = rememberLazyListState()
+                val resultColumns = if (LocalAuraLayout.current.tablet) 2 else 1
                 LazyColumn(
                     Modifier.fillMaxSize().imePadding(),
                     state = listState,
                     userScrollEnabled = expanded && contentAlpha > .98f,
-                    contentPadding = PaddingValues(start = fieldLeft, end = fieldLeft,
+                    contentPadding = if (inlineFilters) PaddingValues(start = contentStart, end = fieldMargin,
+                        top = resultsTop, bottom = 144.dp)
+                    else PaddingValues(start = fieldLeft, end = fieldLeft,
                         top = resultsTop, bottom = 144.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -299,13 +336,30 @@ internal fun HomeSearchOverlay(
                                 }
                             }
                         }
-                    } else if (!snapshot.searching) items(snapshot.results, key = { it.key }) { result ->
-                        SearchGlassCard(base, navigationStyle, material, dark, colorStyle, plain = true) {
-                            SearchResultPreference(
-                                result = result,
-                                enabled = interactionEnabled && (enabled || !result.requiresService) && expanded && contentAlpha > .98f && snapshot.query == query,
-                                onClick = result.onClick,
-                            )
+                    } else if (!snapshot.searching) {
+                        // 平板宽屏：搜索结果两列；手机仍单列。
+                        val resultRows = snapshot.results.chunked(resultColumns)
+                        itemsIndexed(
+                            resultRows,
+                            key = { _, row -> row.joinToString("|") { it.key } },
+                        ) { _, row ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                row.forEach { result ->
+                                    Box(Modifier.weight(1f)) {
+                                        SearchGlassCard(base, navigationStyle, material, dark, colorStyle, plain = true) {
+                                            SearchResultPreference(
+                                                result = result,
+                                                enabled = interactionEnabled && (enabled || !result.requiresService) && expanded && contentAlpha > .98f && snapshot.query == query,
+                                                onClick = result.onClick,
+                                            )
+                                        }
+                                    }
+                                }
+                                repeat(resultColumns - row.size) { Spacer(Modifier.weight(1f)) }
+                            }
                         }
                     }
                 }
@@ -348,11 +402,13 @@ internal fun HomeSearchOverlay(
                     ),
             )
         }
-        Text(searchTitle,
-            modifier = Modifier.offset(y = topInset + 12.dp).fillMaxWidth().height(40.dp)
-                .searchContentMotion(contentAlpha).wrapContentSize(Alignment.Center),
-            style = MiuixTheme.textStyles.title3, color = MiuixTheme.colorScheme.onSurface,
-        )
+        if (!inlineFilters) {
+            Text(searchTitle,
+                modifier = Modifier.offset(y = topInset + 12.dp).fillMaxWidth().height(40.dp)
+                    .searchContentMotion(contentAlpha).wrapContentSize(Alignment.Center),
+                style = MiuixTheme.textStyles.title3, color = MiuixTheme.colorScheme.onSurface,
+            )
+        }
         NavigationAppSearchField(
             query = query, onQueryChange = onQueryChange,
             modifier = Modifier.offset(fieldLeft, fieldTop).width(fieldWidth)
@@ -363,7 +419,14 @@ internal fun HomeSearchOverlay(
             enabled = interactionEnabled && expanded && progress > .96f,
             onSubmit = onSubmitQuery,
         )
-        if (filterContent != null && filterRows > 0) Box(Modifier.offset(y = fieldTop + 64.dp).fillMaxWidth().searchContentMotion(contentAlpha)) {
+        if (hasFilters) Box(
+            Modifier.then(
+                if (inlineFilters) Modifier.offset(x = 0.dp, y = filterTop).fillMaxWidth()
+                    .padding(start = filterLeft, end = fieldMargin).height(fieldHeight)
+                else Modifier.offset(y = filterTop).fillMaxWidth(),
+            ).searchContentMotion(contentAlpha),
+            contentAlignment = if (inlineFilters) Alignment.CenterStart else Alignment.TopStart,
+        ) {
             CompositionLocalProvider(LocalToolbarBackdrop provides foregroundBackdrop) { filterContent() }
         }
         // One fixed circle moves between the two anchors; it never stretches or fuses.
@@ -527,6 +590,8 @@ private fun SearchResultPreference(result: HomeSearchResult, enabled: Boolean, o
                     result.title,
                     style = MiuixTheme.textStyles.body1,
                     color = colors.onSurface.copy(alpha = if (enabled) 1f else .38f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (result.description.isNotBlank() || result.showVipBadge) {
                     Row(

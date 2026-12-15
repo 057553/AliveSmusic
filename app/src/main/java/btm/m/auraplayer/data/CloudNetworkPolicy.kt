@@ -47,10 +47,14 @@ object CloudHttpClient {
             .addInterceptor { chain ->
                 val request = chain.request()
                 val host = request.url.host.lowercase()
-                if (host.contains("kugou.com") || host.contains("kugou.net")) {
+                // 概念版的音频 CDN 会落到 kuwo 域，播放请求又是全局带网易云 Referer 发出去的，
+                // 这类地址不改请求头就会被 CDN 拒掉，表现为「部分歌曲播放失败」。
+                val kugouFamily = host.contains("kugou.com") || host.contains("kugou.net") ||
+                    host.contains("kuwo.cn") || host.contains("kugou.cn")
+                if (kugouFamily) {
                     chain.proceed(
                         request.newBuilder()
-                            .header("Referer", "https://www.kugou.com/")
+                            .header("Referer", if (host.contains("kuwo")) "https://www.kuwo.cn/" else "https://www.kugou.com/")
                             .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
                             .build(),
                     )

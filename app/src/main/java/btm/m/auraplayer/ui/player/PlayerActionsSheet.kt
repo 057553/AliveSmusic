@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.*
 import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.AuraApplication
 import btm.m.auraplayer.data.creditedArtists
+import btm.m.auraplayer.data.isKugou
 import btm.m.auraplayer.data.isQq
 import btm.m.auraplayer.data.netease
 import btm.m.auraplayer.lyrics.LyricSize
@@ -138,13 +139,13 @@ internal fun PlayerActionsSheet(
                     }
                     val current = model.streamInfo?.let { stream -> levels.firstOrNull { it.quality.level == stream.level } }
                         ?: levels.firstOrNull { it.quality == model.quality }
-                    val summary = current?.let { cloudQualityText(it, model.streamInfo?.takeIf { s -> s.level == it.quality.level }, model.audioFormat, song.isQq) }
-                        ?: model.streamInfo?.let { stream -> StreamQuality.entries.firstOrNull { it.level == stream.level }?.let { cloudQualityText(CloudQuality(it, AudioDetails()), stream, model.audioFormat, song.isQq) } }
-                        ?: if (model.qualityLoading) tr("loading", "加载中…") else qualityName(model.quality, song.isQq)
+                    val summary = current?.let { cloudQualityText(it, model.streamInfo?.takeIf { s -> s.level == it.quality.level }, model.audioFormat, song.isQq, song.isKugou) }
+                        ?: model.streamInfo?.let { stream -> StreamQuality.entries.firstOrNull { it.level == stream.level }?.let { cloudQualityText(CloudQuality(it, AudioDetails()), stream, model.audioFormat, song.isQq, song.isKugou) } }
+                        ?: if (model.qualityLoading) tr("loading", "加载中…") else qualityName(model.quality, song.isQq, song.isKugou)
                     SheetDropdown(MiuixIcons.Symbol.AppRecording.toImageVector(), tr("select_quality", "选择音质"), summary, menuBackdrop,
                         DropdownEntry(buildList {
                             if (model.qualityError) add(DropdownItem(tr("quality_retry", "获取音质失败，点击重试"), onClick = model::refreshQualities))
-                            addAll(qualityDropdownItems(levels, current?.quality ?: model.quality, { cloudQualityText(it, isQq = song.isQq) }) { model.selectQuality(it.quality) })
+                            addAll(qualityDropdownItems(levels, current?.quality ?: model.quality, { cloudQualityText(it, isQq = song.isQq, isKugou = song.isKugou) }) { model.selectQuality(it.quality) })
                             if (isEmpty()) add(DropdownItem(if (model.qualityLoading) tr("loading", "加载中…") else tr("quality_unavailable", "此歌曲暂无可用音质"), enabled = false))
                         }), expressive = effectiveExpressive, position = if (song.netease) SheetItemPosition.MIDDLE else SheetItemPosition.TOP)
                 }
@@ -276,16 +277,16 @@ internal fun qualityDropdownItems(
     selected: StreamQuality,
     label: (CloudQuality) -> String,
     onSelected: (CloudQuality) -> Unit,
-): List<DropdownItem> = levels.map { level ->
+): List<DropdownItem> = canonicalQualityOrder(levels).map { level ->
     DropdownItem(label(level), selected = level.quality == selected, onClick = { onSelected(level) })
 }
 
-internal fun cloudQualityText(value: CloudQuality, stream: StreamInfo? = null, format: androidx.media3.common.Format? = null, isQq: Boolean = false): String {
+internal fun cloudQualityText(value: CloudQuality, stream: StreamInfo? = null, format: androidx.media3.common.Format? = null, isQq: Boolean = false, isKugou: Boolean = false): String {
     var audio = value.audio
     if (stream != null) audio = audio.copy(codec = stream.codec.ifBlank { audio.codec }, sampleRate = stream.sampleRate.takeIf { it > 0 } ?: audio.sampleRate,
         bitrate = stream.bitrate.takeIf { it > 0 } ?: audio.bitrate, bits = stream.bits.takeIf { it > 0 } ?: audio.bits).withFormat(format)
     return buildList {
-        add(qualityName(value.quality, isQq)); if (audio.codec.isNotBlank()) add(audio.codec.uppercase())
+        add(qualityName(value.quality, isQq, isKugou)); if (audio.codec.isNotBlank()) add(audio.codec.uppercase())
         val specs = buildList {
             if (audio.sampleRate > 0) add("${java.text.DecimalFormat("0.###").format(audio.sampleRate / 1000.0)} ${tr("khz", "kHz")}")
             if (audio.bits > 0) add("${audio.bits}-${tr("bit", "bit")}")
@@ -299,7 +300,7 @@ internal fun cloudDownloadText(value: CloudQuality, song: btm.m.auraplayer.data.
     val bytes = if (value.audio.bitrate > 0 && song.duration > 0)
         value.audio.bitrate.toLong() * song.duration / 1000L / 8L else 0L
     val size = if (bytes > 0) String.format(Locale.US, "%.1f MB", bytes / (1024f * 1024f)) else "—"
-    return "${qualityName(value.quality)} · $size"
+    return "${qualityName(value.quality, song.isQq, song.isKugou)} · $size"
 }
 private fun timerText(ms: Long) = "${(ms + 999) / 60_000}:${((ms + 999) / 1000 % 60).toString().padStart(2, '0')}"
 private fun speedText(speed: Float) = speed.toString().removeSuffix(".0") + "×"

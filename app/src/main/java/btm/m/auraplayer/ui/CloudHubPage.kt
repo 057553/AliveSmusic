@@ -234,6 +234,7 @@ internal fun CloudHubPage(
                         vipInfo = model.cloudVipInfo,
                         showVipLevel = settings.cloudShowVipLevel,
                         modifier = Modifier.padding(horizontal = pageMargin),
+                        expired = model.neteaseSessionExpired,
                         onClick = login,
                     )
                 }
@@ -948,10 +949,11 @@ private fun FavoriteGrid(
     navigationStyle: String,
 ) {
     val dark = MiuixTheme.colorScheme.surface.luminance() < .5f
+    val columns = if (LocalAuraLayout.current.tablet) 3 else 2
     // Grid cards are many and recycled while scrolling; the static material
     // keeps the same sheen without a per-tile backdrop shader.
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        entries.chunked(2).forEach { row ->
+        entries.chunked(columns).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 row.forEach { entry ->
                     Column(
@@ -998,7 +1000,7 @@ private fun FavoriteGrid(
                         )
                     }
                 }
-                repeat(2 - row.size) { Spacer(Modifier.weight(1f)) }
+                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
@@ -1023,6 +1025,7 @@ private fun CloudAccountHeaderCard(
     vipInfo: CloudVipInfo,
     showVipLevel: Boolean,
     modifier: Modifier = Modifier,
+    expired: Boolean = false,
     onClick: () -> Unit,
 ) {
     SeamlessCard(modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
@@ -1052,6 +1055,15 @@ private fun CloudAccountHeaderCard(
                         text = idLabel,
                         style = MiuixTheme.textStyles.body2,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (expired) {
+                    Text(
+                        text = tr("session_expired_relogin", "登录已失效，点此重新登录"),
+                        style = MiuixTheme.textStyles.body2,
+                        color = Color(0xFFE53935),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1491,6 +1503,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.qqSection(
             vipInfo = model.qqVipInfo,
             showVipLevel = showVipLevel,
             modifier = Modifier.padding(horizontal = pageMargin),
+            expired = model.qqSessionExpired,
             onClick = loginQq,
         )
     }
@@ -1774,6 +1787,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.neteaseFavoritesSecti
             vipInfo = model.cloudVipInfo,
             showVipLevel = settings.cloudShowVipLevel,
             modifier = Modifier.padding(horizontal = pageMargin),
+            expired = model.neteaseSessionExpired,
             onClick = login,
         )
     }
@@ -1844,6 +1858,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.qqFavoritesSection(
             vipInfo = model.qqVipInfo,
             showVipLevel = settings.cloudShowVipLevel,
             modifier = Modifier.padding(horizontal = pageMargin),
+            expired = model.qqSessionExpired,
             onClick = loginQq,
         )
     }
@@ -2092,7 +2107,8 @@ private fun PlaylistGrid(
     onClick: (CloudPlaylist) -> Unit,
     onLongClick: (CloudPlaylist) -> Unit = {},
 ) {
-    val columns = playlists.chunked(2)
+    val gridColumns = if (LocalAuraLayout.current.tablet) 3 else 2
+    val columns = playlists.chunked(gridColumns)
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         columns.forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2128,7 +2144,7 @@ private fun PlaylistGrid(
                         )
                     }
                 }
-                repeat(2 - row.size) { Spacer(Modifier.weight(1f)) }
+                repeat(gridColumns - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
@@ -2155,15 +2171,18 @@ internal fun SearchFilters(model: AuraViewModel, navigationStyle: String, enable
     val scope = if (model.searchCloud) SearchContentScope.CLOUD else SearchContentScope.LOCAL
     val types = searchConfig.categories(scope, settings.cloudSearchSource)
     val material = rememberModuleNavigationMaterial(navigationStyle)
-    Column {
-        if (showScopeTabs) SoftGlassHeaderTabs(
+    val inline = LocalAuraLayout.current.let { it.tablet && it.landscape }
+    val scopeTabs: @Composable () -> Unit = {
+        SoftGlassHeaderTabs(
             listOf(tr("local", "本地"), tr("cloud", "云端")),
             if (model.searchCloud) 1 else 0,
             navigationStyle = navigationStyle,
             material = material,
             forceSoft = true,
         ) { if (enabled) model.changeSearchScope(it == 1) }
-        if (showCategoryTabs) SoftGlassHeaderTabs(
+    }
+    val categoryTabs: @Composable () -> Unit = {
+        SoftGlassHeaderTabs(
             types.map { searchCategoryLabel(it) },
             types.indexOf(model.searchCategory).coerceAtLeast(0),
             widthScale = 1f,
@@ -2172,5 +2191,44 @@ internal fun SearchFilters(model: AuraViewModel, navigationStyle: String, enable
             material = material,
             forceSoft = true,
         ) { if (enabled) model.changeSearchCategory(types[it]) }
+    }
+    val scopeTabsFull: @Composable () -> Unit = {
+        SoftGlassHeaderTabs(
+            listOf(tr("local", "本地"), tr("cloud", "云端")),
+            if (model.searchCloud) 1 else 0,
+            navigationStyle = navigationStyle,
+            material = material,
+            forceSoft = true,
+            pillInset = 0.dp,
+        ) { if (enabled) model.changeSearchScope(it == 1) }
+    }
+    val categoryTabsFull: @Composable () -> Unit = {
+        SoftGlassHeaderTabs(
+            types.map { searchCategoryLabel(it) },
+            types.indexOf(model.searchCategory).coerceAtLeast(0),
+            widthScale = 1f,
+            scrollable = false,
+            navigationStyle = navigationStyle,
+            material = material,
+            forceSoft = true,
+            pillInset = 0.dp,
+        ) { if (enabled) model.changeSearchCategory(types[it]) }
+    }
+    if (inline) {
+        // 平板宽横屏：来源切换与分类筛选压成一行；胶囊不再让出 pageMargin，
+        // 让筛选条左右边缘与上方搜索行、下方结果列表严格对齐。
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (showScopeTabs) Box(Modifier.width(132.dp)) { scopeTabsFull() }
+            if (showCategoryTabs) Box(Modifier.weight(1f)) { categoryTabsFull() }
+        }
+    } else {
+        Column {
+            if (showScopeTabs) scopeTabs()
+            if (showCategoryTabs) categoryTabs()
+        }
     }
 }

@@ -14,10 +14,13 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.LinearLayout
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +29,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -48,6 +54,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import btm.m.auraplayer.AuraApplication
 import btm.m.auraplayer.data.QqSession
+import btm.m.auraplayer.data.WebViewCookies
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
@@ -296,8 +303,44 @@ class OfficialLoginActivity : ComponentActivity() {
         }
         webView = view
 
+        // 登录页是桌面版布局，手机上二维码和按钮都偏小；给一组不改变页面布局的缩放/刷新按钮，
+        // 再给 QQ 一个「我已登录」的兜底，避免页面跳走后检测不到登录态。
+        val footer = ComposeView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            setContent {
+                ProvideAuraAppTheme(
+                    settings = auraSettings,
+                    previewColor = app.settings.previewColor,
+                ) {
+                    val surface = MiuixTheme.colorScheme.surface
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(surface)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LoginToolButton(tr("zoom_out", "缩小")) { view.zoomOut() }
+                        LoginToolButton(tr("zoom_in", "放大")) { view.zoomIn() }
+                        LoginToolButton(tr("refresh", "刷新")) { view.reload() }
+                        Spacer(Modifier.weight(1f))
+                        if (isQq) {
+                            LoginToolButton(tr("login_done", "我已登录，返回"), primary = true) {
+                                completeManually()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         root.addView(header)
         root.addView(view)
+        root.addView(footer)
         setContentView(root)
 
         fun loadLogin() {
@@ -305,11 +348,26 @@ class OfficialLoginActivity : ComponentActivity() {
         }
         val clearCookies = intent.getBooleanExtra(EXTRA_CLEAR_COOKIES, false)
         if (clearCookies) {
-            CookieManager.getInstance().removeAllCookies {
-                mainHandler.post {
-                    if (!isFinishing && !isDestroyed) loadLogin()
+            // 只清当前音源，另一个音源的网页登录态保留下来（以前这里会 removeAllCookies）。
+            WebViewCookies.clear(if (isQq) "qq" else "netease")
+            mainHandler.postDelayed({
+                if (isFinishing || isDestroyed) return@postDelayed
+                val stillLoggedIn = if (isQq) {
+                    QqSession(collectQqCookie()).hasCredentials
+                } else {
+                    collectNeteaseCookie().split(';').any { it.trim().startsWith("MUSIC_U=") }
                 }
-            }
+                if (stillLoggedIn) {
+                    // 少数机型上按域名清不掉（HttpOnly 等），退回全清保证能换来新账号。
+                    CookieManager.getInstance().removeAllCookies {
+                        mainHandler.post {
+                            if (!isFinishing && !isDestroyed) loadLogin()
+                        }
+                    }
+                } else {
+                    loadLogin()
+                }
+            }, 200L)
         } else {
             loadLogin()
         }
@@ -327,32 +385,52 @@ class OfficialLoginActivity : ComponentActivity() {
     private fun checkLoginCookie() {
         if (submitted) return
         if (isQq) {
-            // Let the OAuth redirect finish writing the music session before returning to the app.
             val page = webView?.url?.let(android.net.Uri::parse)
-            if (page?.host != "y.qq.com" || page.path?.startsWith("/n/ryqq") != true) return
-            val cookie = QqSession.loginCookie(
-                listOf("https://y.qq.com", "https://u.y.qq.com", "https://c.y.qq.com").map { origin ->
-                    CookieManager.getInstance().getCookie(origin).orEmpty()
-                },
-            )
-            if (QqSession(cookie).hasCredentials) {
-                submitted = true
-                setResult(RESULT_OK, Intent().putExtra(EXTRA_COOKIE, cookie))
-                finish()
-            }
+            val host = page?.host.orEmpty()
+            if (!host.endsWith("qq.com")) return
+            // 还停在登录/授权页时不要急着回传，避免把上一次的旧票据当成这次登录的结果。
+            val url = webView?.url.orEmpty()
+            if (url.contains("ptlogin", ignoreCase = true) || url.contains("/login", ignoreCase = true)) return
+            val cookie = collectQqCookie()
+            if (QqSession(cookie).hasCredentials) finishWithCookie(cookie)
             return
         }
+        val cookie = collectNeteaseCookie()
+        if (cookie.isNotBlank() && cookie.split(';').any { it.trim().startsWith("MUSIC_U=") }) {
+            finishWithCookie(cookie)
+        }
+    }
+
+    private fun collectQqCookie(): String = QqSession.loginCookie(
+        listOf("https://y.qq.com", "https://u.y.qq.com", "https://c.y.qq.com").map { origin ->
+            CookieManager.getInstance().getCookie(origin).orEmpty()
+        },
+    )
+
+    private fun collectNeteaseCookie(): String {
         val rawCookies = CookieManager.getInstance().getCookie("https://music.163.com").orEmpty()
             .split(';')
             .map { it.trim() }
             .filter { it.substringBefore('=') in SESSION_COOKIE_KEYS && it.substringAfter('=', "").isNotBlank() }
         val hasMusicU = rawCookies.any { it.substringBefore('=') == "MUSIC_U" }
-        val cookie = (if (hasMusicU) rawCookies.filterNot { it.substringBefore('=') == "MUSIC_A" } else rawCookies)
+        return (if (hasMusicU) rawCookies.filterNot { it.substringBefore('=') == "MUSIC_A" } else rawCookies)
             .joinToString("; ")
-        if (hasMusicU) {
-            submitted = true
-            setResult(RESULT_OK, Intent().putExtra(EXTRA_COOKIE, cookie))
-            finish()
+    }
+
+    private fun finishWithCookie(cookie: String) {
+        submitted = true
+        setResult(RESULT_OK, Intent().putExtra(EXTRA_COOKIE, cookie))
+        finish()
+    }
+
+    /** 手动完成：页面跳走/自动检测失灵时，用户点「我已登录，返回」也能把当前 Cookie 带回 App。 */
+    private fun completeManually() {
+        val cookie = if (isQq) collectQqCookie() else collectNeteaseCookie()
+        val ok = if (isQq) QqSession(cookie).hasCredentials else cookie.split(';').any { it.trim().startsWith("MUSIC_U=") }
+        if (ok) {
+            finishWithCookie(cookie)
+        } else {
+            Toast.makeText(this, tr("login_not_detected", "还没检测到登录态，请先完成登录"), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -364,7 +442,30 @@ class OfficialLoginActivity : ComponentActivity() {
             view.destroy()
         }
         webView = null
-        CookieManager.getInstance().removeAllCookies(null)
+        // 这里原本会 removeAllCookies：用户一退出登录页，WebView 里两个音源的登录态就全没了，
+        // 下次登录必须重新扫码。登录态的清理由「退出登录」按音源单独处理。
         super.onDestroy()
+    }
+}
+
+@Composable
+private fun LoginToolButton(text: String, primary: Boolean = false, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                if (primary) MiuixTheme.colorScheme.primary
+                else MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MiuixTheme.textStyles.body2,
+            color = if (primary) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
+            maxLines = 1,
+        )
     }
 }

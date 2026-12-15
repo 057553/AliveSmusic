@@ -77,6 +77,20 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     var hasPermission by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null); private set
     var account by mutableStateOf<CloudAccount?>(null); private set
+    // 列表行只依赖这两个派生状态：其它设置项变化时不会让整屏歌曲行重组。
+    private val neteaseVipBadgeState = derivedStateOf { app.settings.value.neteaseShowVipBadge }
+    private val qqVipBadgeState = derivedStateOf { app.settings.value.qqShowVipBadge }
+    private val kugouVipBadgeState = derivedStateOf { app.settings.value.kugouShowVipBadge }
+    val neteaseVipBadgeVisible: Boolean get() = neteaseVipBadgeState.value
+    val qqVipBadgeVisible: Boolean get() = qqVipBadgeState.value
+    internal fun showVipBadge(song: Song): Boolean = song.cloud && song.vip && when (song.provider) {
+        // 三个音源各有自己的开关，酷狗不能借用网易云的。
+        PROVIDER_QQ -> qqVipBadgeVisible
+        btm.m.auraplayer.data.PROVIDER_KUGOU -> kugouVipBadgeState.value
+        else -> neteaseVipBadgeVisible
+    }
+    var neteaseSessionExpired by mutableStateOf(false); private set
+    var qqSessionExpired by mutableStateOf(false); private set
     var cloudVipInfo by mutableStateOf(CloudVipInfo()); private set
     var savedAccounts by mutableStateOf<List<StoredCloudAccount>>(emptyList()); private set
     var cloudPlaylists by mutableStateOf<List<CloudPlaylist>>(emptyList()); private set
@@ -164,6 +178,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     var wifiOnlyMotionCover by mutableStateOf(playbackPreferences.wifiOnlyMotionCover); private set
     var audioCacheMaxMb by mutableIntStateOf(playbackPreferences.audioCacheMaxMb); private set
     var autoSkipOnError by mutableStateOf(playbackPreferences.autoSkipOnError); private set
+    var autoSkipToast by mutableStateOf(playbackPreferences.autoSkipToast); private set
+    var resumeLongTracks by mutableStateOf(playbackPreferences.resumeLongTracks); private set
     var nextTrackPreload by mutableStateOf(playbackPreferences.nextTrackPreload); private set
     var showTranslation by mutableStateOf(playbackPreferences.translation); private set
     var showPronunciation by mutableStateOf(playbackPreferences.pronunciation); private set
@@ -1239,6 +1255,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 app.saveQqAccount(user, sessionCookie)
                 syncSavedQqAccounts()
                 qqAccount = user
+                qqSessionExpired = false
                 qqMessage = tr("login_success", "登录成功")
                 refreshQq()
                 onSuccess()
@@ -1254,7 +1271,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         resetQqAccountWork()
         app.clearQqSession()
         syncSavedQqAccounts()
-        android.webkit.CookieManager.getInstance().removeAllCookies(null)
+        WebViewCookies.clear("qq")
         qqAccount = null; qqPlaylists = emptyList()
         qqMessage = ""
     }
@@ -1319,7 +1336,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         qqAccount = app.switchQqAccount(userId)?.toAccount()
         syncSavedQqAccounts()
         qqMessage = ""
-        android.webkit.CookieManager.getInstance().removeAllCookies(null)
+        // 切换已保存账号只换 API 会话，不该动 WebView 里的 Cookie（那会把网易云的登录态一起清掉）。
         refreshQq()
         validateQqAccount()
     }
@@ -1431,7 +1448,15 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 qualityDetails = emptyList()
                 streamInfo = current?.let(btm.m.auraplayer.playback.PlaybackStreams::forSong)
             }
-            queue = (0 until player.mediaItemCount).map { songFor(player.getMediaItemAt(it)) }
+            // 队列只在「时间线真的变了」时重建。播放中媒体会话每秒都会回推一次状态，
+            // 之前每次都把整条队列重新 map 一遍，长队列下每秒一次的主线程分配就是滑动的顿点。
+            val timelineChanged = events.containsAny(
+                Player.EVENT_TIMELINE_CHANGED,
+                Player.EVENT_MEDIA_ITEM_TRANSITION,
+            ) || queue.size != player.mediaItemCount
+            if (timelineChanged) {
+                queue = (0 until player.mediaItemCount).map { songFor(player.getMediaItemAt(it)) }
+            }
             queueIndex = player.currentMediaItemIndex
             playbackMode = when {
                 originalHeartbeatQueue != null -> HEARTBEAT_PLAYBACK_MODE
@@ -1442,10 +1467,18 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             }
             duration = player.duration.takeIf { it > 0 } ?: current?.duration ?: 0
             position = player.currentPosition.coerceAtLeast(0)
-            audioFormat = player.currentTracks.groups.firstOrNull { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO && it.isSelected }
-                ?.let { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let(group::getTrackFormat) }
+            // currentTracks 每次都会分配一份新的 Tracks，只在轨道变化时读。
+            if (events.containsAny(
+                    Player.EVENT_TRACKS_CHANGED,
+                    Player.EVENT_TIMELINE_CHANGED,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION,
+                ) || audioFormat == null
+            ) {
+                audioFormat = player.currentTracks.groups.firstOrNull { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO && it.isSelected }
+                    ?.let { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let(group::getTrackFormat) }
+                if (current?.cloud == false) localAudioDetails = (localAudioBase ?: btm.m.auraplayer.playback.AudioDetails()).withFormat(audioFormat)
+            }
             loadLyrics(current)
-            if (current?.cloud == false) localAudioDetails = (localAudioBase ?: btm.m.auraplayer.playback.AudioDetails()).withFormat(audioFormat)
             // 播放键跟着「意图」走：pause() 之后音频源要几十到几百毫秒才真正停下，
             // 只读 isPlaying 会让暂停键有可感知的延迟。playWhenReady 是同步的。
             playing = player.playWhenReady &&
@@ -1501,6 +1534,10 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         refreshLibrary()
         restoreAccount()
         refreshDownloadedSongs()
+        viewModelScope.launch {
+            delay(2500)
+            validateSessions()
+        }
         downloadsPreferences.registerOnSharedPreferenceChangeListener(downloadsListener)
         viewModelScope.launch {
             app.llmTranslation.revision.drop(1).collect {
@@ -1808,6 +1845,13 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val collator = java.text.Collator.getInstance()
         return byUri.values.sortedWith { first, second -> collator.compare(first.title, second.title) }
     }
+    /** 列表单击：按设置决定是只播这首，还是把整张列表入队。 */
+    fun playFromListTap(tracks: List<Song>, index: Int) {
+        if (tracks.isEmpty()) return
+        val onlyOne = app.nowPlaying.state.value.singleTapPlaysOnlySong
+        if (onlyOne) play(listOf(tracks[index.coerceIn(0, tracks.lastIndex)]), 0) else play(tracks, index)
+    }
+
     fun play(queue: List<Song>, start: Int = 0, shuffle: Boolean = false, sourceId: Long = 0L) {
         if (queue.isEmpty()) return
         val player = controller ?: run { error = tr("player_connecting", "播放服务正在连接，请稍后重试"); return }
@@ -2463,6 +2507,14 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun changeAutoSkipOnError(enabled: Boolean) {
         autoSkipOnError = enabled
         playbackPreferences.autoSkipOnError = enabled
+    }
+    fun changeAutoSkipToast(enabled: Boolean) {
+        autoSkipToast = enabled
+        playbackPreferences.autoSkipToast = enabled
+    }
+    fun changeResumeLongTracks(enabled: Boolean) {
+        resumeLongTracks = enabled
+        playbackPreferences.resumeLongTracks = enabled
     }
     fun changeNextTrackPreload(policy: btm.m.auraplayer.playback.NextTrackPreloadPolicy) {
         nextTrackPreload = policy
@@ -4672,6 +4724,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             app.saveAccountSession(user, sessionCookie)
             syncSavedAccounts()
             account = user
+            neteaseSessionExpired = false
             loginMessage = tr("login_success", "登录成功")
             loadCloudPlaylists(reset = true)
             if (settings.value.homeContent == "netease") refreshCloudHome()
@@ -4735,11 +4788,41 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         clearCloudQueue()
         app.clearCookie()
         syncSavedAccounts()
-        android.webkit.CookieManager.getInstance().removeAllCookies(null)
+        WebViewCookies.clear("netease")
         account = null
         cloudPlaylists = emptyList()
         cloudBusy = false
         loginMessage = tr("logged_out", "已退出登录")
+    }
+
+    private var lastSessionCheckAt = 0L
+
+    /**
+     * 启动/回前台时轻量校验一次登录态（60 秒内不重复请求）。
+     * 只有明确的 301（会话过期）才会打标记，网络错误不动状态，避免误报。
+     */
+    fun validateSessions(force: Boolean = false) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && now - lastSessionCheckAt < 60_000L) return
+        lastSessionCheckAt = now
+        if (app.cookie.isNotBlank()) {
+            viewModelScope.launch {
+                val result = runCatching { withContext(Dispatchers.IO) { app.api.account() } }
+                neteaseSessionExpired = result.exceptionOrNull()
+                    ?.let { it is CloudApiException && it.status == 301 } == true
+            }
+        } else {
+            neteaseSessionExpired = false
+        }
+        if (app.qqCookie.isNotBlank()) {
+            viewModelScope.launch {
+                val result = runCatching { withContext(Dispatchers.IO) { qqApiSnapshot().account() } }
+                qqSessionExpired = result.exceptionOrNull()
+                    ?.let { it is CloudApiException && it.status == 301 } == true
+            }
+        } else {
+            qqSessionExpired = false
+        }
     }
     private fun clearCloudQueue() {
         resetCloudPaging()

@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.zIndex
 import android.content.res.Configuration
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -350,6 +351,12 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
     val navigationTabs = settings.visibleBottomNavigationTabs()
     val tabIds = navigationTabs.map { it.ordinal }
     val activeTab = selected.intValue.takeIf { it in tabIds } ?: tabIds.first()
+    val railLayout = LocalAuraLayout.current
+    val railConfiguration = LocalConfiguration.current
+    val railChrome = railLayout.landscapeWide ||
+        (railLayout.wide && railConfiguration.orientation == Configuration.ORIENTATION_LANDSCAPE)
+    val railWidth = 84.dp
+    val railSong = model.current ?: model.queue.getOrNull(model.queueIndex) ?: model.queue.firstOrNull()
     LaunchedEffect(tabIds) {
         if (selected.intValue !in tabIds) selected.intValue = tabIds.first()
     }
@@ -364,6 +371,12 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
     var playerReturnIndex by rememberSaveable { mutableIntStateOf(-1) }
     var restoreLyricsRequest by remember { mutableIntStateOf(0) }
     var playerExpansion by remember { mutableFloatStateOf(0f) }
+    var railMiniRect by remember { mutableStateOf(Rect.Zero) }
+    // 旋转进 Rail 布局（平板/横屏）时不要打断正在看的播放器：
+    // 竖屏打开的全屏播放器要留在原地，并顺带切到歌词页。
+    LaunchedEffect(railChrome) {
+        if (railChrome && playerOpen) restoreLyricsRequest++
+    }
     val mainActivity = context as btm.m.auraplayer.MainActivity
     val mediaPlayerRequest = mainActivity.mediaPlayerRequest
     var handledMediaPlayerRequest by rememberSaveable { mutableIntStateOf(0) }
@@ -627,6 +640,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
     val settingsHighlight = remember { SettingsHighlightController() }
     CompositionLocalProvider(LocalSeamlessNavigation provides seamless, LocalDialogBackdrop provides backdrop,
         LocalCouiChromeBackdrop provides couiBackdrop,
+        LocalRailContentInset provides if (railChrome) railWidth - 4.dp else 0.dp,
         LocalSettingsHighlight provides settingsHighlight,
         LocalLyricShareTransition provides lyricShareTransition,
         LocalTagEditorExitGuard provides tagEditorExitGuard,
@@ -747,7 +761,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                             },
                         ),
                 ) {
-                    AnimatedMainTabs(activeTab, remember(navigationTabs) { navigationTabs.map { it.ordinal } }) { tab ->
+                    AnimatedMainTabs(activeTab, remember(navigationTabs) { navigationTabs.map { it.ordinal } }, verticalTransition = railChrome) { tab ->
                         // 首页选定的横图风格对「收藏」和「我的」同样生效：这两页与首页共用同一张
                         // 背景横图与模糊，视觉上才是同一套壳；本地页保持素面。
                         val sharesHomeBackdrop = tab == 0 || tab == 1 || tab == 3 || tab == BottomNavigationTab.GUESS.ordinal
@@ -791,7 +805,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                         AppPage(
                             title = if (immersiveHomeBanner) "" else if (tab == 0) "AliveSmusic"
                                 else bottomNavigationTabLabel(BottomNavigationTab.entries[tab]),
-                            navigationIcon = if (tab == 0 && settings.homeSidebar.enabled && settings.homeSidebar.showHeaderButton) {
+                            navigationIcon = if (!railChrome && tab == 0 && settings.homeSidebar.enabled && settings.homeSidebar.showHeaderButton) {
                                 {
                                     GlassToolbarIconButton(SidebarMenuIcon, tr("listening_archive", "听歌档案")) {
                                         homeSidebarOpen = true
@@ -803,6 +817,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                             topBarTint = if (tab == 0) homeBannerTheme?.topBarTint else null,
                             useLegacyTopBarBackdrop = false,
                             rasterizeBackdropContent = tab == BottomNavigationTab.HOME.ordinal && usesMochiGlass(),
+                            bleedRailContent = railChrome && tab == BottomNavigationTab.HOME.ordinal,
                             pageBackground = if (coloredHomeBg && homeBannerTheme != null && activeBannerConfig != null && activeStyleConfig != null) {
                                 {
                                     HomeBannerPageBackground(
@@ -821,7 +836,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                                 null
                             },
                             actions = {
-                                if (tab == 0 || tab == 3 || BottomNavigationTab.HOME !in navigationTabs) {
+                                if (!railChrome && (tab == 0 || tab == 3 || BottomNavigationTab.HOME !in navigationTabs)) {
                                     GlassToolbarIconButton(MiuixIcons.Symbol.Settings.toImageVector(), tr("settings", "设置")) { open("settings") }
                                 }
                                 if (tab == 2) SongsToolbarMenu(model) {
@@ -884,7 +899,11 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                                 }
                             },
                         ) { padding, _ ->
-                            val chromeSpace = if (model.current != null) 184 else 112
+                            val chromeSpace = when {
+                                railChrome -> 0
+                                model.current != null -> 184
+                                else -> 112
+                            }
                             val contentPadding = auraContentPadding(padding, chromeSpace + settings.navigationOffsetDp.coerceAtLeast(0))
                             val homeContentPadding = if (immersiveHomeBanner) {
                                 PaddingValues(bottom = contentPadding.calculateBottomPadding())
@@ -1006,7 +1025,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                 }
                 }
                 }
-                AuraBottomBar(selected, model, backdrop, Modifier.align(Alignment.BottomCenter).graphicsLayer {
+                if (!railChrome) AuraBottomBar(selected, model, backdrop, Modifier.align(Alignment.BottomCenter).graphicsLayer {
                     val playerHide = ((playerExpansion - 0.08f) / 0.42f).coerceIn(0f, 1f)
                     val covered = playerHide >= 1f && searchProgress <= .001f && bannerOverviewProgress <= .001f && homeSidebarProgress <= .001f
                     alpha = if (covered) 0f else (1f - playerHide) * (1f - bannerOverviewProgress * 0.45f) * (1f - homeSidebarProgress * 0.25f)
@@ -1031,11 +1050,13 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                     searchExitProgress = materialChromeExit, miuixBackdrop = navigationBackdrop,
                     tabs = navigationTabs)
                 Box(
-                    Modifier.fillMaxSize().graphicsLayer {
-                        val radius = (bannerOverviewProgress * 18f).dp.toPx()
-                        renderEffect = if (radius > .01f) BlurEffect(radius, radius, TileMode.Clamp) else null
-                        alpha = 1f - bannerOverviewProgress * 0.35f
-                    },
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val radius = (bannerOverviewProgress * 18f).dp.toPx()
+                            renderEffect = if (radius > .01f) BlurEffect(radius, radius, TileMode.Clamp) else null
+                            alpha = 1f - bannerOverviewProgress * 0.35f
+                        },
                 ) {
                     btm.m.auraplayer.ui.player.PlayerHost(model, backdrop, miniVisible = !searchVisible,
                         navigationBackdrop = navigationBackdrop,
@@ -1043,7 +1064,68 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                         chromeExitProgress = materialChromeExit,
                         restoreLyricsRequest = restoreLyricsRequest,
                         onExpansionProgress = { playerExpansion = it },
-                        open = playerOpen, onOpenChange = { playerOpen = it }, openPage = openFromPlayer)
+                        open = playerOpen, onOpenChange = { playerOpen = it }, openPage = openFromPlayer,
+                        miniSurfaceVisible = !railChrome,
+                        railStartRect = railMiniRect,
+                        railMorph = railChrome,
+                        // 播放器全屏铺满，不给左侧导航留位；导航在展开过程中淡出。
+                        railInset = 0.dp)
+                }
+
+                // 展开时导航在前 20% 内淡到全透明，但仍留在组合树里，等动画结束再移除：
+                // 否则会在展开中途触发布局重组，掉一帧看起来就像"跳一下才全屏"。
+                if (railChrome && playerExpansion < .995f) {
+                    // 挂载/从播放器回来时整列从左侧轻轻滑入：只动导航自己，列表保持原位，
+                    // 避免为了"让位"去改内容内边距，那会让整页每帧重新布局、反而掉帧。
+                    val railEnter = remember { Animatable(0f) }
+                    LaunchedEffect(Unit) {
+                        railEnter.animateTo(1f, spring(dampingRatio = .86f, stiffness = 380f, visibilityThreshold = .001f))
+                    }
+                    Box(
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxHeight()
+                            .zIndex(10f)
+                            .graphicsLayer {
+                                // 播放器从迷你胶囊长到全屏，导航在展开前 20% 内淡出，避免压在播放器上面。
+                                val presence = railEnter.value
+                                alpha = (1f - (playerExpansion / .2f).coerceIn(0f, 1f)) * presence
+                                translationX = -14.dp.toPx() * (1f - presence)
+                            }
+                    ) {
+                        LeftNavRail(
+                            model = model,
+                            song = railSong,
+                            selected = selected.intValue,
+                            tabs = navigationTabs,
+                            onSelectTab = { selected.intValue = it },
+                            navigationStyle = settings.navigation,
+                            backdrop = backdrop,
+                            navigationBackdrop = navigationBackdrop,
+                            playerExpansion = playerExpansion,
+                            onMiniAnchor = { railMiniRect = it },
+                            onOpenPlayer = { playerOpen = true },
+                            onSearch = {
+                                if (searchAnchor.width > 0f && searchReturnDepth == null && !closing) {
+                                    searchStateHolder.removeState("homeSearch")
+                                    searchRestored = false
+                                    model.onSearchOpened()
+                                    searchVisible = true
+                                    searchOpen = true
+                                }
+                            },
+                            onSearchAnchor = { if (!searchVisible && materialChromeExit < .01f) searchAnchor = it },
+                            sidebarEnabled = settings.homeSidebar.enabled,
+                            onOpenSidebar = {
+                                playerOpen = false
+                                homeSidebarOpen = true
+                            },
+                            onOpenSettings = {
+                                playerOpen = false
+                                open("settings")
+                            },
+                        )
+                    }
                 }
                 HomeListeningSidebarOverlay(
                     model = model,
@@ -1054,6 +1136,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                     onDismiss = { homeSidebarOpen = false },
                     onOpenSettings = { open("home_sidebar_settings") },
                     onProgress = { homeSidebarProgress = it },
+                    rightAligned = railChrome,
                 )
                 if (searchPageBackdrop != null) {
                     val searchMaterial = searchConfig.material
@@ -1149,6 +1232,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                                     }
                                 },
                                 onProgress = { searchProgress = it },
+                                railInset = if (railChrome) railWidth + 12.dp else 0.dp,
                             )
                         }
                     }
@@ -1267,6 +1351,8 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
 private fun AnimatedMainTabs(
     tab: Int,
     displayOrder: List<Int> = emptyList(),
+    verticalTransition: Boolean = false,
+    startInsetOverride: Dp? = null,
     content: @Composable (Int) -> Unit,
 ) {
     val saveableTabs = rememberSaveableStateHolder()
@@ -1283,10 +1369,20 @@ private fun AnimatedMainTabs(
             // 回到「滑动 + 淡入淡出」的版本，并把过渡拉长、模糊加大：
             // 出画页先保持不透明，等滑走大半再淡出，配合逐帧 blur 把交叠期糊掉，残影就看不出来了。
             // 与设置页压栈完全同一套：入场 252ms 滑 1/7 + 189ms 淡入，出场 240ms 滑 1/5 + 180ms 淡出。
-            val enter = slideInHorizontally(tween(252, easing = FastOutSlowInEasing)) { direction * it / 7 } +
-                fadeIn(tween(189, easing = FastOutSlowInEasing))
-            val exit = slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -direction * it / 5 } +
-                fadeOut(tween(180, easing = FastOutSlowInEasing))
+            val enter = if (verticalTransition) {
+                slideInVertically(tween(252, easing = FastOutSlowInEasing)) { direction * it / 7 } +
+                    fadeIn(tween(189, easing = FastOutSlowInEasing))
+            } else {
+                slideInHorizontally(tween(252, easing = FastOutSlowInEasing)) { direction * it / 7 } +
+                    fadeIn(tween(189, easing = FastOutSlowInEasing))
+            }
+            val exit = if (verticalTransition) {
+                slideOutVertically(tween(240, easing = FastOutSlowInEasing)) { -direction * it / 5 } +
+                    fadeOut(tween(180, easing = FastOutSlowInEasing))
+            } else {
+                slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -direction * it / 5 } +
+                    fadeOut(tween(180, easing = FastOutSlowInEasing))
+            }
             (enter togetherWith exit).using(SizeTransform(clip = true))
         },
         modifier = Modifier.fillMaxSize(),
@@ -1306,15 +1402,19 @@ private fun AnimatedMainTabs(
                 clip = radius > 0f
                 renderEffect = if (clip) BlurEffect(radius, radius, TileMode.Clamp) else null
             }) {
-                content(visibleTab)
+                AuraWideCenteredBox(Modifier.fillMaxSize(), startInsetOverride = startInsetOverride) { content(visibleTab) }
             }
         }
     }
 }
 
 @Composable
-private fun auraContentPadding(padding: PaddingValues, bottom: Int) = PaddingValues(LocalAuraLayout.current.pageMargin,
-    padding.calculateTopPadding() + 4.dp, LocalAuraLayout.current.pageMargin, padding.calculateBottomPadding() + bottom.dp)
+private fun auraContentPadding(padding: PaddingValues, bottom: Int, extraStart: Dp = 0.dp): PaddingValues {
+    // 左避让默认由 AppPage 容器统一给出；详情页把容器放开（背景铺满）时，
+    // 由这里补回 rail 宽度，内容和背景各管一半。
+    return PaddingValues(LocalAuraLayout.current.pageMargin + extraStart, padding.calculateTopPadding() + 4.dp,
+        LocalAuraLayout.current.pageMargin, padding.calculateBottomPadding() + bottom.dp)
+}
 
 @Composable
 private fun DetailPage(route: String, model: AuraViewModel, back: () -> Unit, open: (String) -> Unit, isActive: Boolean, onEnterOobe: () -> Unit = {}) {

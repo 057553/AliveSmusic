@@ -626,6 +626,16 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
                 summary = tr("audio_auto_skip_on_error_summary", "网络异常或文件损坏导致无法播放时，自动跳到下一首；关闭后停留在当前歌曲并提示错误"),
                 checked = model.autoSkipOnError,
             ) { model.changeAutoSkipOnError(it) }
+            SwitchPreference(
+                title = tr("audio_auto_skip_toast", "跳过时弹出提示"),
+                summary = tr("audio_auto_skip_toast_summary", "开启时每次自动跳过会弹一条「无法播放，已自动跳过」的提示；关闭后照常跳过，只是不再弹提示。彻底无法继续播放的报错仍会显示"),
+                checked = model.autoSkipToast,
+            ) { model.changeAutoSkipToast(it) }
+            SwitchPreference(
+                title = tr("audio_resume_long_tracks", "长音频进度记忆"),
+                summary = tr("audio_resume_long_tracks_summary", "超过 10 分钟的歌曲/播客/听书切走后再回来，自动恢复到上次播放位置；自然播完会清除记录。短歌不受影响"),
+                checked = model.resumeLongTracks,
+            ) { model.changeResumeLongTracks(it) }
             val decoderModes = AudioDecoderMode.entries
             val decoderModeLabels = listOf(
                 tr("audio_decoder_ffmpeg_first", "FFmpeg 优先（推荐）"),

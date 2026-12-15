@@ -13,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -22,6 +24,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
+import btm.m.auraplayer.data.ArchivePeriod
+import btm.m.auraplayer.data.ListeningProfileAggregator
+import btm.m.auraplayer.data.ListeningSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +44,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
@@ -92,8 +100,22 @@ internal fun CloudHomePage(
     val immersiveBanner = (bannerConfig.style == LocalBannerStyle.IMMERSIVE ||
         bannerConfig.style == LocalBannerStyle.IMMERSIVE_GLASS) && immersiveTopPadding > 0.dp
     val pageMargin = LocalAuraLayout.current.pageMargin
-    val itemHorizontalPadding = if (immersiveBanner) pageMargin else 0.dp
-    val rowContentPadding = if (immersiveBanner) PaddingValues(horizontal = pageMargin) else PaddingValues(0.dp)
+    val railBleed = LocalRailContentInset.current
+    // 列表容器不再整体左避让（否则横滑行会被裁在 Rail 右缘），
+    // 改由每一项自己的左侧内距承担，横滑行才有机会伸到 Rail 底下。
+    val layoutDirection = LocalLayoutDirection.current
+    val pagePadding = if (railBleed <= 0.dp) padding else PaddingValues(
+        start = 0.dp,
+        top = padding.calculateTopPadding(),
+        end = padding.calculateEndPadding(layoutDirection),
+        bottom = padding.calculateBottomPadding(),
+    )
+    val itemHorizontalPadding = (if (immersiveBanner) pageMargin else 0.dp) + railBleed
+    // 横滑行向左出血到悬浮导航栏下方：静止时第一项位置不变，只有往左滑才会滑到 Rail 底下。
+    val rowContentPadding = PaddingValues(
+        start = (if (immersiveBanner) pageMargin else 0.dp) + railBleed,
+        end = if (immersiveBanner) pageMargin else 0.dp,
+    )
     val coloredHomeBg = immersiveBanner && styleConfig.backgroundStyle != HomeBackgroundStyle.DEFAULT
     val isBlurBg = styleConfig.backgroundStyle == HomeBackgroundStyle.COLOR_BLUR
     val activeBannerTheme = if (coloredHomeBg) rememberHomeBannerTheme(bannerConfig.imagePath) else null
@@ -135,10 +157,12 @@ internal fun CloudHomePage(
             else -> false
         }
     }
+    // 平板宽屏：欢迎卡右侧展示本月听歌时长 + 热力图（与侧边栏同一聚合口径）。
+    val homeListening = rememberHomeListeningSnapshot(model)
     val immersivePull = rememberImmersiveHomePullState(enabled = immersiveBanner)
     LazyColumn(
         modifier = pageContentModifier(),
-        contentPadding = padding,
+        contentPadding = pagePadding,
         verticalArrangement = Arrangement.spacedBy(18.dp),
         overscrollEffect = immersivePull?.overscrollEffect ?: rememberOverscrollEffect(),
     ) {
@@ -152,9 +176,10 @@ internal fun CloudHomePage(
                     bannerUri = bannerConfig.imagePath,
                     styleConfig = styleConfig,
                     immersiveTopPadding = immersiveTopPadding,
-                    pageMargin = pageMargin,
+                    pageMargin = pageMargin + railBleed,
                     motionPlayMode = bannerConfig.motionPlayMode,
                     pullState = immersivePull,
+                    listening = homeListening,
                     onClick = login,
                 )
                 if (user == null) {
@@ -372,8 +397,22 @@ internal fun QqHomePage(
     val immersiveBanner = (bannerConfig.style == LocalBannerStyle.IMMERSIVE ||
         bannerConfig.style == LocalBannerStyle.IMMERSIVE_GLASS) && immersiveTopPadding > 0.dp
     val pageMargin = LocalAuraLayout.current.pageMargin
-    val itemHorizontalPadding = if (immersiveBanner) pageMargin else 0.dp
-    val rowContentPadding = if (immersiveBanner) PaddingValues(horizontal = pageMargin) else PaddingValues(0.dp)
+    val railBleed = LocalRailContentInset.current
+    // 列表容器不再整体左避让（否则横滑行会被裁在 Rail 右缘），
+    // 改由每一项自己的左侧内距承担，横滑行才有机会伸到 Rail 底下。
+    val layoutDirection = LocalLayoutDirection.current
+    val pagePadding = if (railBleed <= 0.dp) padding else PaddingValues(
+        start = 0.dp,
+        top = padding.calculateTopPadding(),
+        end = padding.calculateEndPadding(layoutDirection),
+        bottom = padding.calculateBottomPadding(),
+    )
+    val itemHorizontalPadding = (if (immersiveBanner) pageMargin else 0.dp) + railBleed
+    // 横滑行向左出血到悬浮导航栏下方：静止时第一项位置不变，只有往左滑才会滑到 Rail 底下。
+    val rowContentPadding = PaddingValues(
+        start = (if (immersiveBanner) pageMargin else 0.dp) + railBleed,
+        end = if (immersiveBanner) pageMargin else 0.dp,
+    )
     val coloredQqBg = immersiveBanner && styleConfig.backgroundStyle != HomeBackgroundStyle.DEFAULT
     val isBlurBg = styleConfig.backgroundStyle == HomeBackgroundStyle.COLOR_BLUR
     val activeBannerTheme = if (coloredQqBg) rememberHomeBannerTheme(bannerConfig.imagePath) else null
@@ -393,7 +432,7 @@ internal fun QqHomePage(
     val immersivePull = rememberImmersiveHomePullState(enabled = immersiveBanner)
     LazyColumn(
         modifier = pageContentModifier(),
-        contentPadding = padding,
+        contentPadding = pagePadding,
         verticalArrangement = Arrangement.spacedBy(18.dp),
         overscrollEffect = immersivePull?.overscrollEffect ?: rememberOverscrollEffect(),
     ) {
@@ -407,9 +446,10 @@ internal fun QqHomePage(
                     bannerUri = bannerConfig.imagePath,
                     styleConfig = styleConfig,
                     immersiveTopPadding = immersiveTopPadding,
-                    pageMargin = pageMargin,
+                    pageMargin = pageMargin + railBleed,
                     motionPlayMode = bannerConfig.motionPlayMode,
                     pullState = immersivePull,
+                    listening = rememberHomeListeningSnapshot(model),
                     onClick = login,
                 )
                 if (user == null) {
@@ -1388,8 +1428,22 @@ internal fun KugouHomePage(
     val immersiveBanner = (bannerConfig.style == LocalBannerStyle.IMMERSIVE ||
         bannerConfig.style == LocalBannerStyle.IMMERSIVE_GLASS) && immersiveTopPadding > 0.dp
     val pageMargin = LocalAuraLayout.current.pageMargin
-    val itemHorizontalPadding = if (immersiveBanner) pageMargin else 0.dp
-    val rowContentPadding = if (immersiveBanner) PaddingValues(horizontal = pageMargin) else PaddingValues(0.dp)
+    val railBleed = LocalRailContentInset.current
+    // 列表容器不再整体左避让（否则横滑行会被裁在 Rail 右缘），
+    // 改由每一项自己的左侧内距承担，横滑行才有机会伸到 Rail 底下。
+    val layoutDirection = LocalLayoutDirection.current
+    val pagePadding = if (railBleed <= 0.dp) padding else PaddingValues(
+        start = 0.dp,
+        top = padding.calculateTopPadding(),
+        end = padding.calculateEndPadding(layoutDirection),
+        bottom = padding.calculateBottomPadding(),
+    )
+    val itemHorizontalPadding = (if (immersiveBanner) pageMargin else 0.dp) + railBleed
+    // 横滑行向左出血到悬浮导航栏下方：静止时第一项位置不变，只有往左滑才会滑到 Rail 底下。
+    val rowContentPadding = PaddingValues(
+        start = (if (immersiveBanner) pageMargin else 0.dp) + railBleed,
+        end = if (immersiveBanner) pageMargin else 0.dp,
+    )
     val coloredBg = immersiveBanner && styleConfig.backgroundStyle != HomeBackgroundStyle.DEFAULT
     val isBlurBg = styleConfig.backgroundStyle == HomeBackgroundStyle.COLOR_BLUR
     val activeBannerTheme = if (coloredBg) rememberHomeBannerTheme(bannerConfig.imagePath) else null
@@ -1435,7 +1489,7 @@ internal fun KugouHomePage(
             listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
         },
         state = listState,
-        contentPadding = padding,
+        contentPadding = pagePadding,
         verticalArrangement = Arrangement.spacedBy(18.dp),
         overscrollEffect = immersivePull?.overscrollEffect ?: rememberOverscrollEffect(),
     ) {
@@ -1451,9 +1505,10 @@ internal fun KugouHomePage(
                     bannerUri = bannerConfig.imagePath,
                     styleConfig = styleConfig,
                     immersiveTopPadding = immersiveTopPadding,
-                    pageMargin = pageMargin,
+                    pageMargin = pageMargin + railBleed,
                     motionPlayMode = bannerConfig.motionPlayMode,
                     pullState = immersivePull,
+                    listening = rememberHomeListeningSnapshot(model),
                     onClick = login,
                 )
                 if (!model.kugouLoggedIn) {
