@@ -42,10 +42,17 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew --no-daemon --stacktrace :app:assembleDebug
 
+      - name: Collect APK
+        run: |
+          mkdir -p apk-out
+          find app/build/outputs -name '*.apk' -type f -print
+          find app/build/outputs -name '*.apk' -type f -exec cp {} apk-out/ \;
+          ls -la apk-out
+
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: AuraPlayer-debug
-          path: app/build/outputs/apk/**/*.apk
+          path: apk-out/*.apk
           if-no-files-found: error
           retention-days: 14
