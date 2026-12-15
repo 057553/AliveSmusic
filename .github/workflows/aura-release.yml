@@ -79,12 +79,28 @@ jobs:
           echo "KKP=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_ENV"
           echo "KSF=${{ github.workspace }}/signing/release.jks" >> "$GITHUB_ENV"
 
+      - name: Fetch fixed keystore from private repo
+        env:
+          KS_TOKEN: ${{ secrets.AURA_KS_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p signing
+          if [ -n "$KS_TOKEN" ]; then
+            curl -sS -L --max-time 60 -H "Authorization: Bearer $KS_TOKEN" -H "User-Agent: aura-ks-fetch" \
+              "https://raw.githubusercontent.com/057553/aura-keystore/main/release.jks" -o signing/release.jks
+            test -s signing/release.jks
+            echo "KSP=${{ secrets.KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "KA=${{ secrets.KEY_ALIAS }}" >> "$GITHUB_ENV"
+            echo "KKP=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "KSF=${{ github.workspace }}/signing/release.jks" >> "$GITHUB_ENV"
+          fi
+
       - name: Build signed Release APK
         env:
-          KEYSTORE_FILE: ${{ env.KSF }}
-          KEYSTORE_PASSWORD: ${{ env.KSP }}
-          KEY_ALIAS: ${{ env.KA }}
-          KEY_PASSWORD: ${{ env.KKP }}
+          KEYSTORE_FILE: ${{ env.KSF || format('{0}/signing/release.jks', github.workspace) }}
+          KEYSTORE_PASSWORD: ${{ env.KSP || 'aura-plus-bootstrap' }}
+          KEY_ALIAS: ${{ env.KA || 'aura-plus' }}
+          KEY_PASSWORD: ${{ env.KKP || 'aura-plus-bootstrap' }}
         run: |
           set -euo pipefail
           ./gradlew --no-daemon --stacktrace :app:assembleRelease
