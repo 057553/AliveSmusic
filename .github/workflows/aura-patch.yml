@@ -34,6 +34,9 @@ jobs:
       - name: Apply Aura+ v3b dedup fix
         run: python3 .github/scripts/apply_aura_v3b_fix.py
 
+      - name: Apply Aura+ v4 dedup
+        run: python3 .github/scripts/apply_aura_v4_dedup.py
+
       - name: Commit patched sources
         run: |
           git config user.name "057553"
@@ -43,5 +46,5 @@ jobs:
             echo "NO_CHANGES: nothing to commit (anchors already applied or missed)"
             exit 0
           fi
-          git commit -m "Aura+: dedup SettingsPages orphan if-block"
+          git commit -m "Aura+: remove duplicate playback-source helpers"
           git push origin main
