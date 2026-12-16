@@ -355,7 +355,18 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
     val railConfiguration = LocalConfiguration.current
     val railChrome = railLayout.landscapeWide ||
         (railLayout.wide && railConfiguration.orientation == Configuration.ORIENTATION_LANDSCAPE)
-    val railWidth = 84.dp
+    // 高度自适应：手机横屏 / 矮屏平板先压迷你胶囊，再整列等比缩小，仍不够就切成双栏。
+    val railStatusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val railToolCount = if (settings.homeSidebar.enabled) 2 else 1
+    val railFitPlan = remember(railLayout.height, railStatusTop, navigationTabs.size, railToolCount) {
+        computeRailFitPlan(
+            screenHeight = railLayout.height.dp,
+            statusBarTop = railStatusTop,
+            tabCount = navigationTabs.size,
+            tools = railToolCount,
+        )
+    }
+    val railWidth = if (railChrome) railFitPlan.totalWidth else RAIL_COLUMN_WIDTH
     val railSong = model.current ?: model.queue.getOrNull(model.queueIndex) ?: model.queue.firstOrNull()
     LaunchedEffect(tabIds) {
         if (selected.intValue !in tabIds) selected.intValue = tabIds.first()
@@ -1124,6 +1135,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                                 playerOpen = false
                                 open("settings")
                             },
+                            fit = railFitPlan,
                         )
                     }
                 }

@@ -112,8 +112,15 @@ import top.yukonga.miuix.kmp.blur.Backdrop as MiuixBackdrop
  *
  * 页签条是按手机底栏那套材质原生竖着画的（图标保持正向、默认只显示图标），滑块弹簧、拖拽跟随、
  * 跟手光、按压反馈全部保留；迷你胶囊与圆钮直接复用手机底栏的玻璃材质，采样来源就是导航栏背景。
+ *
+ * 高度自适应（手机横屏 / 矮屏平板）：先压迷你胶囊，再整列等比缩小（尺寸与间距同比例，间距保持平均），
+ * 仍不够时改成左右双栏：左列导航（搜索、页签条、工具），第二列整条迷你播放器。
  */
-private val RAIL_COLUMN_WIDTH = 84.dp
+private val RAIL_HORIZONTAL_PADDING = 12.dp
+private val RAIL_VERTICAL_PADDING = 10.dp
+private val RAIL_NAV_THICKNESS = PlayerNavigationGeometry.barHeight
+private val RAIL_MINI_THICKNESS = PlayerNavigationGeometry.miniHeight
+internal val RAIL_COLUMN_WIDTH = RAIL_HORIZONTAL_PADDING * 2 + RAIL_MINI_THICKNESS
 private val RAIL_GAP = 10.dp
 /** 工具钮（侧边栏 / 设置）之间的间距，比组间距再大一点，避免两颗钮黏在一起。 */
 private val RAIL_TOOL_GAP = 18.dp
@@ -121,7 +128,95 @@ private val RAIL_TOOL_GAP = 18.dp
 private val RAIL_TAB_SLOT = 62.dp
 /** 迷你胶囊最短 / 最长长度；两者之间所有剩余高度都给它，工具钮因此落在最底部。 */
 private val RAIL_MINI_MIN = 168.dp
+/** 压缩迷你胶囊时的下限：再矮封面与播放/下一首按钮就放不下了。 */
+private val RAIL_MINI_TIGHT = 144.dp
 private val RAIL_MINI_MAX = 420.dp
+/** 双栏模式下两列之间的间距。 */
+private val RAIL_TWO_COLUMN_GAP = 10.dp
+/** 单列整体缩小允许的最小比例，低于它就不是「小一点」而是点不准了，改用双栏。 */
+private const val RAIL_MIN_SINGLE_SCALE = 0.72f
+/** 双栏再缩的比例下限；低于它只可能是分屏等极端高度，退回可滚动兜底。 */
+private const val RAIL_MIN_TWO_COLUMN_SCALE = 0.56f
+
+internal enum class RailFitMode { SINGLE, TWO_COLUMN, SCROLL }
+
+internal data class RailFitPlan(
+    val mode: RailFitMode,
+    val scale: Float,
+    val navThickness: Dp,
+    val miniThickness: Dp,
+    val tabSlot: Dp,
+    val gap: Dp,
+    val toolGap: Dp,
+    val miniLength: Dp,
+    val totalWidth: Dp,
+)
+
+internal fun computeRailFitPlan(
+    screenHeight: Dp,
+    statusBarTop: Dp,
+    tabCount: Int,
+    tools: Int,
+): RailFitPlan {
+    val tabN = tabCount.coerceAtLeast(1)
+    val toolN = tools.coerceAtLeast(1)
+    val available = (screenHeight - statusBarTop - RAIL_VERTICAL_PADDING * 2).coerceAtLeast(1.dp)
+
+    val toolGroup = RAIL_NAV_THICKNESS * toolN + RAIL_TOOL_GAP * (toolN - 1)
+    val strip = RAIL_TAB_SLOT * tabN
+    val fixed = RAIL_NAV_THICKNESS + strip + toolGroup
+    val gaps = RAIL_GAP * 4
+
+    fun single(scale: Float, mini: Dp, mode: RailFitMode = RailFitMode.SINGLE) = RailFitPlan(
+        mode = mode,
+        scale = scale,
+        navThickness = RAIL_NAV_THICKNESS * scale,
+        miniThickness = RAIL_MINI_THICKNESS * scale,
+        tabSlot = RAIL_TAB_SLOT * scale,
+        gap = RAIL_GAP * scale,
+        toolGap = RAIL_TOOL_GAP * scale,
+        miniLength = mini,
+        totalWidth = RAIL_HORIZONTAL_PADDING * 2 + maxOf(RAIL_MINI_THICKNESS, RAIL_NAV_THICKNESS) * scale,
+    )
+
+    // 1) 高度充裕：迷你胶囊吃掉固定件和 4 段等距间距之外的全部高度（原有行为不变）。
+    // 2) 高度略紧：先压迷你胶囊，其余尺寸与间距保持原样。
+    val slack = available - fixed - gaps
+    if (slack >= RAIL_MINI_MIN) {
+        return single(1f, slack.coerceAtMost(RAIL_MINI_MAX))
+    }
+    if (slack >= RAIL_MINI_TIGHT) {
+        return single(1f, slack)
+    }
+
+    // 3) 还不够：整列等比缩小，所有尺寸与间距乘同一个系数，间距仍然平均。
+    val singleBase = fixed + gaps + RAIL_MINI_TIGHT
+    val singleScale = available.value / singleBase.value
+    if (singleScale >= RAIL_MIN_SINGLE_SCALE) {
+        return single(singleScale, RAIL_MINI_TIGHT * singleScale)
+    }
+
+    // 4) 双栏：左列是导航（搜索、页签条、工具），第二列放整条迷你播放器，各自占满高度。
+    val twoColumnBase = fixed + RAIL_GAP * 3
+    val twoScale = (available.value / twoColumnBase.value).coerceAtMost(1f)
+    if (twoScale >= RAIL_MIN_TWO_COLUMN_SCALE) {
+        val navWidth = RAIL_NAV_THICKNESS * twoScale
+        return RailFitPlan(
+            mode = RailFitMode.TWO_COLUMN,
+            scale = twoScale,
+            navThickness = navWidth,
+            miniThickness = RAIL_MINI_THICKNESS,
+            tabSlot = RAIL_TAB_SLOT * twoScale,
+            gap = RAIL_GAP * twoScale,
+            toolGap = RAIL_TOOL_GAP * twoScale,
+            miniLength = available.coerceIn(RAIL_MINI_TIGHT, RAIL_MINI_MAX),
+            totalWidth = RAIL_HORIZONTAL_PADDING * 2 + navWidth + RAIL_TWO_COLUMN_GAP + RAIL_MINI_THICKNESS,
+        )
+    }
+
+    // 5) 极端高度（分屏 / 超矮横屏）：按最小可读比例排布，并保留纵向滚动兜底。
+    return single(RAIL_MIN_TWO_COLUMN_SCALE, RAIL_MINI_TIGHT * RAIL_MIN_TWO_COLUMN_SCALE, RailFitMode.SCROLL)
+}
 
 @Composable
 internal fun LeftNavRail(
@@ -141,97 +236,122 @@ internal fun LeftNavRail(
     sidebarEnabled: Boolean,
     onOpenSidebar: () -> Unit,
     onOpenSettings: () -> Unit,
+    fit: RailFitPlan,
 ) {
     val expansion = playerExpansion.coerceIn(0f, 1f)
-    val barHeight = PlayerNavigationGeometry.barHeight
-
-    BoxWithConstraints(
-        Modifier
-            .width(RAIL_COLUMN_WIDTH)
-            .fillMaxHeight()
-            .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-        val tools = if (sidebarEnabled) 2 else 1
-        // 先扣掉搜索钮、页签条和工具组（含组内间距）的高度，剩下的全给迷你播放器：
-        // 它变长之后，设置钮自然被顶到最下方。外层 4 段间距：迷你→搜索→页签→工具组。
-        val toolGroup = barHeight * tools + RAIL_TOOL_GAP * (tools - 1)
-        val fixed = barHeight + RAIL_TAB_SLOT * tabs.size + toolGroup + RAIL_GAP * 4
-        val slack = maxHeight - fixed
-        val miniLength = if (slack < RAIL_MINI_MIN) RAIL_MINI_MIN else slack.coerceAtMost(RAIL_MINI_MAX)
-        // 手机横屏这类高度不够的情形，整列退化成可滚动，避免设置钮被裁到屏幕外。
-        val scrollable = slack < RAIL_MINI_MIN
-
+    val mini: @Composable (Modifier) -> Unit = { modifier ->
+        RailMiniCapsule(
+            model = model,
+            song = song,
+            navigationStyle = navigationStyle,
+            backdrop = backdrop,
+            navigationBackdrop = navigationBackdrop,
+            thickness = fit.miniThickness,
+            length = fit.miniLength,
+            scale = if (fit.mode == RailFitMode.TWO_COLUMN) 1f else fit.scale,
+            onOpenPlayer = onOpenPlayer,
+            anchor = onMiniAnchor,
+            modifier = modifier.graphicsLayer {
+                alpha = 1f - expansion * 0.94f
+                val s = 1f - expansion * 0.08f
+                scaleX = s
+                scaleY = s
+            },
+        )
+    }
+    val searchOrb: @Composable () -> Unit = {
+        RailSearchOrb(
+            backdrop = backdrop,
+            navigationStyle = navigationStyle,
+            navigationBackdrop = navigationBackdrop,
+            size = fit.navThickness,
+            anchor = onSearchAnchor,
+            onClick = onSearch,
+        )
+    }
+    val tabStrip: @Composable () -> Unit = {
+        RailTabStrip(
+            tabs = tabs,
+            selected = selected,
+            backdrop = backdrop,
+            navigationStyle = navigationStyle,
+            navigationBackdrop = navigationBackdrop,
+            slot = fit.tabSlot,
+            thickness = fit.navThickness,
+            scale = fit.scale,
+            onSelectTab = onSelectTab,
+        )
+    }
+    val toolsGroup: @Composable () -> Unit = {
         Column(
-            Modifier
-                .fillMaxSize()
-                .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+            Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(RAIL_GAP),
+            verticalArrangement = Arrangement.spacedBy(fit.toolGap),
         ) {
-            RailMiniCapsule(
-                model = model,
-                song = song,
-                navigationStyle = navigationStyle,
-                backdrop = backdrop,
-                navigationBackdrop = navigationBackdrop,
-                length = miniLength,
-                onOpenPlayer = onOpenPlayer,
-                anchor = onMiniAnchor,
-                modifier = Modifier.graphicsLayer {
-                    alpha = 1f - expansion * 0.94f
-                    val scale = 1f - expansion * 0.08f
-                    scaleX = scale
-                    scaleY = scale
-                },
-            )
-
-            RailSearchOrb(
-                backdrop = backdrop,
-                navigationStyle = navigationStyle,
-                navigationBackdrop = navigationBackdrop,
-                anchor = onSearchAnchor,
-                onClick = onSearch,
-            )
-
-            RailTabStrip(
-                tabs = tabs,
-                selected = selected,
-                backdrop = backdrop,
-                navigationStyle = navigationStyle,
-                navigationBackdrop = navigationBackdrop,
-                onSelectTab = onSelectTab,
-            )
-
-            // 迷你播放器封顶后多出来的高度留在这里，把下面两颗工具钮顶到底部。
-            if (!scrollable) Spacer(Modifier.weight(1f))
-            else Spacer(Modifier.height(RAIL_TOOL_GAP))
-
-            // 工具组单独排一组，组内拉开距离，别和页签条、彼此贴在一起。
-            Column(
-                Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(RAIL_TOOL_GAP),
-            ) {
-                if (sidebarEnabled) {
-                    RailCircleButton(
-                        icon = SidebarMenuIcon,
-                        description = tr("listening_archive", "听歌档案"),
-                        backdrop = backdrop,
-                        navigationStyle = navigationStyle,
-                        navigationBackdrop = navigationBackdrop,
-                        onClick = onOpenSidebar,
-                    )
-                }
-
+            if (sidebarEnabled) {
                 RailCircleButton(
-                    icon = MiuixIcons.Symbol.Settings.toImageVector(),
-                    description = tr("settings", "设置"),
+                    icon = SidebarMenuIcon,
+                    description = tr("listening_archive", "听歌档案"),
                     backdrop = backdrop,
                     navigationStyle = navigationStyle,
                     navigationBackdrop = navigationBackdrop,
-                    onClick = onOpenSettings,
+                    size = fit.navThickness,
+                    iconSize = 24.dp * fit.scale,
+                    onClick = onOpenSidebar,
                 )
+            }
+            RailCircleButton(
+                icon = MiuixIcons.Symbol.Settings.toImageVector(),
+                description = tr("settings", "设置"),
+                backdrop = backdrop,
+                navigationStyle = navigationStyle,
+                navigationBackdrop = navigationBackdrop,
+                size = fit.navThickness,
+                iconSize = 24.dp * fit.scale,
+                onClick = onOpenSettings,
+            )
+        }
+    }
+
+    Box(
+        Modifier
+            .width(fit.totalWidth)
+            .fillMaxHeight()
+            .statusBarsPadding()
+            .padding(horizontal = RAIL_HORIZONTAL_PADDING, vertical = RAIL_VERTICAL_PADDING),
+    ) {
+        if (fit.mode == RailFitMode.TWO_COLUMN) {
+            Row(
+                Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(RAIL_TWO_COLUMN_GAP),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    Modifier.width(fit.navThickness).fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(fit.gap),
+                ) {
+                    searchOrb()
+                    tabStrip()
+                    Spacer(Modifier.weight(1f))
+                    toolsGroup()
+                }
+                mini(Modifier)
+            }
+        } else {
+            val scrollable = fit.mode == RailFitMode.SCROLL
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(fit.gap),
+            ) {
+                mini(Modifier)
+                searchOrb()
+                tabStrip()
+                if (!scrollable) Spacer(Modifier.weight(1f)) else Spacer(Modifier.height(fit.toolGap))
+                toolsGroup()
             }
         }
     }
@@ -248,14 +368,16 @@ private fun RailMiniCapsule(
     navigationStyle: String,
     backdrop: Backdrop,
     navigationBackdrop: MiuixBackdrop?,
+    thickness: Dp,
     length: Dp,
+    scale: Float,
     onOpenPlayer: () -> Unit,
     anchor: (Rect) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MiuixTheme.colorScheme
-    val thickness = PlayerNavigationGeometry.miniHeight
     val shape = RoundedCornerShape(thickness / 2)
+    val coverSize = (thickness - 18.dp * scale).coerceAtLeast(16.dp * scale)
 
     Box(
         modifier
@@ -276,32 +398,32 @@ private fun RailMiniCapsule(
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(horizontal = 7.dp, vertical = 9.dp),
+                .padding(horizontal = 7.dp * scale, vertical = 9.dp * scale),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (song != null) {
-                Cover(song.artwork, Modifier.size(thickness - 18.dp), 13.dp)
+                Cover(song.artwork, Modifier.size(coverSize), 13.dp * scale)
             } else {
                 Box(
                     Modifier
-                        .size(thickness - 18.dp)
-                        .clip(RoundedCornerShape(13.dp))
+                        .size(coverSize)
+                        .clip(RoundedCornerShape(13.dp * scale))
                         .background(scheme.onSurfaceVariantSummary.copy(alpha = 0.12f)),
                 )
             }
-            Spacer(Modifier.height(8.dp))
-            RailVerticalLyric(model, Modifier.weight(1f).fillMaxWidth())
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(8.dp * scale))
+            RailVerticalLyric(model, Modifier.weight(1f).fillMaxWidth(), scale)
+            Spacer(Modifier.height(2.dp * scale))
             // 胶囊只有 60dp 宽，两颗按钮竖着放才有够大的点击区。
             PlayerButton(
                 if (model.playbackRequested) R.drawable.ic_player_pause else R.drawable.ic_player_play,
                 tr("play", "播放"),
-                scheme.onSurface, 19.dp, 28.dp, model::togglePlayback,
+                scheme.onSurface, 19.dp * scale, 28.dp * scale, model::togglePlayback,
             )
             PlayerButton(
                 R.drawable.ic_player_next,
                 tr("next_track", "下一首"),
-                scheme.onSurface, 17.dp, 26.dp, model::next,
+                scheme.onSurface, 17.dp * scale, 26.dp * scale, model::next,
             )
         }
     }
@@ -312,13 +434,13 @@ private fun RailMiniCapsule(
  * 换句时新的一列从下方滑入、旧的一列向上滑出（不做滚动字幕）。
  */
 @Composable
-private fun RailVerticalLyric(model: AuraViewModel, modifier: Modifier) {
+private fun RailVerticalLyric(model: AuraViewModel, modifier: Modifier, scale: Float = 1f) {
     val scheme = MiuixTheme.colorScheme
     val lines = model.lyrics
     if (lines.isEmpty()) {
         val only = model.currentLyricLine
         if (only.isNotBlank()) {
-            RailVerticalLine(only, scheme.onSurface, modifier)
+            RailVerticalLine(only, scheme.onSurface, modifier, scale)
         }
         return
     }
@@ -341,22 +463,24 @@ private fun RailVerticalLyric(model: AuraViewModel, modifier: Modifier) {
             text = lines.getOrNull(index)?.text?.trim().orEmpty(),
             color = scheme.onSurface,
             modifier = Modifier.fillMaxSize(),
+            scale = scale,
         )
     }
 }
 
 /** 把一句歌词拆成单字竖排；字多时自动收窄字距，仍放不下就用省略号收尾。 */
 @Composable
-private fun RailVerticalLine(text: String, color: Color, modifier: Modifier) {
+private fun RailVerticalLine(text: String, color: Color, modifier: Modifier, scale: Float = 1f) {
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         if (text.isEmpty()) return@BoxWithConstraints
         val available = maxHeight
-        val maxCell = 17.dp
-        val minCell = 11.dp
+        val s = scale.coerceIn(0.5f, 1f)
+        val maxCell = 17.dp * s
+        val minCell = 11.dp * s
         val cell = (available / text.length.coerceAtLeast(1)).coerceIn(minCell, maxCell)
         val fit = (available / cell).toInt().coerceAtLeast(1)
         val shown = if (text.length <= fit) text else text.take((fit - 1).coerceAtLeast(1)) + "…"
-        val fontSize = kotlin.math.min(cell.value * 0.86f, 15f).sp
+        val fontSize = kotlin.math.min(cell.value * 0.86f, 15f * s).sp
         Column(
             Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -383,10 +507,10 @@ private fun RailSearchOrb(
     backdrop: Backdrop,
     navigationStyle: String,
     navigationBackdrop: MiuixBackdrop?,
+    size: Dp,
     onClick: () -> Unit,
     anchor: (Rect) -> Unit,
 ) {
-    val size = PlayerNavigationGeometry.barHeight
     Box(
         Modifier
             .size(size)
@@ -421,14 +545,15 @@ private fun RailTabStrip(
     backdrop: Backdrop,
     navigationStyle: String,
     navigationBackdrop: MiuixBackdrop?,
+    slot: Dp,
+    thickness: Dp,
+    scale: Float,
     onSelectTab: (Int) -> Unit,
 ) {
     if (tabs.isEmpty()) return
     val view = LocalView.current
     val scheme = MiuixTheme.colorScheme
     val density = LocalDensity.current
-    val thickness = PlayerNavigationGeometry.barHeight
-    val slot = RAIL_TAB_SLOT
     val length = slot * tabs.size
     val shape = RoundedCornerShape(thickness / 2)
     val material = rememberModuleNavigationMaterial(NavigationStyle.HYPER_OS.preferenceValue)
@@ -446,8 +571,8 @@ private fun RailTabStrip(
 
     val slotPx = with(density) { slot.toPx() }
     val lengthPx = with(density) { length.toPx() }
-    val overhangPx = with(density) { GlassNavigationBarDefaults.IndicatorOverhang.toPx() }
-    val padPx = with(density) { GlassNavigationBarDefaults.IndicatorPaddingVertical.toPx() }
+    val overhangPx = with(density) { (GlassNavigationBarDefaults.IndicatorOverhang * scale).toPx() }
+    val padPx = with(density) { (GlassNavigationBarDefaults.IndicatorPaddingVertical * scale).toPx() }
     // 底栏滑块沿条方向比槽位长一点（IndicatorOverhang），横向留 IndicatorPaddingVertical。
     val pillPx = slotPx + overhangPx * 2f
     val pillThicknessPx = (with(density) { thickness.toPx() } - padPx * 2f).coerceAtLeast(1f)
@@ -633,7 +758,7 @@ private fun RailTabStrip(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(auraTabImageVector(id), labels[index], Modifier.size(24.dp), tint = tint)
+                    Icon(auraTabImageVector(id), labels[index], Modifier.size(24.dp * scale), tint = tint)
                 }
             }
         }
@@ -648,13 +773,15 @@ private fun RailCircleButton(
     backdrop: Backdrop,
     navigationStyle: String,
     navigationBackdrop: MiuixBackdrop?,
+    size: Dp,
+    iconSize: Dp,
     onClick: () -> Unit,
     anchor: ((Rect) -> Unit)? = null,
 ) {
     val view = LocalView.current
     Box(
         Modifier
-            .size(PlayerNavigationGeometry.barHeight)
+            .size(size)
             .then(if (anchor != null) Modifier.onGloballyPositioned { anchor(it.boundsInWindow()) } else Modifier)
             .pressScale(1.06f)
             .clip(CircleShape)
@@ -671,6 +798,6 @@ private fun RailCircleButton(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, description, Modifier.size(24.dp), tint = MiuixTheme.colorScheme.onSurface)
+        Icon(icon, description, Modifier.size(iconSize), tint = MiuixTheme.colorScheme.onSurface)
     }
 }
