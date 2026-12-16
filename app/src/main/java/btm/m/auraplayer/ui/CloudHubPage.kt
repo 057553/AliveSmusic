@@ -2157,7 +2157,7 @@ internal fun searchCategoryLabel(category: SearchCategory): String = when (categ
 }
 
 @Composable
-internal fun SearchFilters(model: AuraViewModel, navigationStyle: String, enabled: Boolean) {
+internal fun SearchFilters(model: AuraViewModel, navigationStyle: String, enabled: Boolean, forceInline: Boolean = false) {
     val settings = model.settings.value
     val searchConfig = settings.search
     val allowedScopes = searchConfig.effectiveSources(settings.cloudDisabled)
@@ -2167,7 +2167,7 @@ internal fun SearchFilters(model: AuraViewModel, navigationStyle: String, enable
     val scope = if (model.searchCloud) SearchContentScope.CLOUD else SearchContentScope.LOCAL
     val types = searchConfig.categories(scope, settings.cloudSearchSource)
     val material = rememberModuleNavigationMaterial(navigationStyle)
-    val inline = LocalAuraLayout.current.let { it.tablet && it.landscape }
+    val inline = forceInline || LocalAuraLayout.current.let { it.tablet && it.landscape }
     val scopeTabs: @Composable () -> Unit = {
         SoftGlassHeaderTabs(
             listOf(tr("local", "本地"), tr("cloud", "云端")),

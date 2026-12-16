@@ -1234,7 +1234,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                                 },
                                 onRemoveHistory = model::removeSearchHistoryItem,
                                 onClearHistory = model::clearSearchHistory,
-                                filterContent = { SearchFilters(model, searchNavigationStyle, enabled = searchOpen) },
+                                filterContent = { SearchFilters(model, searchNavigationStyle, enabled = searchOpen, forceInline = railChrome) },
                                 enabled = true,
                                 onDismiss = { searchOpen = false },
                                 onClosed = {
