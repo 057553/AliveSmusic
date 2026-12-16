@@ -201,13 +201,29 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
     // 平板上同时挂着两层封面（沉浸层 + 共享层），一次长按会被两层手势各收一次，
     // 直接取反就会出现「按下去先开 Coverflow 又立刻关掉」的空转，所以加一道时间窗去重。
     var coverLongPressAt by remember { mutableLongStateOf(0L) }
+    val railMorphNow by rememberUpdatedState(railMorph)
+    // 退出 Coverflow：平板横屏回到歌词页；手机/竖屏回到普通封面，不默认开歌词或队列。
+    val exitCoverflow: () -> Unit = remember {
+        {
+            coverflowForced = false
+            if (railMorphNow) {
+                lyricsOpen = true
+                queueOpen = false
+            } else {
+                lyricsOpen = false
+                queueOpen = false
+            }
+        }
+    }
     val onCoverLongPress: () -> Unit = remember {
         {
             val now = android.os.SystemClock.uptimeMillis()
             if (now - coverLongPressAt <= 400L) return@remember
             coverLongPressAt = now
-            coverflowForced = !coverflowForced
             if (coverflowForced) {
+                exitCoverflow()
+            } else {
+                coverflowForced = true
                 lyricsOpen = false
                 queueOpen = false
             }
@@ -661,6 +677,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                     CompositionLocalProvider(LocalPlayerSurfaceStyle provides surfaceStyle) {
                     FullPlayer(model, lyricProgress.value, expansion = morphProgress, miniColor = miniColor, miniSwipe = miniSwipeOffset.value + miniDrag.horizontalOffset,
                         coverflowForced = coverflowForced, onCoverLongPress = onCoverLongPress,
+                        onCoverflowExit = exitCoverflow, headerBackVisible = railSource,
                         miniWidth = morphMiniWidth, miniHeight = morphMiniHeight,
                         miniControlClearance = 110.dp - 50.dp * dock,
                         appearance = appearance, active = open && foreground && !shareActive, controlsUnobscured = !actionsBusy && !lyricMenuOpen && !shareActive,
@@ -861,6 +878,8 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                        oneUi: PlayerOneUiColors? = null,
                        coverflowForced: Boolean = false,
                        onCoverLongPress: () -> Unit = {},
+                       onCoverflowExit: () -> Unit = {},
+                       headerBackVisible: Boolean = false,
                        hideWhenCollapsed: Boolean = false) {
     val song = model.current ?: return
     if (hideWhenCollapsed && expansion.value <= .05f) {
@@ -1023,6 +1042,8 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                 onQualityMenuExpanded = onQualityMenuExpandedCb,
                 onDragActiveChange = onDragActiveChangeCb,
                 onCoverLongPress = onCoverLongPress,
+                onCoverflowExit = onCoverflowExit,
+                headerBackVisible = headerBackVisible,
             )
         }
 
@@ -1838,6 +1859,8 @@ private fun FullPlayerCoverThemeStageLayer(
     onQualityMenuExpanded: (Boolean) -> Unit,
     onDragActiveChange: (Boolean) -> Unit,
     onCoverLongPress: () -> Unit,
+    onCoverflowExit: () -> Unit,
+    headerBackVisible: Boolean,
 ) {
     val metrics by rememberUpdatedState(m)
     val stageVisibleState = rememberUpdatedState(stageVisible)
@@ -1903,6 +1926,8 @@ private fun FullPlayerCoverThemeStageLayer(
         onQualityMenuExpanded = onQualityMenuExpanded,
         onDragActiveChange = onDragActiveChange,
         onCoverLongPress = onCoverLongPress,
+        onCoverflowExit = onCoverflowExit,
+        headerBackVisible = headerBackVisible,
     )
     when (m.activeCoverTheme) {
         CoverTheme.COVERFLOW -> PlayerCoverflowStage(params = stageParams, modifier = stageMod)
