@@ -128,6 +128,22 @@ data class KugouLoginResult(
     val cookie: String = "",
 )
 
+/** 手机号绑定多个酷狗账号时的候选项。 */
+data class KugouLoginAccount(
+    val userid: String,
+    val nickname: String = "",
+    val avatar: String = "",
+)
+
+enum class KugouPhoneLoginStatus { SUCCESS, NEED_ACCOUNT, FAILED }
+
+data class KugouPhoneLoginResult(
+    val status: KugouPhoneLoginStatus,
+    val message: String = "",
+    val login: KugouLoginResult? = null,
+    val accounts: List<KugouLoginAccount> = emptyList(),
+)
+
 /**
  * 酷狗概念版云端客户端。
  *
@@ -263,23 +279,32 @@ class KugouApi(
         return if (base.isEmpty()) "dfid=$device" else "$base; dfid=$device"
     }
 
-    private suspend fun get(path: String, params: Map<String, String> = emptyMap()): JSONObject? =
+    private suspend fun get(
+        path: String,
+        params: Map<String, String> = emptyMap(),
+        noCache: Boolean = false,
+        acceptAnyStatus: Boolean = false,
+    ): JSONObject? =
         withContext(Dispatchers.IO) {
             val base = baseUrl() ?: return@withContext null
             val builder = "$base$path".toHttpUrl().newBuilder()
             params.forEach { (k, v) -> if (v.isNotEmpty()) builder.addQueryParameter(k, v) }
+            // 本地服务对 GET 响应有 120s 缓存（apicache）；写操作与登录流程必须绕过，
+            // 否则同一首歌重复收藏 / 刚建歌单后立刻加歌会读到旧响应（表现为「添加失败」）。
+            if (noCache) builder.addQueryParameter("t", System.currentTimeMillis().toString())
             ensureDfid()
             val cookie = effectiveCookie()
             if (cookie.isNotEmpty()) builder.addQueryParameter("cookie", cookie)
-            val request = Request.Builder()
+            val requestBuilder = Request.Builder()
                 .url(builder.build())
                 .header("Accept", "application/json")
-                .get()
-                .build()
+            if (noCache) {
+                requestBuilder.header("x-apicache-bypass", "1").header("Cache-Control", "no-cache")
+            }
             try {
-                client.newCall(request).execute().use { response ->
+                client.newCall(requestBuilder.get().build()).execute().use { response ->
                     val body = response.body?.string().orEmpty()
-                    if (!response.isSuccessful || body.isBlank()) {
+                    if ((!response.isSuccessful && !acceptAnyStatus) || body.isBlank()) {
                         Log.w(TAG, "GET $path -> HTTP ${response.code}, body=${body.take(200)}")
                         return@use null
                     }
@@ -691,6 +716,73 @@ class KugouApi(
         return KugouLoginResult(false, "等待扫码")
     }
 
+    // ---- 手机号验证码登录（对齐 md3Music 的 /captcha/sent + /login/cellphone） ----
+
+    /** 发送登录短信验证码。返回 (是否成功, 提示文案)。 */
+    suspend fun sendLoginCaptcha(mobile: String): Pair<Boolean, String> {
+        val phone = mobile.trim()
+        if (phone.length != 11) return false to "请输入11位手机号"
+        val json = get("/captcha/sent", mapOf("mobile" to phone), noCache = true)
+            ?: return false to "发送失败，请检查网络后重试"
+        if (json.optInt("status", 0) == 1) return true to "验证码已发送"
+        val message = firstNonBlank(json, "error_msg", "message", "msg").orEmpty()
+            .ifBlank { "发送验证码失败，请稍后重试" }
+        return false to message
+    }
+
+    /**
+     * 手机号 + 验证码登录。一个手机号可能绑定多个账号：此时返回 NEED_ACCOUNT 与候选项，
+     * 调用方选择后携带 [userid] 再登录一次。
+     */
+    suspend fun loginByCellphone(mobile: String, code: String, userid: String = ""): KugouPhoneLoginResult {
+        val phone = mobile.trim()
+        val captcha = code.trim()
+        if (phone.length != 11) return KugouPhoneLoginResult(KugouPhoneLoginStatus.FAILED, "请输入11位手机号")
+        if (captcha.isBlank()) return KugouPhoneLoginResult(KugouPhoneLoginStatus.FAILED, "请输入验证码")
+        val params = mutableMapOf("mobile" to phone, "code" to captcha)
+        if (userid.isNotBlank()) params["userid"] = userid
+        // 多账号响应会被本地服务包装成非 2xx（HTTP 502 + error_code=34175），必须读取 body。
+        val json = get("/login/cellphone", params, noCache = true, acceptAnyStatus = true)
+            ?: return KugouPhoneLoginResult(KugouPhoneLoginStatus.FAILED, "网络错误，请稍后重试")
+        val data = json.optJSONObject("data") ?: json
+        val token = data.optString("token").ifBlank { json.optString("token") }
+        val uid = data.optString("userid").ifBlank { json.optString("userid") }
+        if (json.optInt("status", data.optInt("status", 0)) == 1 && token.isNotBlank() && uid.isNotBlank()) {
+            return KugouPhoneLoginResult(KugouPhoneLoginStatus.SUCCESS, "登录成功", parseLoginJson(json))
+        }
+        val accounts = parseLoginAccounts(data).ifEmpty { parseLoginAccounts(json) }
+        if (accounts.isNotEmpty()) {
+            return KugouPhoneLoginResult(KugouPhoneLoginStatus.NEED_ACCOUNT, "该手机号绑定了多个账号，请选择要登录的账号", accounts = accounts)
+        }
+        val message = firstNonBlank(json, "error_msg", "message", "msg").orEmpty()
+            .ifBlank { firstNonBlank(data, "error_msg", "message", "msg").orEmpty() }
+            .ifBlank { "登录失败，请检查验证码后重试" }
+        return KugouPhoneLoginResult(KugouPhoneLoginStatus.FAILED, message)
+    }
+
+    private fun parseLoginAccounts(obj: JSONObject): List<KugouLoginAccount> {
+        val rows = obj.optJSONArray("info_list")
+            ?: obj.optJSONArray("user_list")
+            ?: obj.optJSONArray("userList")
+            ?: obj.optJSONArray("lists")
+            ?: obj.optJSONArray("list")
+            ?: return emptyList()
+        val out = ArrayList<KugouLoginAccount>()
+        for (i in 0 until rows.length()) {
+            val item = rows.optJSONObject(i) ?: continue
+            val id = firstNonBlank(item, "userid", "user_id", "uid", "id").orEmpty()
+            if (id.isBlank()) continue
+            out.add(
+                KugouLoginAccount(
+                    userid = id,
+                    nickname = stripHtml(firstNonBlank(item, "nickname", "nick_name", "username", "name").orEmpty()),
+                    avatar = item.kugouImage("pic", "avatar", "head_img", "user_pic", "imgurl"),
+                )
+            )
+        }
+        return out.distinctBy { it.userid }
+    }
+
     private fun parseLoginJson(json: JSONObject): KugouLoginResult {
         val data = json.optJSONObject("data") ?: json
         val token = data.optString("token").ifBlank { json.optString("token") }
@@ -859,9 +951,22 @@ class KugouApi(
         if (listId.isBlank()) return false
         val hash = song.kugouHash
         if (hash.isBlank()) return false
-        val json = get("/playlist/tracks/add", mapOf("listid" to listId, "data" to trackAddData(listOf(song))))
-            ?: return false
-        return isBizOk(json)
+        val data = trackAddData(listOf(song))
+        // 本地服务有 GET 缓存，且上游偶发限流 / 短暂超时；写操作绕过缓存并重试一次。
+        repeat(2) { attempt ->
+            val json = get("/playlist/tracks/add", mapOf("listid" to listId, "data" to data), noCache = true)
+            if (json != null) {
+                if (isBizOk(json)) return true
+                val message = firstNonBlank(json, "error_msg", "msg", "message").orEmpty()
+                val code = json.optInt("error_code", json.optInt("errcode", 0))
+                // 歌曲已经在歌单里时上游会返回非 1 的状态；目标已达成，按成功处理。
+                if (message.contains("已在") || message.contains("已存在") || message.contains("已经")) return true
+                Log.w(TAG, "playlist/tracks/add listid=$listId 失败 status=${json.opt("status")} code=$code msg=$message")
+                if (code != 0 && code !in setOf(3, 500, 503)) return false
+            }
+            if (attempt == 0) kotlinx.coroutines.delay(350)
+        }
+        return false
     }
 
     /** 取消收藏：上游按歌单记录 fileid 匹配，先反查 hash 对应的记录 id，找不到才退回 hash。 */
@@ -869,7 +974,7 @@ class KugouApi(
         if (listId.isBlank() || hash.isBlank()) return false
         val recordId = recordFileId.takeIf { it > 0L } ?: resolveLikedFileId(listId, hash)
         val key = recordId?.toString() ?: hash
-        val json = get("/playlist/tracks/del", mapOf("listid" to listId, "fileids" to key)) ?: return false
+        val json = get("/playlist/tracks/del", mapOf("listid" to listId, "fileids" to key), noCache = true) ?: return false
         return isBizOk(json)
     }
 
@@ -906,6 +1011,7 @@ class KugouApi(
                 "list_create_userid" to cookieUserId,
                 "list_create_listid" to "0",
             ),
+            noCache = true,
         ) ?: return null
         val data = json.optJSONObject("data") ?: json
         val listId = firstNonBlank(data, "listid", "list_id", "specialid", "global_collection_id")
@@ -925,6 +1031,7 @@ class KugouApi(
                 "type" to "0",
                 "total_ver" to playlistTotalVer.toString(),
             ),
+            noCache = true,
         ) ?: return false
         return isBizOk(json)
     }
@@ -947,6 +1054,7 @@ class KugouApi(
                 "list_create_listid" to parts[3],
                 "list_create_gid" to globalCollectionId,
             ),
+            noCache = true,
         ) ?: return null
         if (!isBizOk(json)) return null
         val data = json.optJSONObject("data") ?: json
@@ -956,7 +1064,7 @@ class KugouApi(
     /** 删除歌单。删除端点的 type 语义与 update 相反：1 = 自建、0 = 取消收藏。 */
     suspend fun deletePlaylist(listId: String, collected: Boolean = false): Boolean {
         if (listId.isBlank()) return false
-        val json = get("/playlist/del", mapOf("listid" to listId, "type" to if (collected) "0" else "1")) ?: return false
+        val json = get("/playlist/del", mapOf("listid" to listId, "type" to if (collected) "0" else "1"), noCache = true) ?: return false
         return isBizOk(json)
     }
 

@@ -595,6 +595,22 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
             }
         }
     }
+    // 平板/横屏左侧 Rail 始终可见：处于设置、歌单详情等二级页时点标签页，
+    // 需要先关掉整层页面栈再切到对应标签页，而不是只改被盖住的 selected。
+    val selectRailTab: (Int) -> Unit = { tab ->
+        selected.intValue = tab
+        if (pages.isNotEmpty() && !closing) {
+            val leavingRoutes = pages.toList()
+            seamless.entries.clear()
+            pages.clear()
+            playerReturnIndex = -1
+            searchReturnDepth = null
+            for (route in leavingRoutes) {
+                if (route.startsWith("collection:")) route.substringAfter(':').toLongOrNull()?.let(model::closeCollection)
+                if (route == "directory") model.closeDirectory()
+            }
+        }
+    }
     val backState = rememberMomentumPredictiveBack(
         enabled = page != null && settings.predictive && seamless.entries[pages.lastIndex] == null && !closing && !searchOwnsBack && !playerOpen,
         maxProgress = settings.maxBackProgress, onBack = dismissPage)
@@ -1109,7 +1125,7 @@ private fun AuraShell(model: AuraViewModel, onEnterOobe: () -> Unit = {}) {
                             song = railSong,
                             selected = selected.intValue,
                             tabs = navigationTabs,
-                            onSelectTab = { selected.intValue = it },
+                            onSelectTab = selectRailTab,
                             navigationStyle = settings.navigation,
                             backdrop = backdrop,
                             navigationBackdrop = navigationBackdrop,

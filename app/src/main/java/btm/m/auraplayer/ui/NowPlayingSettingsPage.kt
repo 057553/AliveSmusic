@@ -282,6 +282,11 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
                         store.update { it.copy(tokyoSceneLandmark = TokyoSceneLandmark.entries[index]) }
                     }
                 }
+                SwitchPreference(
+                    title = tr("player_bluetooth_lyrics", "蓝牙歌词"),
+                    summary = tr("player_bluetooth_lyrics_summary", "把当前歌词行发送到蓝牙耳机/车机的歌曲标题上，艺术家保留「歌手 - 歌名」"),
+                    checked = state.bluetoothLyrics,
+                ) { value -> store.update { it.copy(bluetoothLyrics = value) } }
                 SwitchPreference(tr("player_lyrics_awake", "显示歌词时屏幕常亮"), checked = state.keepLyricsAwake) { value -> store.update { it.copy(keepLyricsAwake = value) } }
                 SwitchPreference(tr("player_lyrics_immersive", "歌词自动沉浸"), checked = state.immersiveLyrics) { value -> store.update { it.copy(immersiveLyrics = value) } }
                 immersion.AnimatedVisibility(visible = { it }, enter = fadeIn(tween(220)) + expandVertically(tween(220)),

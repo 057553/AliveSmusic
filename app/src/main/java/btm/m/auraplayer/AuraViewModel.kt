@@ -674,7 +674,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     }.getOrNull()
                     val resolvedListId = resolved?.listId.orEmpty()
                     if (resolvedListId.isNotBlank()) {
-                        runCatching { app.kugou.addLikedTrack(resolvedListId, songToAdd) }
+                        runCatching { app.kugou.addLikedTrack(resolvedListId, kugouSongWithDetails(songToAdd)) }
                         refreshKugou(force = true)
                     }
                 }
@@ -693,7 +693,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             kugouMessage = tr("kugou_playlist_created", "歌单已创建")
             kugouPlaylistBusy = false
             if (songToAdd != null) {
-                val added = runCatching { app.kugou.addLikedTrack(listId, songToAdd) }.getOrDefault(false)
+                val added = runCatching { app.kugou.addLikedTrack(listId, kugouSongWithDetails(songToAdd)) }.getOrDefault(false)
                 if (!added) kugouMessage = tr("kugou_playlist_add_failed", "歌单已创建，但歌曲添加失败")
             }
             // Let the local row render first; a server refresh that arrives immediately
@@ -711,10 +711,18 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     /** Add a Kugou song to one of the user's own Kugou playlists. */
     fun kugouAddSongToPlaylist(playlist: CloudPlaylist, song: Song, complete: (Boolean) -> Unit = {}) {
         if (!song.isKugou || playlist.provider != PROVIDER_KUGOU) { complete(false); return }
-        val listId = kugouOwnListIds[playlist.id].orEmpty().ifBlank { playlist.remoteId }
-        if (listId.isBlank()) { complete(false); return }
         viewModelScope.launch {
-            val ok = runCatching { app.kugou.addLikedTrack(listId, song) }.getOrDefault(false)
+            // 自己的歌单只能走 listid 接口。映射可能因刷新丢失，或者 remoteId 是
+            // global_collection_id（非纯数字），这里逐级兜底，必要时重新拉取用户歌单。
+            var listId = resolveKugouListId(playlist)
+            if (listId.isBlank()) listId = resolveKugouListIdFromServer(playlist)
+            if (listId.isBlank()) {
+                kugouMessage = tr("kugou_playlist_add_failed", "添加到歌单失败")
+                complete(false)
+                return@launch
+            }
+            val payload = kugouSongWithDetails(song)
+            val ok = runCatching { app.kugou.addLikedTrack(listId, payload) }.getOrDefault(false)
             if (ok) {
                 kugouPlaylists = kugouPlaylists.map { if (it.id == playlist.id) it.copy(count = it.count + 1) else it }
                 pendingKugouPlaylists = pendingKugouPlaylists.map { if (it.id == playlist.id) it.copy(count = it.count + 1) else it }
@@ -723,6 +731,33 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             }
             complete(ok)
         }
+    }
+
+    private fun resolveKugouListId(playlist: CloudPlaylist): String {
+        kugouOwnListIds[playlist.id].orEmpty().takeIf { it.isNotBlank() }?.let { return it }
+        val remote = playlist.remoteId
+        // listid 一定是纯数字；global_collection_id（形如 xxx_userid_listid）不能直接当 listid 用。
+        return if (remote.isNotBlank() && remote.all(Char::isDigit)) remote else ""
+    }
+
+    private suspend fun resolveKugouListIdFromServer(playlist: CloudPlaylist): String {
+        val all = runCatching { app.kugou.userPlaylists(1, 60) }.getOrNull().orEmpty()
+        val match = all.firstOrNull { it.listId.isNotBlank() && it.globalCollectionId == playlist.remoteId }
+            ?: all.firstOrNull { it.listId.isNotBlank() && it.toCloudPlaylist().id == playlist.id }
+            ?: all.firstOrNull { it.listId.isNotBlank() && it.name == playlist.name }
+        if (match == null) return ""
+        all.filter { (it.isOwn || it.isLiked) && it.listId.isNotBlank() }
+            .forEach { kugouOwnListIds[it.toCloudPlaylist().id] = it.listId }
+        return match.listId
+    }
+
+    /** 部分列表（如「我喜欢的」）只回 hash，缺 album_audio_id 时添歌会被上游拒绝，先补一次详情。 */
+    private suspend fun kugouSongWithDetails(song: Song): Song {
+        if (song.kugouAlbumAudioId.isNotBlank() && song.albumRemoteId.isNotBlank()) return song
+        val hash = song.kugouHash
+        if (hash.isBlank()) return song
+        val detail = runCatching { app.kugou.songsDetails(listOf(hash))[hash] }.getOrNull() ?: return song
+        return song.filledFrom(detail.toSong())
     }
 
     /** 管理接口（改名/删除/取消收藏）只认 listid，不是 global_collection_id。 */
@@ -2004,6 +2039,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             if (current?.key == song.key) { localAudioBase = detail; localAudioDetails = detail.withFormat(audioFormat) }
         }
         lyricKey = song?.key; lyricJob?.cancel(); lyrics = emptyList(); currentLyricLine = ""; resolvedLyricsVariant = null; hasDualTranslationSources = false; lyricsLoading = song != null
+        btm.m.auraplayer.playback.BluetoothLyricsBridge.clear()
         if (song == null) return
         lyricJob = viewModelScope.launch {
             try {
@@ -2011,12 +2047,23 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     resolvedLyricsVariant = resolved
                     hasDualTranslationSources = resolved.hasDualTranslationSources
                     lyrics = resolved.select(lyricTranslationSource)
+                    publishBluetoothLyrics(song.key)
                     if (lyrics.isNotEmpty()) lyricsLoading = false
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { android.util.Log.w("AuraLyrics", "Lyrics lookup failed", e) }
             finally { if (lyricKey == song.key) lyricsLoading = false }
         }
+    }
+    /** 把当前歌词时间轴同步给播放服务的蓝牙歌词通道（后台播放时也能按进度逐句更新）。 */
+    private fun publishBluetoothLyrics(songKey: String) {
+        btm.m.auraplayer.playback.BluetoothLyricsBridge.setLines(
+            songKey,
+            lyrics.mapNotNull { line ->
+                val text = line.text.trim()
+                if (text.isEmpty()) null else line.start.toLong() to text
+            },
+        )
     }
     fun lyricsOptions(translation: Boolean, pronunciation: Boolean) {
         showTranslation = translation; showPronunciation = pronunciation
@@ -2026,6 +2073,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         lyricTranslationSource = source
         playbackPreferences.translationSource = source
         resolvedLyricsVariant?.let { lyrics = it.select(source) }
+        publishBluetoothLyrics(lyricKey.orEmpty())
         app.floatingLyricsController.notifyTranslationSourceChanged()
         app.hyperIslandLyricsController.notifyTranslationSourceChanged()
     }
@@ -2054,6 +2102,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             resolvedLyricsVariant = updated
             hasDualTranslationSources = updated.hasDualTranslationSources
             lyrics = updated.select(lyricTranslationSource)
+            publishBluetoothLyrics(song.key)
             lyricsLoading = false
         }
         app.floatingLyricsController.updateResolvedLyrics(song.key, updated)
@@ -2229,6 +2278,13 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     var kugouQrUrl by mutableStateOf(""); private set
     var kugouLoginMode by mutableStateOf("kugou"); private set
     var kugouLoginMessage by mutableStateOf(""); private set
+    var kugouCaptchaSending by mutableStateOf(false); private set
+    var kugouPhoneLogging by mutableStateOf(false); private set
+    var kugouPhoneCountdown by mutableIntStateOf(0); private set
+    var kugouPendingAccounts by mutableStateOf<List<btm.m.auraplayer.data.KugouLoginAccount>>(emptyList()); private set
+    private var kugouPhoneMobile = ""
+    private var kugouPhoneCode = ""
+    private var kugouPhoneCountdownJob: kotlinx.coroutines.Job? = null
     private var kugouLoginJob: kotlinx.coroutines.Job? = null
     private var kugouThirdPartySession: org.json.JSONObject? = null
     private var kugouQrPrefetch: btm.m.auraplayer.data.KugouQrSession? = null
@@ -2250,6 +2306,11 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         kugouQrImage = ""
         kugouQrUrl = ""
         kugouThirdPartySession = null
+        kugouPendingAccounts = emptyList()
+        if (mode == "phone") {
+            kugouLoginMessage = "请输入手机号并获取验证码"
+            return
+        }
         kugouLoginMessage = "正在获取二维码…"
         kugouLoginJob = viewModelScope.launch {
             when (mode) {
@@ -2317,6 +2378,79 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---- 酷狗手机号验证码登录（对齐 md3Music） ----
+
+    fun sendKugouLoginCaptcha(mobile: String) {
+        if (kugouCaptchaSending || kugouPhoneCountdown > 0) return
+        val phone = mobile.trim()
+        if (phone.length != 11) { kugouLoginMessage = "请输入11位手机号"; return }
+        kugouCaptchaSending = true
+        kugouLoginMessage = "正在发送验证码…"
+        viewModelScope.launch {
+            val pair = runCatching { app.kugou.sendLoginCaptcha(phone) }
+                .getOrDefault(false to "发送失败，请检查网络后重试")
+            kugouCaptchaSending = false
+            kugouLoginMessage = pair.second
+            if (pair.first) startKugouCaptchaCountdown()
+        }
+    }
+
+    private fun startKugouCaptchaCountdown() {
+        kugouPhoneCountdownJob?.cancel()
+        kugouPhoneCountdown = 60
+        kugouPhoneCountdownJob = viewModelScope.launch {
+            while (kugouPhoneCountdown > 0) {
+                kotlinx.coroutines.delay(1000)
+                kugouPhoneCountdown--
+            }
+        }
+    }
+
+    fun loginKugouByPhone(mobile: String, code: String) {
+        loginKugouByPhoneInternal(mobile.trim(), code.trim(), "")
+    }
+
+    private fun loginKugouByPhoneInternal(mobile: String, code: String, userid: String) {
+        if (kugouPhoneLogging) return
+        if (mobile.length != 11) { kugouLoginMessage = "请输入11位手机号"; return }
+        if (code.isBlank()) { kugouLoginMessage = "请输入验证码"; return }
+        kugouPhoneLogging = true
+        kugouLoginMessage = "正在登录…"
+        viewModelScope.launch {
+            val res = runCatching { app.kugou.loginByCellphone(mobile, code, userid) }.getOrNull()
+            kugouPhoneLogging = false
+            when (res?.status) {
+                btm.m.auraplayer.data.KugouPhoneLoginStatus.SUCCESS -> {
+                    kugouPendingAccounts = emptyList()
+                    res.login?.let { finishKugouLogin(it) }
+                }
+                btm.m.auraplayer.data.KugouPhoneLoginStatus.NEED_ACCOUNT -> {
+                    kugouPhoneMobile = mobile
+                    kugouPhoneCode = code
+                    kugouPendingAccounts = res.accounts
+                    kugouLoginMessage = res.message.ifBlank { "该手机号绑定了多个账号，请选择要登录的账号" }
+                }
+                else -> kugouLoginMessage = res?.message?.ifBlank { "登录失败，请稍后重试" } ?: "登录失败，请检查网络后重试"
+            }
+        }
+    }
+
+    fun chooseKugouPhoneAccount(account: btm.m.auraplayer.data.KugouLoginAccount) {
+        if (kugouPhoneLogging || kugouPhoneMobile.isBlank()) return
+        kugouPhoneLogging = true
+        kugouLoginMessage = "正在登录…"
+        viewModelScope.launch {
+            val res = runCatching { app.kugou.loginByCellphone(kugouPhoneMobile, kugouPhoneCode, account.userid) }.getOrNull()
+            kugouPhoneLogging = false
+            if (res?.status == btm.m.auraplayer.data.KugouPhoneLoginStatus.SUCCESS && res.login != null) {
+                kugouPendingAccounts = emptyList()
+                finishKugouLogin(res.login)
+            } else {
+                kugouLoginMessage = res?.message?.ifBlank { "登录失败，请稍后重试" } ?: "登录失败，请检查网络后重试"
+            }
+        }
+    }
+
     private fun finishKugouLogin(result: btm.m.auraplayer.data.KugouLoginResult) {
         app.saveKugouSession(result.cookie)
         app.saveKugouProfile(result.nickname, result.avatar)
@@ -2325,6 +2459,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         kugouQrImage = ""; kugouQrUrl = ""
         kugouLoginMessage = ""
         kugouQrPrefetch = null
+        kugouPendingAccounts = emptyList()
+        kugouPhoneCountdownJob?.cancel(); kugouPhoneCountdown = 0
+        kugouPhoneMobile = ""; kugouPhoneCode = ""
         clearKugouState()
         // Show the account immediately; the full library refresh runs behind it.
         if (result.userId > 0L || result.nickname.isNotBlank()) {
@@ -2347,11 +2484,18 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         kugouQrImage = ""
         kugouQrUrl = ""
         kugouLoginMessage = ""
+        kugouPendingAccounts = emptyList()
+        kugouPhoneCountdownJob?.cancel()
+        kugouPhoneCountdown = 0
+        kugouPhoneMobile = ""; kugouPhoneCode = ""
     }
 
     fun logoutKugou() {
         kugouLoginJob?.cancel()
         kugouLoginJob = null
+        kugouPhoneCountdownJob?.cancel()
+        kugouPhoneCountdown = 0
+        kugouPendingAccounts = emptyList()
         kugouQrPrefetchJob?.cancel()
         kugouQrPrefetchJob = null
         kugouQrPrefetch = null
@@ -3321,9 +3465,23 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         }
         val generation = cloudGeneration
         viewModelScope.launch {
-            try {
-                app.api.addSongsToPlaylist(playlist.id, songIds)
-                if (generation != cloudGeneration) { complete(false); return@launch }
+            // 网易云客户端接口偶发限流 / 网络抖动，失败重试一次再判定。
+            var added = false
+            for (attempt in 0 until 2) {
+                try {
+                    app.api.addSongsToPlaylist(playlist.id, songIds)
+                    added = true
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (attempt == 0) kotlinx.coroutines.delay(400)
+                }
+            }
+            if (!added) { complete(false); return@launch }
+            // 请求已经成功：即便期间发生过云端刷新（generation 变化），也只是跳过本地乐观更新，
+            // 不能再回报「添加失败」让用户重复点击。
+            if (generation == cloudGeneration) {
                 cloudContents.remove(contentKey(playlist))
                 collectionDestinations.values.mapNotNull { it.cloud }
                     .filter { it.source == "playlist" && it.playlist.id == playlist.id }
@@ -3339,12 +3497,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 cloudPlaylists = cloudPlaylists.map { entry ->
                     if (entry.id == playlist.id) entry.copy(count = entry.count + songIds.size) else entry
                 }
-                complete(true)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                complete(false)
             }
+            complete(true)
         }
     }
 

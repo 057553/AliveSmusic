@@ -265,6 +265,8 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
     val revision = model.history.revision
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    // 弹层每次重新打开都回到干净状态，避免上一次的「添加失败」残留到下一次。
+    LaunchedEffect(show) { if (show) { busy = false; failed = false } }
     var name by remember { mutableStateOf("") }
     var createOpen by remember { mutableStateOf(false) }
     val currentSource = model.settings.value.cloudSource

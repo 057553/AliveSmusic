@@ -149,6 +149,8 @@ data class NowPlayingConfig(
     val lyricSizeInMoreSheet: Boolean = false,
     val preferEmbeddedLyrics: Boolean = true,
     val preferLyricLibrary: Boolean = true,
+    /** 蓝牙歌词：把当前歌词行写入媒体会话 TITLE，让蓝牙耳机/车机显示歌词。 */
+    val bluetoothLyrics: Boolean = false,
 ) {
     val usesArtworkBackground: Boolean
         get() = theme == PlayerTheme.AURORA_BLUR ||
@@ -268,6 +270,7 @@ internal object NowPlayingCodec {
         put("lyricSizeInMoreSheet", c.lyricSizeInMoreSheet)
         put("preferEmbeddedLyrics", c.preferEmbeddedLyrics)
         put("preferLyricLibrary", c.preferLyricLibrary)
+        put("bluetoothLyrics", c.bluetoothLyrics)
     }.toString()
     fun decode(raw: String): NowPlayingConfig = runCatching {
         val j = JSONObject(raw); val defaults = NowPlayingConfig()
@@ -354,6 +357,7 @@ internal object NowPlayingCodec {
             lyricSizeInMoreSheet = j.optBoolean("lyricSizeInMoreSheet", defaults.lyricSizeInMoreSheet),
             preferEmbeddedLyrics = j.optBoolean("preferEmbeddedLyrics", defaults.preferEmbeddedLyrics),
             preferLyricLibrary = j.optBoolean("preferLyricLibrary", defaults.preferLyricLibrary),
+            bluetoothLyrics = j.optBoolean("bluetoothLyrics", defaults.bluetoothLyrics),
         )
     }.getOrDefault(NowPlayingConfig())
 }

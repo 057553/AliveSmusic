@@ -96,6 +96,7 @@ class PlaybackService : MediaSessionService() {
     private var lastAppliedLyricsButtonActive: Boolean? = null
     private var playerInstance: ExoPlayer? = null
     private var transportInstance: btm.m.auraplayer.audio.FadingPlayer? = null
+    private var bluetoothLyricPlayer: BluetoothLyricPlayer? = null
     private var usbAudioSink: btm.m.auraplayer.audio.usb.UsbExclusiveAudioSink? = null
     private var usbReceiver: BroadcastReceiver? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
@@ -381,6 +382,8 @@ class PlaybackService : MediaSessionService() {
         val transport = btm.m.auraplayer.audio.FadingPlayer(player, app.effects, serviceScope)
         playerInstance = player
         transportInstance = transport
+        val lyricPlayer = BluetoothLyricPlayer(transport)
+        bluetoothLyricPlayer = lyricPlayer
         val bitmapLoader = CacheBitmapLoader(AuraMediaBitmapLoader(this, DataSourceBitmapLoader(this)))
         val initialLyricsActive = app.floatingLyricsController.isEffectivelyActive()
         lastAppliedLyricsButtonActive = initialLyricsActive
@@ -413,7 +416,7 @@ class PlaybackService : MediaSessionService() {
                 return super.onCustomCommand(session, controller, customCommand, args)
             }
         }
-        session = MediaSession.Builder(this, transport)
+        session = MediaSession.Builder(this, lyricPlayer)
             .setSessionActivity(activity)
             .setBitmapLoader(bitmapLoader)
             .setCallback(sessionCallback)
@@ -431,6 +434,22 @@ class PlaybackService : MediaSessionService() {
             while (true) {
                 kotlinx.coroutines.delay(5_000L)
                 runCatching { snapshotProgress() }
+            }
+        }
+        // 蓝牙歌词：开启后每 250ms 把当前歌词行写进对外广播的媒体元数据（TITLE），
+        // 关闭或没有歌词时恢复真实歌名/歌手。后台播放时也持续生效。
+        serviceScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(250L)
+                val lyricPlayer = bluetoothLyricPlayer ?: continue
+                val player = playerInstance ?: continue
+                val enabled = app.nowPlaying.state.value.bluetoothLyrics
+                if (!enabled) {
+                    lyricPlayer.update(false, "")
+                } else {
+                    val position = runCatching { player.currentPosition }.getOrDefault(0L)
+                    lyricPlayer.update(true, BluetoothLyricsBridge.lineAt(position))
+                }
             }
         }
         serviceScope.launch {
@@ -798,6 +817,7 @@ class PlaybackService : MediaSessionService() {
         (application as AuraApplication).effects.audioSessionId = 0
         playerInstance = null
         transportInstance = null
+        bluetoothLyricPlayer = null
         session?.run { saveState(player); player.release(); release() }
         session = null
         sleepTimer = null

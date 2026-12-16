@@ -10,12 +10,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.data.HomeBannerTarget
@@ -23,6 +29,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -41,6 +48,10 @@ internal fun LazyListScope.kugouCloudItems(model: AuraViewModel, open: (String) 
     }
     if (account == null) item(key = "kugou_login_entry") {
         SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
+            Preference(
+                tr("kugou_login_phone", "手机号验证码登录"),
+                tr("kugou_login_phone_summary", "使用手机号 + 短信验证码登录酷狗概念版"),
+            ) { model.startKugouLogin("phone") }
             Preference(
                 tr("kugou_login_kugou", "酷狗概念版 App 扫码"),
                 tr("kugou_login_kugou_summary", "使用已安装的酷狗概念版 App 扫码"),
@@ -81,7 +92,15 @@ internal fun LazyListScope.kugouCloudItems(model: AuraViewModel, open: (String) 
             Preference(tr("logout", "退出登录")) { model.logoutKugou() }
         }
     }
-    if (model.kugouQrImage.isNotBlank() || model.kugouQrUrl.isNotBlank() || model.kugouLoginMessage.isNotBlank()) {
+    if (account == null && model.kugouLoginMode == "phone") {
+        item(key = "kugou_phone_login_panel") {
+            SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(20.dp)) {
+                KugouPhoneLoginPanel(model)
+            }
+        }
+    }
+    if (model.kugouLoginMode != "phone" && account == null &&
+        (model.kugouQrImage.isNotBlank() || model.kugouQrUrl.isNotBlank() || model.kugouLoginMessage.isNotBlank())) {
         item(key = "kugou_login_panel") {
             SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(20.dp)) {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -151,6 +170,85 @@ internal fun LazyListScope.kugouCloudItems(model: AuraViewModel, open: (String) 
                 modifier = Modifier.padding(20.dp),
             )
         }
+    }
+}
+
+/** 手机号 + 验证码登录面板（对齐 md3Music 的验证码登录流程）。 */
+@Composable
+private fun KugouPhoneLoginPanel(model: AuraViewModel) {
+    var mobile by rememberSaveable { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        AuraTextField(
+            value = mobile,
+            onValueChange = { value ->
+                if (value.length <= 11 && value.all(Char::isDigit)) mobile = value
+            },
+            singleLine = true,
+            label = tr("kugou_phone_number", "手机号"),
+            modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AuraTextField(
+                value = code,
+                onValueChange = { value ->
+                    if (value.length <= 6 && value.all(Char::isDigit)) {
+                        code = value
+                        // 验证码输满 6 位自动提交登录（与 md3Music 一致）。
+                        if (value.length == 6 && !model.kugouPhoneLogging) model.loginKugouByPhone(mobile, value)
+                    }
+                },
+                singleLine = true,
+                label = tr("kugou_verify_code", "验证码"),
+                modifier = Modifier.weight(1f),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+            GlassDialogButton(
+                onClick = { model.sendKugouLoginCaptcha(mobile) },
+                enabled = mobile.length == 11 && !model.kugouCaptchaSending && model.kugouPhoneCountdown <= 0,
+                modifier = Modifier.padding(start = 10.dp),
+            ) {
+                Text(
+                    when {
+                        model.kugouCaptchaSending -> tr("sending", "发送中…")
+                        model.kugouPhoneCountdown > 0 -> "${model.kugouPhoneCountdown}s"
+                        else -> tr("send_verify_code", "获取验证码")
+                    }
+                )
+            }
+        }
+        if (model.kugouLoginMessage.isNotBlank()) {
+            Text(model.kugouLoginMessage, modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
+        }
+        if (model.kugouPendingAccounts.isNotEmpty()) {
+            Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Text(tr("kugou_phone_pick_account", "该手机号绑定了多个账号，请选择要登录的账号"))
+                model.kugouPendingAccounts.forEach { account ->
+                    Preference(
+                        title = account.nickname.ifBlank { "账号 ${account.userid}" },
+                        summary = "ID ${account.userid}",
+                        enabled = !model.kugouPhoneLogging,
+                    ) { model.chooseKugouPhoneAccount(account) }
+                }
+            }
+        } else {
+            GlassDialogButton(
+                onClick = { model.loginKugouByPhone(mobile, code) },
+                enabled = mobile.length == 11 && code.isNotBlank() && !model.kugouPhoneLogging && !model.kugouCaptchaSending,
+                modifier = Modifier.padding(top = 12.dp).fillMaxWidth(),
+                colors = ButtonDefaults.buttonColorsPrimary(),
+            ) {
+                Text(if (model.kugouPhoneLogging) tr("logging_in", "登录中…") else tr("login", "登录"))
+            }
+        }
+        GlassDialogButton(
+            onClick = { model.cancelKugouLogin() },
+            modifier = Modifier.padding(top = 8.dp).fillMaxWidth(),
+        ) { Text(tr("cancel", "取消")) }
     }
 }
 
