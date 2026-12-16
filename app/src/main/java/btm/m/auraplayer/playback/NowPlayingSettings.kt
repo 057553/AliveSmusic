@@ -120,7 +120,7 @@ data class NowPlayingConfig(
     val showAudioInfo: Boolean = true,
     val swipeTracks: Boolean = true,
     /** 歌单列表单击歌曲只播放当前这首，而不是把整个歌单塞进队列。 */
-    val singleTapPlaysOnlySong: Boolean = true,
+    val singleTapPlaysOnlySong: Boolean = false,
     val immersiveLyrics: Boolean = false,
     val immersiveSeconds: Int = 5,
     val fullscreenGlass: Boolean = true,
@@ -185,15 +185,14 @@ class NowPlayingSettings(context: Context) {
 
     private fun loadInitial(): NowPlayingConfig {
         val decoded = NowPlayingCodec.decode(prefs.getString("config", "{}")!!)
-        // 「歌单单击只播这一首」改为默认开启；对升级上来的旧配置做一次性迁移，
-        // 迁移后用户再手动关闭仍会正常保存。
-        if (!prefs.getBoolean("migration.single_tap_default_on", false)) {
-            val migrated = if (decoded.singleTapPlaysOnlySong) decoded else decoded.copy(singleTapPlaysOnlySong = true)
+        // 回退上一版误加的一次性默认开启迁移：被它改成 true 的配置恢复为默认关闭。
+        if (prefs.getBoolean("migration.single_tap_default_on", false)) {
+            val restored = if (decoded.singleTapPlaysOnlySong) decoded.copy(singleTapPlaysOnlySong = false) else decoded
             prefs.edit()
-                .putString("config", NowPlayingCodec.encode(migrated))
-                .putBoolean("migration.single_tap_default_on", true)
+                .putString("config", NowPlayingCodec.encode(restored))
+                .remove("migration.single_tap_default_on")
                 .apply()
-            return migrated
+            return restored
         }
         return decoded
     }
