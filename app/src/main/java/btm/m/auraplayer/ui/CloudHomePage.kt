@@ -245,7 +245,7 @@ internal fun CloudHomePage(
                             rowsPerColumn = 3,
                             columnMajor = true,
                         ) { index ->
-                            model.play(recentDisplaySongs, index)
+                            model.playFromListTap(recentDisplaySongs, index)
                         }
                     }
                 }
@@ -377,7 +377,7 @@ private fun CloudSinglesSection(
                 }
             }
         }
-        if (tracks.isNotEmpty()) PopularSongStrip(tracks, model, margin = horizontalPadding, accent = refreshTint, subtitle = { it.artist }, scrollState = state.scrollState) { model.play(tracks, it) }
+        if (tracks.isNotEmpty()) PopularSongStrip(tracks, model, margin = horizontalPadding, accent = refreshTint, subtitle = { it.artist }, scrollState = state.scrollState) { model.playFromListTap(tracks, it) }
         else Text(if (loading) tr("loading", "加载中…") else tr("no_songs", "暂无歌曲"), Modifier.padding(horizontal = horizontalPadding), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
     }
 }
@@ -1531,7 +1531,7 @@ internal fun KugouHomePage(
                         }
                         LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             items(daily.take(20), key = { it.key }) { song ->
-                                KugouHomeSongCard(song) { model.play(daily, daily.indexOf(song)) }
+                                KugouHomeSongCard(song) { model.playFromListTap(daily, daily.indexOf(song)) }
                             }
                         }
                     }
@@ -1548,7 +1548,7 @@ internal fun KugouHomePage(
                         }
                         LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             items(fresh.take(20), key = { it.key }) { song ->
-                                KugouHomeSongCard(song) { model.play(fresh, fresh.indexOf(song)) }
+                                KugouHomeSongCard(song) { model.playFromListTap(fresh, fresh.indexOf(song)) }
                             }
                         }
                     }

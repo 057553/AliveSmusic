@@ -120,7 +120,7 @@ data class NowPlayingConfig(
     val showAudioInfo: Boolean = true,
     val swipeTracks: Boolean = true,
     /** 歌单列表单击歌曲只播放当前这首，而不是把整个歌单塞进队列。 */
-    val singleTapPlaysOnlySong: Boolean = false,
+    val singleTapPlaysOnlySong: Boolean = true,
     val immersiveLyrics: Boolean = false,
     val immersiveSeconds: Int = 5,
     val fullscreenGlass: Boolean = true,
@@ -180,8 +180,24 @@ data class NowPlayingConfig(
 class NowPlayingSettings(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences("aura.now-playing.v1", Context.MODE_PRIVATE)
-    private val mutable = MutableStateFlow(NowPlayingCodec.decode(prefs.getString("config", "{}")!!))
+    private val mutable = MutableStateFlow(loadInitial())
     val state = mutable.asStateFlow()
+
+    private fun loadInitial(): NowPlayingConfig {
+        val decoded = NowPlayingCodec.decode(prefs.getString("config", "{}")!!)
+        // 「歌单单击只播这一首」改为默认开启；对升级上来的旧配置做一次性迁移，
+        // 迁移后用户再手动关闭仍会正常保存。
+        if (!prefs.getBoolean("migration.single_tap_default_on", false)) {
+            val migrated = if (decoded.singleTapPlaysOnlySong) decoded else decoded.copy(singleTapPlaysOnlySong = true)
+            prefs.edit()
+                .putString("config", NowPlayingCodec.encode(migrated))
+                .putBoolean("migration.single_tap_default_on", true)
+                .apply()
+            return migrated
+        }
+        return decoded
+    }
+
     fun update(change: (NowPlayingConfig) -> NowPlayingConfig) {
         val next = change(mutable.value).let {
             it.copy(

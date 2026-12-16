@@ -192,7 +192,7 @@ internal fun CloudPurchasedPage(
                                 PurchasedSongRow(
                                     song = song,
                                     showVipBadge = song.shouldShowVipBadge(settings),
-                                    onClick = { model.play(songs, index) },
+                                    onClick = { model.playFromListTap(songs, index) },
                                 )
                                 if (index < songs.lastIndex) {
                                     Box(

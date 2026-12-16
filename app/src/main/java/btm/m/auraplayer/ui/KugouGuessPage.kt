@@ -103,7 +103,7 @@ internal fun KugouGuessPage(model: AuraViewModel, padding: PaddingValues) {
             SongRow(
                 song = song,
                 model = model,
-                onClick = { model.play(songs, songs.indexOf(song)) },
+                onClick = { model.playFromListTap(songs, songs.indexOf(song)) },
             )
         }
         item("guess_bottom_space") { Spacer(Modifier.fillMaxWidth().padding(bottom = 8.dp)) }

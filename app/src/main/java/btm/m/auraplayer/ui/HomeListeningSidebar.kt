@@ -652,7 +652,7 @@ internal fun HomeListeningSidebarOverlay(
                                         fadeOutSpec = itemFadeSpring,
                                     ),
                                     onPlay = { index ->
-                                        model.play(snapshot.topSongs.map { it.song }, start = index)
+                                        model.playFromListTap(snapshot.topSongs.map { it.song }, index)
                                         onDismiss()
                                     },
                                 )

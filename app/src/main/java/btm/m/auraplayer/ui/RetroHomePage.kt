@@ -231,14 +231,14 @@ internal fun HomePage(
                             fontWeight = FontWeight.Bold, fontSize = if (uiStyle != AppUiStyle.HYPER) 22.sp else 24.sp)
                     }
                     Column(Modifier.width(small), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SuggestionCover(suggestions[0], { model.play(suggestions, 0) }, Modifier.fillMaxWidth().aspectRatio(1f))
-                        SuggestionCover(suggestions[2], { model.play(suggestions, 2) }, Modifier.fillMaxWidth().aspectRatio(1f))
+                        SuggestionCover(suggestions[0], { model.playFromListTap(suggestions, 0) }, Modifier.fillMaxWidth().aspectRatio(1f))
+                        SuggestionCover(suggestions[2], { model.playFromListTap(suggestions, 2) }, Modifier.fillMaxWidth().aspectRatio(1f))
                     }
-                    SuggestionCover(suggestions[1], { model.play(suggestions, 1) }, Modifier.size(large))
+                    SuggestionCover(suggestions[1], { model.playFromListTap(suggestions, 1) }, Modifier.size(large))
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     suggestions.drop(3).forEachIndexed { offset, song ->
-                        SuggestionCover(song, { model.play(suggestions, 3 + offset) }, Modifier.size(small))
+                        SuggestionCover(song, { model.playFromListTap(suggestions, 3 + offset) }, Modifier.size(small))
                     }
                 }
                 }
@@ -259,7 +259,7 @@ internal fun HomePage(
             item("favorites_content") {
                 LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     items(library.favorites, key = { it.key }) { song ->
-                        Column(Modifier.width(LocalAuraLayout.current.homeTileWidth).clip(RoundedCornerShape(14.dp)).clickable { model.play(library.favorites, library.favorites.indexOf(song)) }) {
+                        Column(Modifier.width(LocalAuraLayout.current.homeTileWidth).clip(RoundedCornerShape(14.dp)).clickable { model.playFromListTap(library.favorites, library.favorites.indexOf(song)) }) {
                             Artwork(song.artwork, Modifier.fillMaxWidth().aspectRatio(.82f))
                             Text(song.title, Modifier.padding(12.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MiuixTheme.textStyles.body1)
                         }

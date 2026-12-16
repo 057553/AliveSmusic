@@ -304,7 +304,7 @@ internal fun NeteaseListenReportPage(
                             ReportTopSongsCard(
                                 songs = report.topSongs,
                                 activeSongKey = model.current?.key,
-                                onPlay = { index -> model.play(queue, index) },
+                                onPlay = { index -> model.playFromListTap(queue, index) },
                             )
                         }
                     }
