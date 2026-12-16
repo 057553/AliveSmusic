@@ -1852,6 +1852,21 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         if (onlyOne) play(listOf(tracks[index.coerceIn(0, tracks.lastIndex)]), 0) else play(tracks, index)
     }
 
+    /** 歌单/专辑详情页的歌曲行单击：同样走「只播这一首」设置，但保留整单的云续载上下文。 */
+    fun playCollectionFromTap(
+        tracks: List<Song>,
+        index: Int,
+        content: CloudPlaylistContent? = cloudCollection,
+    ) {
+        if (tracks.isEmpty()) return
+        if (app.nowPlaying.state.value.singleTapPlaysOnlySong) {
+            // 只播一首时不能挂 cloudQueue，否则播到末尾会触发整单续载，又变回整张歌单。
+            play(listOf(tracks[index.coerceIn(0, tracks.lastIndex)]), 0)
+        } else {
+            playCollection(tracks, index, content)
+        }
+    }
+
     fun play(queue: List<Song>, start: Int = 0, shuffle: Boolean = false, sourceId: Long = 0L) {
         if (queue.isEmpty()) return
         val player = controller ?: run { error = tr("player_connecting", "播放服务正在连接，请稍后重试"); return }

@@ -1849,7 +1849,7 @@ internal fun CollectionPage(
                             selected = song.key in selectedKeys,
                             onClick = {
                                 if (selectionMode) onToggleSelect(song)
-                                else model.playCollection(displayTracks, index, if (filtering) null else cloud)
+                                else model.playCollectionFromTap(displayTracks, index, if (filtering) null else cloud)
                             },
                             onLongPress = { onEnterSelection(song) },
                         )
@@ -2007,7 +2007,7 @@ internal fun CollectionPage(
                             model = model,
                             onClick = {
                                 if (selectionMode) onToggleSelect(song)
-                                else model.playCollection(displayTracks, index, if (filtering) null else cloud)
+                                else model.playCollectionFromTap(displayTracks, index, if (filtering) null else cloud)
                             },
                             onLongAction = localPlaylist?.let { playlist ->
                                 {
@@ -2035,7 +2035,7 @@ internal fun CollectionPage(
                             model.removeSongsFromLocalPlaylist(playlist.id, setOf(song.key))
                         }
                     },
-                    onPlay = { model.playCollection(displayTracks, it, if (filtering) null else cloud) },
+                    onPlay = { model.playCollectionFromTap(displayTracks, it, if (filtering) null else cloud) },
                     selectionMode = selectionMode,
                     selectedKeys = selectedKeys,
                     onToggleSelect = onToggleSelect,

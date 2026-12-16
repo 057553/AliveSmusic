@@ -906,7 +906,7 @@ internal fun CatalogDetailPage(
         if (artist) item("top_songs") {
             CatalogSectionLink(tr("top_songs", "热门歌曲"), margin, foreground) { open("artistSongs:$destinationId") }
             PopularSongStrip(tracks.take(15), model, margin, foreground, muted, accent) { index ->
-                model.playCollection(tracks, index, cloud)
+                model.playCollectionFromTap(tracks, index, cloud)
             }
             if (cloud != null && tracks.isEmpty() && (cloud.loading || cloud.failed))
                 CloudPagingFooter(cloud.loading, cloud.failed) { model.loadMoreCloudSongsFor(cloud) }
@@ -917,7 +917,7 @@ internal fun CatalogDetailPage(
                 // Keep the 44 dp action; apply the successive height reductions to the whole row.
                 val trackPadding = if (artist) 8.dp else AlbumTrackRowVerticalPadding
                 val showTrackArtist = !artist && shouldShowAlbumTrackArtist(song, albumArtist)
-                Row(Modifier.fillMaxWidth().clickable { model.playCollection(tracks, index, cloud) }.padding(vertical = trackPadding), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().clickable { model.playCollectionFromTap(tracks, index, cloud) }.padding(vertical = trackPadding), verticalAlignment = Alignment.CenterVertically) {
                     if (artist) Artwork(song.artwork, Modifier.size(42.dp), cornerRadius = ListArtworkCornerRadius)
                     else Text("${index + 1}", color = muted, fontSize = 13.sp, modifier = Modifier.width(28.dp))
                     val showVip = song.shouldShowVipBadge(model.settings.value)
@@ -1415,7 +1415,7 @@ internal fun ArtistContentsPage(
             wasEmpty = tracks.isEmpty()
         }
         LazyColumn(pageContentModifier(), state = listState, contentPadding = padding) {
-            itemsIndexed(tracks, key = { _, it -> it.key }) { index, song -> SongRow(song, model, { model.playCollection(tracks, index, cloud) }) }
+            itemsIndexed(tracks, key = { _, it -> it.key }) { index, song -> SongRow(song, model, { model.playCollectionFromTap(tracks, index, cloud) }) }
             if (cloud != null && (cloud.loading || cloud.failed || cloud.hasMore)) {
                 item(if (tracks.isEmpty()) "initial_more" else "more") {
                     CloudPagingFooter(cloud.loading, cloud.failed) { model.loadMoreCloudSongsFor(cloud) }
