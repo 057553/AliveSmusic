@@ -856,7 +856,14 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
 
     fun isKugouOwned(playlist: CloudPlaylist): Boolean {
         if (playlist.specialType == 5) return true
+        if (playlist.provider != PROVIDER_KUGOU) return false
         if (kugouOwnListIds.containsKey(playlist.id)) return true
+        // 刚新建、远程 listid 还没回填的占位行。
+        if (playlist.remoteId.isBlank()) return true
+        // 明确在「收藏来的歌单」映射里：收藏歌单（type=1）不能改名/删除。
+        if (playlist.remoteId in kugouCollectedListIds) return false
+        // 只有列表外的公开歌单（搜索/推荐/外链）才退回按创建者判断；
+        // /user/playlist 里收藏歌单的 creatorId 也会等于自己，不能用于列表内歌单。
         val owner = kugouAccount?.userId ?: 0L
         return owner > 0L && playlist.creatorId == owner
     }
