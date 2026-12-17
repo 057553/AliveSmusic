@@ -463,7 +463,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                         !duplicate && !hiddenKugouPlaylistIds.contains(pending.remoteId)
                     }
                     kugouPlaylists = pendingKugouPlaylists + loaded
-                    all.firstOrNull { it.isLiked }?.listId?.takeIf { it.isNotBlank() }?.let { kugouLikedListId = it }
+                    (all.firstOrNull { it.isDef == 2 } ?: all.firstOrNull { it.isLiked })
+                        ?.listId?.takeIf { it.isNotBlank() }?.let { kugouLikedListId = it }
                     kugouSubscribedAlbums = all.mapNotNull { it.toCatalogAlbum() }
                     kugouRecommended = recList.orEmpty().map { it.toCloudPlaylist() }
                     vipInfo?.let { kugouVipInfo = it }
@@ -505,8 +506,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         kugouLikedJob = viewModelScope.launch {
             try {
                 val playlist = app.kugou.likedPlaylist()
-                val listId = playlist?.listId?.takeIf { it.isNotBlank() }
-                if (listId == null) { kugouLikedSongs = emptyList(); kugouLikedHashes = emptySet(); return@launch }
+                // 「我喜欢」在部分账号下不回 listid：回落到固定位 listid=2，
+                // 否则这里会直接把喜欢列表清空（表现为「我喜欢的音乐」歌曲全没了）。
+                val listId = playlist?.listId?.takeIf { it.isNotBlank() } ?: KUGOU_LIKED_FALLBACK_LIST_ID
                 kugouLikedListId = listId
                 val songs = ArrayList<Song>()
                 val fileIds = HashMap<String, Long>()
@@ -528,7 +530,11 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 flushPendingLikes()
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { /* 保持旧状态，避免红心闪断 */ }
-            finally { if (generation == kugouGeneration) kugouLikedLoading = false }
+            // 只有当前这一个任务才能复位 loading。以前按 generation 判断：
+            // 登录/登出触发 clearKugouState() 会 generation++ 并取消旧任务，旧任务
+            // finally 不复位 → kugouLikedLoading 永远为 true → 之后所有刷新都被挡在门外，
+            // 「我喜欢的音乐」一直是空的。
+            finally { if (kugouLikedJob === coroutineContext[Job]) kugouLikedLoading = false }
         }
     }
 
@@ -1177,7 +1183,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun clearKugouState() {
-        kugouJob?.cancel(); kugouChartsJob?.cancel(); kugouHomeJob?.cancel(); kugouHomePlayJob?.cancel()
+        kugouJob?.cancel(); kugouLikedJob?.cancel(); kugouChartsJob?.cancel(); kugouHomeJob?.cancel(); kugouHomePlayJob?.cancel()
         kugouGeneration++
         kugouLoading = false; kugouFailed = false; kugouMessage = ""
         kugouAccount = null; kugouVipInfo = CloudVipInfo()
@@ -1187,6 +1193,11 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         kugouRecommended = emptyList(); kugouDailySongs = emptyList(); kugouNewSongs = emptyList()
         kugouCharts = emptyList(); kugouChartsLoading = false; kugouChartsFailed = false
         kugouOwnListIds.clear()
+        // 换号登录/登出时必须把「我喜欢」也一起清掉并复位 loading，
+        // 否则旧账号的红心/歌曲串到新账号，或 loading 卡死导致新账号永远拉不到喜欢列表。
+        kugouLikedLoading = false
+        kugouLikedSongs = emptyList(); kugouLikedHashes = emptySet(); kugouLikedListId = ""
+        kugouLikedFileIds.clear(); kugouCollectedListIds.clear()
     }
 
     internal fun refreshQqSpotlight(force: Boolean = false) {
@@ -3049,10 +3060,11 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     /** 自己的歌单 / 我喜欢走 listid 接口，其余走 global_collection_id；空结果互相兜底。 */
     private suspend fun kugouPlaylistPage(content: CloudPlaylistContent, remoteId: String): CloudPage<Song> {
         val page = content.offset / 50 + 1
-        val likedListId = kugouLikedListId.takeIf {
-            content.playlist.provider == PROVIDER_KUGOU && content.playlist.specialType == 5
-        }
-        val ownListId = kugouOwnListIds[content.playlist.id] ?: likedListId
+        val likedListId = if (content.playlist.provider == PROVIDER_KUGOU && content.playlist.specialType == 5) {
+            // 空串不能当作 listid 传下去（ownPlaylistSongs 会直接返回空页）——缺省用固定位 listid=2。
+            kugouLikedListId.takeIf { it.isNotBlank() } ?: KUGOU_LIKED_FALLBACK_LIST_ID
+        } else null
+        val ownListId = kugouOwnListIds[content.playlist.id]?.takeIf { it.isNotBlank() } ?: likedListId
         val primary = if (ownListId != null) app.kugou.ownPlaylistSongs(ownListId, page, 50)
         else app.kugou.playlistSongs(remoteId, page, 50)
         if (primary.items.isNotEmpty() || remoteId.isBlank()) return primary.toSongPage()

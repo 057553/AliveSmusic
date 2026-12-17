@@ -924,9 +924,10 @@ class KugouApi(
         return page.copy(items = fillMissingTitles(enrichTracks(page.items)))
     }
 
-    /** 「我喜欢」歌单（specialType 5 的来源）。 */
+    /** 「我喜欢」歌单（specialType 5 的来源）。优先 is_def == 2 的默认歌单，其次按系统名匹配。 */
     suspend fun likedPlaylist(): KugouPlaylist? = runCatching {
-        userPlaylists(1, 60).firstOrNull { it.isLiked }
+        val all = userPlaylists(1, 60)
+        all.firstOrNull { it.isDef == 2 } ?: all.firstOrNull { it.isLiked }
     }.getOrNull()
 
     /**
