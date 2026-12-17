@@ -54,7 +54,9 @@ data class KugouPlaylist(
 ) {
     /** 收藏的专辑会混在用户歌单列表里（type=1 且 source=2）。 */
     val isCollectedAlbum: Boolean get() = type == 1 && source == 2
-    val isOwn: Boolean get() = type == 0 && source == 0
+    // 对齐 md3Music：能否加歌只看 type == 0（自建）。source 不能参与判断：
+    // 新建歌单请求本身带 source=1，若服务端原样回显，source==0 会把刚建的歌单也排除掉。
+    val isOwn: Boolean get() = type == 0
     val isLiked: Boolean get() = isDef == 2 || name == "我喜欢" ||
         (isOwn && (name.contains("喜欢") || name.contains("收藏")))
 

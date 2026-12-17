@@ -436,8 +436,10 @@ private fun UnifiedFavoritesContent(
         }
     }
     val createdPlaylists = when {
+        // 占位行的 remoteId 为空；不能用 id 正负判断自建/收藏——global_collection_id
+        // 的 hashCode 有一半概率是负数，会把收藏来的歌单错分到「创建的歌单」。
         isKugou -> model.kugouPlaylists.filter {
-            it.specialType != 5 && (kugouOwner <= 0L || it.creatorId == kugouOwner || it.id < 0L)
+            it.specialType != 5 && (kugouOwner <= 0L || it.creatorId == kugouOwner || it.remoteId.isBlank())
         }
         isQq -> model.qqPlaylists.filter {
             it.specialType != 5 && it.id != liked?.id && (qqOwner <= 0L || it.creatorId == qqOwner)
@@ -448,7 +450,7 @@ private fun UnifiedFavoritesContent(
     }
     val collectedPlaylists = when {
         isKugou -> if (kugouOwner <= 0L) emptyList() else model.kugouPlaylists.filter {
-            it.specialType != 5 && it.creatorId != kugouOwner && it.id > 0L
+            it.specialType != 5 && it.creatorId != kugouOwner && it.remoteId.isNotBlank()
         }
         isQq -> model.qqPlaylists.filter {
             it.specialType != 5 && it.id != liked?.id && qqOwner > 0L && it.creatorId != qqOwner
@@ -1711,10 +1713,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.kugouSection(
         val liked = model.kugouPlaylists.firstOrNull { it.specialType == 5 }
         val owner = model.kugouAccount?.userId ?: 0L
         val created = model.kugouPlaylists.filter {
-            it.id != liked?.id && (owner <= 0L || it.creatorId == owner || it.id < 0L)
+            it.id != liked?.id && (owner <= 0L || it.creatorId == owner || it.remoteId.isBlank())
         }
         val collected = model.kugouPlaylists.filter {
-            it.id != liked?.id && owner > 0L && it.creatorId != owner && it.id > 0L
+            it.id != liked?.id && owner > 0L && it.creatorId != owner && it.remoteId.isNotBlank()
         }
         CloudLibraryTabsCard(
             loggedIn = hasUser,
@@ -1924,13 +1926,13 @@ private fun KugouLibrarySection(
     val likedPlaylist = model.kugouPlaylists.firstOrNull { it.specialType == 5 }
     val ownPlaylists = remember(model.kugouPlaylists, ownerId) {
         model.kugouPlaylists.filter {
-            it.specialType != 5 && (ownerId <= 0L || it.creatorId == ownerId || it.id < 0L)
+            it.specialType != 5 && (ownerId <= 0L || it.creatorId == ownerId || it.remoteId.isBlank())
         }
     }
     val collectedPlaylists = remember(model.kugouPlaylists, ownerId) {
         if (ownerId <= 0L) emptyList()
         else model.kugouPlaylists.filter {
-            it.specialType != 5 && it.creatorId != ownerId && it.id > 0L
+            it.specialType != 5 && it.creatorId != ownerId && it.remoteId.isNotBlank()
         }
     }
     val playlists = remember(likedPlaylist, ownPlaylists, collectedPlaylists) {

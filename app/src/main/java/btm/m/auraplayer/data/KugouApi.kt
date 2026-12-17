@@ -284,9 +284,17 @@ class KugouApi(
         params: Map<String, String> = emptyMap(),
         noCache: Boolean = false,
         acceptAnyStatus: Boolean = false,
-    ): JSONObject? =
+    ): JSONObject? = getWithCode(path, params, noCache, acceptAnyStatus).second
+
+    /** 同 [get]，但同时返回 HTTP 状态码（网络异常为 0），供写操作区分「本地失败」与「上游拒绝」。 */
+    private suspend fun getWithCode(
+        path: String,
+        params: Map<String, String> = emptyMap(),
+        noCache: Boolean = false,
+        acceptAnyStatus: Boolean = false,
+    ): Pair<Int, JSONObject?> =
         withContext(Dispatchers.IO) {
-            val base = baseUrl() ?: return@withContext null
+            val base = baseUrl() ?: return@withContext 0 to null
             val builder = "$base$path".toHttpUrl().newBuilder()
             params.forEach { (k, v) -> if (v.isNotEmpty()) builder.addQueryParameter(k, v) }
             // 本地服务对 GET 响应有 120s 缓存（apicache）；写操作与登录流程必须绕过，
@@ -306,13 +314,13 @@ class KugouApi(
                     val body = response.body?.string().orEmpty()
                     if ((!response.isSuccessful && !acceptAnyStatus) || body.isBlank()) {
                         Log.w(TAG, "GET $path -> HTTP ${response.code}, body=${body.take(200)}")
-                        return@use null
+                        return@use response.code to null
                     }
-                    runCatching { JSONObject(body) }.getOrNull()
+                    response.code to runCatching { JSONObject(body) }.getOrNull()
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "GET $path 失败: ${e.message}")
-                null
+                0 to null
             }
         }
 
@@ -932,9 +940,13 @@ class KugouApi(
         val errcode = json.opt("errcode")
         if (errcode != null && json.optInt("errcode", 0) != 0) return false
         val status = json.opt("status")
-        if (status != null && json.optInt("status", 1) != 1) return false
+        // 多数接口成功是 status=1；部分 cloudlist 接口回 200（HTTP 式成功码）。
+        if (status != null && json.optInt("status", 1) !in setOf(1, 200)) return false
         return true
     }
+
+    /** 最近一次 [addLikedTrack] 失败的上游信息（error_code + msg），成功时清空；供弹层显示。 */
+    @Volatile var lastAddError: String = ""; private set
 
     /** `title|hash|album_id|album_audio_id`，逗号分隔多首（对齐 md3 的 buildTrackAddData）。 */
     private fun trackAddData(songs: List<Song>): String = songs.joinToString(",") { song ->
@@ -946,26 +958,41 @@ class KugouApi(
         ).joinToString("|")
     }
 
-    /** 收藏到「我喜欢」：data 是 `歌名|hash|专辑id|album_audio_id` 的裸串。 */
+    /** 收藏到指定歌单：data 是 `歌名|hash|专辑id|album_audio_id` 的裸串。 */
     suspend fun addLikedTrack(listId: String, song: Song): Boolean {
-        if (listId.isBlank()) return false
+        lastAddError = ""
+        if (listId.isBlank()) { lastAddError = "歌单 id 为空"; return false }
         val hash = song.kugouHash
-        if (hash.isBlank()) return false
+        if (hash.isBlank()) { lastAddError = "歌曲 hash 为空"; return false }
         val data = trackAddData(listOf(song))
+        var lastMessage = ""
         // 本地服务有 GET 缓存，且上游偶发限流 / 短暂超时；写操作绕过缓存并重试一次。
+        // acceptAnyStatus：本地服务把上游业务失败包成 HTTP 502 + JSON（带 error_code/msg），
+        // 必须把 body 读出来才能判定与提示，不能直接当网络失败丢掉。
         repeat(2) { attempt ->
-            val json = get("/playlist/tracks/add", mapOf("listid" to listId, "data" to data), noCache = true)
+            val (http, json) = getWithCode("/playlist/tracks/add", mapOf("listid" to listId, "data" to data),
+                noCache = true, acceptAnyStatus = true)
+            val httpOk = http in 200..299
             if (json != null) {
-                if (isBizOk(json)) return true
-                val message = firstNonBlank(json, "error_msg", "msg", "message").orEmpty()
+                if (httpOk && isBizOk(json)) return true
+                val message = firstNonBlank(json, "error_msg", "msg", "message", "info", "error").orEmpty()
                 val code = json.optInt("error_code", json.optInt("errcode", 0))
                 // 歌曲已经在歌单里时上游会返回非 1 的状态；目标已达成，按成功处理。
                 if (message.contains("已在") || message.contains("已存在") || message.contains("已经")) return true
-                Log.w(TAG, "playlist/tracks/add listid=$listId 失败 status=${json.opt("status")} code=$code msg=$message")
-                if (code != 0 && code !in setOf(3, 500, 503)) return false
+                Log.w(TAG, "playlist/tracks/add listid=$listId 失败 HTTP=$http status=${json.opt("status")} code=$code msg=$message body=${json.toString().take(300)}")
+                lastMessage = when {
+                    code != 0 -> "[$code] $message".trim()
+                    message.isNotBlank() -> message
+                    else -> "HTTP $http"
+                }
+                if (code != 0 && code !in setOf(3, 500, 503)) { lastAddError = lastMessage; return false }
+            } else {
+                Log.w(TAG, "playlist/tracks/add listid=$listId 未拿到响应 HTTP=$http")
+                lastMessage = if (http == 0) "本地服务无响应" else "HTTP $http"
             }
             if (attempt == 0) kotlinx.coroutines.delay(350)
         }
+        lastAddError = lastMessage
         return false
     }
 

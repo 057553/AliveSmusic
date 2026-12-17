@@ -365,7 +365,14 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
                 }
             }
             if (busy) Text(tr("saving", "正在保存…"), Modifier.padding(20.dp), color = foreground)
-            if (failed) Text(tr("playlist_add_failed", "添加失败，请点击歌单重试"), Modifier.padding(20.dp), color = foreground)
+            if (failed) {
+                val detail = if (targetSource == "kugou") model.kugouAddError else ""
+                Text(
+                    tr("playlist_add_failed", "添加失败，请点击歌单重试") + if (detail.isNotBlank()) "（$detail）" else "",
+                    Modifier.padding(20.dp),
+                    color = foreground,
+                )
+            }
         }
     }
     WindowDialog(createOpen, title = tr("new_playlist", "新建歌单"), titleTextAlign = androidx.compose.ui.text.style.TextAlign.Start,

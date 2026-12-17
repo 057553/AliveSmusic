@@ -378,6 +378,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     var kugouLoading by mutableStateOf(false); private set
     var kugouFailed by mutableStateOf(false); private set
     var kugouMessage by mutableStateOf(""); private set
+    /** 最近一次「收藏到歌单」失败的补充原因（上游 error_code/msg），供弹层显示。 */
+    var kugouAddError by mutableStateOf(""); private set
     internal var kugouCharts by mutableStateOf<List<KugouChart>>(emptyList()); private set
     var kugouChartsLoading by mutableStateOf(false); private set
     var kugouChartsFailed by mutableStateOf(false); private set
@@ -706,17 +708,23 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
 
     /** True for a self-created Kugou playlist, including the optimistic row. */
     fun isKugouOwnPlaylist(playlist: CloudPlaylist): Boolean =
-        playlist.provider == PROVIDER_KUGOU && (playlist.id < 0L || kugouOwnListIds.containsKey(playlist.id))
+        playlist.provider == PROVIDER_KUGOU && (
+            // 乐观插入的占位行 remoteId 为空；不能用 id < 0 判断：非纯数字的
+            // global_collection_id 经 hashCode 后约一半是负数，会把收藏来的歌单误判成自建。
+            playlist.remoteId.isBlank() || kugouOwnListIds.containsKey(playlist.id)
+        )
 
     /** Add a Kugou song to one of the user's own Kugou playlists. */
     fun kugouAddSongToPlaylist(playlist: CloudPlaylist, song: Song, complete: (Boolean) -> Unit = {}) {
         if (!song.isKugou || playlist.provider != PROVIDER_KUGOU) { complete(false); return }
+        kugouAddError = ""
         viewModelScope.launch {
             // 自己的歌单只能走 listid 接口。映射可能因刷新丢失，或者 remoteId 是
             // global_collection_id（非纯数字），这里逐级兜底，必要时重新拉取用户歌单。
             var listId = resolveKugouListId(playlist)
             if (listId.isBlank()) listId = resolveKugouListIdFromServer(playlist)
             if (listId.isBlank()) {
+                kugouAddError = tr("kugou_playlist_not_writable", "该歌单不是自建歌单，无法添加歌曲")
                 kugouMessage = tr("kugou_playlist_add_failed", "添加到歌单失败")
                 complete(false)
                 return@launch
@@ -727,6 +735,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 kugouPlaylists = kugouPlaylists.map { if (it.id == playlist.id) it.copy(count = it.count + 1) else it }
                 pendingKugouPlaylists = pendingKugouPlaylists.map { if (it.id == playlist.id) it.copy(count = it.count + 1) else it }
             } else {
+                kugouAddError = app.kugou.lastAddError
                 kugouMessage = tr("kugou_playlist_add_failed", "添加到歌单失败")
             }
             complete(ok)
@@ -742,22 +751,42 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun resolveKugouListIdFromServer(playlist: CloudPlaylist): String {
         val all = runCatching { app.kugou.userPlaylists(1, 60) }.getOrNull().orEmpty()
-        val match = all.firstOrNull { it.listId.isNotBlank() && it.globalCollectionId == playlist.remoteId }
-            ?: all.firstOrNull { it.listId.isNotBlank() && it.toCloudPlaylist().id == playlist.id }
-            ?: all.firstOrNull { it.listId.isNotBlank() && it.name == playlist.name }
-        if (match == null) return ""
-        all.filter { (it.isOwn || it.isLiked) && it.listId.isNotBlank() }
-            .forEach { kugouOwnListIds[it.toCloudPlaylist().id] = it.listId }
-        return match.listId
+        // 只有自建（或「我喜欢」）歌单才能 add_song；收藏来的歌单（type=1）上游必定拒绝。
+        val writable = all.filter { (it.isOwn || it.isLiked) && it.listId.isNotBlank() }
+        writable.forEach { kugouOwnListIds[it.toCloudPlaylist().id] = it.listId }
+        val match = writable.firstOrNull { it.globalCollectionId == playlist.remoteId }
+            ?: writable.firstOrNull { it.toCloudPlaylist().id == playlist.id }
+            ?: writable.firstOrNull { it.name == playlist.name }
+        return match?.listId.orEmpty()
     }
 
     /** 部分列表（如「我喜欢的」）只回 hash，缺 album_audio_id 时添歌会被上游拒绝，先补一次详情。 */
     private suspend fun kugouSongWithDetails(song: Song): Song {
-        if (song.kugouAlbumAudioId.isNotBlank() && song.albumRemoteId.isNotBlank()) return song
         val hash = song.kugouHash
         if (hash.isBlank()) return song
+        // album_audio_id（MixSongID）拼在 uri 的查询参数里，不是独立字段。
+        val audioId = song.kugouAlbumAudioId
+        val albumId = song.albumRemoteId
+        if (audioId.isNotBlank() && audioId != "0" && albumId.isNotBlank() && albumId != "0") return song
         val detail = runCatching { app.kugou.songsDetails(listOf(hash))[hash] }.getOrNull() ?: return song
-        return song.filledFrom(detail.toSong())
+        var filled = song.filledFrom(detail.toSong())
+        // filledFrom 只补 albumRemoteId，不会动 uri；把详情里的 album_audio_id 写回 uri，
+        // 否则 trackAddData 第 4 段永远是 0，上游会拒绝添加。
+        val filledAudioId = audioId.takeIf { it.isNotBlank() && it != "0" } ?: detail.albumAudioId
+        if (filledAudioId.isNotBlank() && filledAudioId != audioId) {
+            val ref = runCatching { android.net.Uri.parse(song.uri).getQueryParameter("lyricRef") }.getOrNull()
+                .orEmpty().ifBlank { detail.lyricRef }
+            filled = filled.copy(uri = buildString {
+                append("aura://kugou/").append(hash)
+                append("?albumAudioId=").append(java.net.URLEncoder.encode(filledAudioId, "UTF-8"))
+                if (ref.isNotEmpty()) append("&lyricRef=").append(java.net.URLEncoder.encode(ref, "UTF-8"))
+            })
+        }
+        val filledAlbumId = if (albumId.isBlank() || albumId == "0") detail.albumId else albumId
+        if (filledAlbumId.isNotBlank() && filledAlbumId != filled.albumRemoteId) {
+            filled = filled.copy(albumRemoteId = filledAlbumId)
+        }
+        return filled
     }
 
     /** 管理接口（改名/删除/取消收藏）只认 listid，不是 global_collection_id。 */
@@ -948,7 +977,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 val listId = kugouLikedListId.ifBlank { app.kugou.likedPlaylist()?.listId.orEmpty() }
                     // listid=2 是酷狗「我喜欢」的固定位，反查失败时仍然能写进去。
                     .ifBlank { KUGOU_LIKED_FALLBACK_LIST_ID }
-                val ok = if (liked) app.kugou.addLikedTrack(listId, song)
+                val ok = if (liked) app.kugou.addLikedTrack(listId, kugouSongWithDetails(song))
                 else app.kugou.removeLikedTrack(listId, hash)
                 if (generation != kugouGeneration) return@launch
                 kugouLikedListId = listId

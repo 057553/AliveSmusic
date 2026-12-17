@@ -676,16 +676,7 @@ class AuraSettings(context: Context) {
             search = decodeSearchSettingsConfig(prefs.getString("searchSettingsConfig", null)),
             bottomNavigationOrder = prefs.getString("bottomNavigationOrder", null).orEmpty()
                 .split(',').mapNotNull { key -> BottomNavigationTab.entries.firstOrNull { it.key == key } },
-            bottomNavigationTabs = BottomNavigationTab.entries.filter { it.key in navigationTabKeys }.toSet()
-                .let { stored ->
-                    // 旧配置仍是「首页/云端/本地」默认组合时，视为未自定义，补上新增的「我的」页签。
-                    val storedKeys = stored.mapTo(mutableSetOf()) { it.key }
-                    if (stored.isEmpty() || BottomNavigationTab.legacyDefaultKeys.all { key -> key in storedKeys }) {
-                        BottomNavigationTab.defaults
-                    } else {
-                        stored
-                    }
-                },
+            bottomNavigationTabs = resolveBottomNavigationTabs(prefs, navigationTabKeys),
         ).let { loaded ->
             val source = loaded.cloudSource.takeIf { it in setOf("netease", "qq", "kugou", "all") } ?: "kugou"
             loaded.copy(
@@ -697,6 +688,34 @@ class AuraSettings(context: Context) {
             )
         }
     }
+
+    /**
+     * 读取底栏页签。旧版迁移只在「真正的旧默认配置」上执行一次：
+     * 以前用 `legacyDefaultKeys.all { it in stored }` 判断，任何包含 首页/云端/本地 的
+     * 自定义组合（例如把「猜你喜欢」换成「本地」、或调过顺序）都会被强行重置回默认，
+     * 表现为重启后「本地」页签消失、顺序错乱。
+     */
+    private fun resolveBottomNavigationTabs(
+        prefs: android.content.SharedPreferences,
+        keys: Set<String>,
+    ): Set<BottomNavigationTab> {
+        val stored = BottomNavigationTab.entries.filter { it.key in keys }.toSet()
+        if (stored.isEmpty()) return BottomNavigationTab.defaults
+        val storedKeys = stored.mapTo(mutableSetOf()) { it.key }
+        val migrated = prefs.getBoolean("bottomNavigationLegacyMigrated", false)
+        val reordered = !prefs.getString("bottomNavigationOrder", null).isNullOrBlank()
+        if (!migrated && !reordered && storedKeys == BottomNavigationTab.legacyDefaultKeys) {
+            // 只迁一次并把结果写回，避免第二次启动又读回旧值把默认页签顶掉。
+            val defaults = BottomNavigationTab.defaults
+            prefs.edit()
+                .putStringSet("bottomNavigationTabs", defaults.mapTo(mutableSetOf()) { it.key })
+                .putBoolean("bottomNavigationLegacyMigrated", true)
+                .apply()
+            return defaults
+        }
+        return stored
+    }
+
     fun update(transform: (Appearance) -> Appearance) {
         val v = transform(value).let {
             val source = it.cloudSource.takeIf { s -> s in setOf("netease", "qq", "kugou", "all") } ?: "kugou"
@@ -740,6 +759,7 @@ class AuraSettings(context: Context) {
             .putInt("customUiScalePercentHundredths", v.customUiScalePercentHundredths)
             .putStringSet("bottomNavigationTabs", v.bottomNavigationTabs.mapTo(mutableSetOf()) { it.key })
             .putString("bottomNavigationOrder", v.bottomNavigationOrder.joinToString(",") { it.key })
+            .putBoolean("bottomNavigationLegacyMigrated", true)
             .putBoolean("predictive", v.predictive).putFloat("backMaximum", v.maxBackProgress)
             .putString("theme", v.theme).putString("uiStyle", v.uiStyle)
             .putString("colorExtractionMode", v.colorExtractionMode.prefValue)
