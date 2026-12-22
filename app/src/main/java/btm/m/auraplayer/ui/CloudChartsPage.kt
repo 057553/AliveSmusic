@@ -208,13 +208,17 @@ private fun CloudHomeChartCard(
     val summaryColor = customTheme?.mutedInk ?: MiuixTheme.colorScheme.onSurfaceVariantSummary
     val rankMuted = summaryColor.copy(alpha = 0.72f)
 
+    val seamlessSource = rememberSeamlessCardSource(
+        cornerRadius = 22.dp,
+        containerColor = tintedSurface,
+    )
     SeamlessCard(
-        modifier = Modifier.width(264.dp),
+        modifier = Modifier.width(264.dp).then(seamlessSource?.modifier ?: Modifier),
         cornerRadius = 22.dp,
         insideMargin = PaddingValues(13.dp),
         colors = CardDefaults.defaultColors(color = tintedSurface),
         showIndication = true,
-        onClick = chart.open,
+        onClick = { seamlessSource.runClick(chart.open) },
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -414,7 +418,7 @@ internal fun CloudChartsPage(
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val columns = if (maxWidth >= 640.dp) 3 else 2
-            LazyColumn(
+            WheelLazyColumn(
                 modifier = pageContentModifier(),
                 contentPadding = padding,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -528,13 +532,17 @@ private fun CloudChartFeaturedCard(
     val cardColor = lerp(baseSurface, accentColor, if (dark) 0.09f else 0.05f)
     val summaryColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
 
+    val seamlessSource = rememberSeamlessCardSource(
+        cornerRadius = 22.dp,
+        containerColor = cardColor,
+    )
     SeamlessCard(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().then(seamlessSource?.modifier ?: Modifier),
         cornerRadius = 22.dp,
         insideMargin = PaddingValues(13.dp),
         colors = CardDefaults.defaultColors(color = cardColor),
         showIndication = true,
-        onClick = chart.open,
+        onClick = { seamlessSource.runClick(chart.open) },
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -703,13 +711,17 @@ private fun CloudChartGridCard(
         else -> frequency
     }
 
+    val seamlessSource = rememberSeamlessCardSource(
+        cornerRadius = 20.dp,
+        containerColor = cardColor,
+    )
     SeamlessCard(
-        modifier = modifier,
+        modifier = modifier.then(seamlessSource?.modifier ?: Modifier),
         cornerRadius = 20.dp,
         insideMargin = PaddingValues(10.dp),
         colors = CardDefaults.defaultColors(color = cardColor),
         showIndication = true,
-        onClick = chart.open,
+        onClick = { seamlessSource.runClick(chart.open) },
     ) {
         val coverShape = SmoothRoundedCornerShape(14.dp)
         Box(

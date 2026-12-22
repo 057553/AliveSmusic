@@ -23,6 +23,7 @@ import androidx.compose.runtime.*
 import btm.m.auraplayer.data.*
 import btm.m.auraplayer.lyrics.LlmTranslationConfig
 import btm.m.auraplayer.lyrics.LlmTranslator
+import btm.m.auraplayer.lyrics.loadOnlineLyricForCredits
 import btm.m.auraplayer.playback.PlaybackService
 import btm.m.auraplayer.playback.SleepTimerEnd
 import btm.m.auraplayer.ui.tr
@@ -42,10 +43,22 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         var originalHeartbeatQueue: HeartbeatQueue? = null
         var roamingModeActive: Boolean = false
+        /** 当前漫游队列来源：空=网易云私人FM，kugou=酷狗概念版私人FM。 */
+        var roamingProvider: String = ""
         var lastExitedRoamingAtMs: Long = 0L
+        const val ROAMING_PROVIDER_KUGOU = "kugou"
         const val KUGOU_REFRESH_TTL_MS = 5 * 60 * 1000L
         const val VIP_TTL_MS = 15 * 60 * 1000L
         const val KUGOU_GUESS_PAGE = 20
+        /** 私人FM 会话内在线推荐去重窗口上限：超过后允许很早以前听过的歌再次出现。 */
+        const val ROAMING_SEEN_MAX = 300
+        /** 队列剩余不足这么多首时提前续歌，避免播到末尾断粮。 */
+        const val ROAMING_LOW_WATER = 4
+        /** 队列超过该长度时裁剪当前曲之前的已播历史，避免长时间播放无限膨胀。 */
+        const val ROAMING_TRIM_THRESHOLD = 64
+        const val ROAMING_TRIM_KEEP_BEHIND = 16
+        /** 一批全部没拿到新歌（接口空/全重复）后的冷却时间，避免暂停/回推事件里反复打请求。 */
+        const val ROAMING_EMPTY_COOLDOWN_MS = 8_000L
     }
 
     val app = application as AuraApplication
@@ -56,7 +69,24 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     val playlistSort = PlaylistSortSettings(application)
     var sortedSongs by mutableStateOf<List<Song>>(emptyList()); private set
     var roamingPreviewSong by mutableStateOf<Song?>(null); private set
+    /** 首页「私人FM」卡片跟随状态：null=未在漫游，""=网易云私人FM，"kugou"=酷狗概念版私人FM。 */
+    var roamingActiveProvider by mutableStateOf<String?>(null); private set
+    /** 首页「今日精选」卡片：当前播放队列来自哪张卡（null=不是从今日精选卡片发起的播放）。 */
+    internal var spotlightPlayingKey by mutableStateOf<String?>(null); private set
+    private var pendingSpotlightKey: String? = null
+    private var pendingSpotlightAtMs = 0L
     private var roamingBatch: List<Song> = emptyList()
+    /** 私人FM 本轮会话已经推荐过的在线曲目（FIFO 去重窗口，允许很久以后再次出现）。 */
+    private val roamingSeenOrder = ArrayDeque<String>()
+    private val roamingSeenSet = HashSet<String>()
+    /** 私人FM 续歌最近一次“整批无新歌”的时间，冷却期内不再打接口。 */
+    private var roamingLastEmptyAtMs = 0L
+    /** 酷狗私人FM 多源轮换游标。 */
+    private var roamingSourceCursor = 0
+    /** 酷狗“同歌手灵感台”/网易云“相似歌曲”兜底用的种子曲。 */
+    private var roamingLastSeedSong: Song? = null
+    /** 网易云「我喜欢的音乐」缓存，供私人FM/心动模式穿插使用。 */
+    private var neteaseLikedCache: List<Song> = emptyList()
     private var roamingRefreshJob: Job? = null
     private var roamingLoadMoreJob: Job? = null
     private var sortJob: Job? = null
@@ -158,6 +188,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     var cloudCollection by mutableStateOf<CloudPlaylistContent?>(null); private set
     private val cloudContents = linkedMapOf<Long, CloudPlaylistContent>()
     private var cloudQueue: CloudPlaylistContent? = null
+    private var shufflePrefetchJob: Job? = null
     var cloudBusy by mutableStateOf(false); private set
     var loginMessage by mutableStateOf(""); private set
     var smsRemaining by mutableIntStateOf(0); private set
@@ -192,9 +223,27 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         lyricSize = value; lyricPreferences.size = value
     }
     var position by mutableLongStateOf(0L); private set
+    /** 当前曲目已缓冲到的毫秒位置，只给进度条缓冲段用；随 100ms 轮询同步，仅在数值变化时写入。 */
+    var bufferedPosition by mutableLongStateOf(0L); private set
     var duration by mutableLongStateOf(0L); private set
+    /** 播放页是否展开且处于前台；不可见时进度轮询放宽到 1s，避免后台空转。 */
+    @Volatile internal var playerPageVisible: Boolean = false
+    /** 模拟 AOD 期间页面画面静止，进度轮询同样放宽到 1s。 */
+    @Volatile internal var playerAodPolling: Boolean = false
     var queue by mutableStateOf<List<Song>>(emptyList()); private set
     var queueIndex by mutableIntStateOf(-1); private set
+    /** 最近实际播放过的歌曲（最新在前，最多 30 首），供队列到头时上一首回退。 */
+    var queueHistory by mutableStateOf<List<Song>>(emptyList()); private set
+    private fun recordQueueHistory(song: Song?) {
+        if (song == null) return
+        val next = ArrayList<Song>(minOf(30, queueHistory.size + 1))
+        next.add(song)
+        for (old in queueHistory) {
+            if (next.size >= 30) break
+            if (old.key != song.key) next.add(old)
+        }
+        queueHistory = next
+    }
     var playbackMode by mutableIntStateOf(0); private set
     var availableQualities by mutableStateOf<List<btm.m.auraplayer.playback.StreamQuality>>(emptyList()); private set
     var qualityLoading by mutableStateOf(false); private set
@@ -207,6 +256,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     var downloadedSongs by mutableStateOf<List<Song>>(emptyList()); private set
     private val downloadsPreferences = btm.m.auraplayer.download.MusicDownloads.completedPreferences(application)
     private val downloadsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> refreshDownloadedSongs() }
+    private var downloadedRefreshJob: Job? = null
     var streamInfo by mutableStateOf<btm.m.auraplayer.playback.StreamInfo?>(null); private set
     private var qualityJob: Job? = null
     private var qualitySongKey: String? = null
@@ -261,8 +311,10 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             return true
         }
         cancelHeartbeat()
+        shufflePrefetchJob?.cancel()
+        shufflePrefetchJob = null
         originalHeartbeatQueue = null
-        roamingModeActive = false
+        markRoaming(false, "")
         lastExitedRoamingAtMs = 0L
         roamingRefreshJob?.cancel()
         roamingLoadMoreJob?.cancel()
@@ -270,6 +322,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         cloudQueue = null
         val queueSongs = if (!song.cloud && sortedSongs.any { it.key == song.key }) sortedSongs else listOf(song)
         val startIndex = queueSongs.indexOfFirst { it.key == song.key }.coerceAtLeast(0)
+        activeSongKey = queueSongs[startIndex].key
+        pendingPlayKey = activeSongKey
         registerSongs(queueSongs)
         val items = queueSongs.map { mediaItem(it, 0L) }
         playbackMode = when {
@@ -284,6 +338,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
     var lyricsLoading by mutableStateOf(false); private set
+    var lyricsMatchSource by mutableStateOf(btm.m.auraplayer.lyrics.LyricsMatchSource.AUTO); private set
     private val lyricRepository get() = app.lyricsRepository
     private var lyricJob: Job? = null
     private var lyricKey: String? = null
@@ -292,6 +347,10 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private val collectionDestinations = mutableStateMapOf<Long, CollectionDestination>()
     private var collectionSerial = 0L
     var activeCollectionId by mutableLongStateOf(0L); private set
+    // AuraRoot registers a synchronous handler so opening a playlist pushes its route
+    // in the same click frame (no LaunchedEffect round-trip or lost tap during close).
+    var onCollectionOpened: ((Long) -> Unit)? = null
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     val collectionDestinationIds get() = collectionDestinations.keys.toSet()
     fun collectionDestination(id: Long) = collectionDestinations[id]
     var directory by mutableStateOf<MusicDirectory?>(null); private set
@@ -389,6 +448,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     internal var kugouGuessLoading by mutableStateOf(false); private set
     internal var kugouGuessFailed by mutableStateOf(false); private set
     private var kugouGuessJob: Job? = null
+    /** 酷狗私人FM 玻璃卡的预览曲（首页展示用，不自动播放）。 */
+    internal var kugouFmPreviewSong by mutableStateOf<Song?>(null); private set
+    private var kugouFmPreviewJob: Job? = null
     // 「换一批」时在本地池里轮换：接口本身不带种子，反复请求只会拿到同一批。
     private var kugouGuessPool: List<Song> = emptyList()
     private var kugouGuessCursor: Int = 0
@@ -406,7 +468,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     /** 自己的歌单只能走 listid 接口，这里记住数值 id → listid 的映射。 */
     private val kugouOwnListIds = mutableMapOf<Long, String>()
     /** 收藏来的歌单（别人建的）：global_collection_id → 自己的 listid，取消收藏要用。 */
-    private val kugouCollectedListIds = mutableMapOf<String, String>()
+    private val kugouCollectedListIds = mutableStateMapOf<String, String>()
+    /** 正在进行的强制刷新：酷狗列表还在加载时避免了刷新被直接丢弃。 */
+    private var pendingKugouRefresh = false
     private var kugouJob: Job? = null
     private var kugouChartsJob: Job? = null
     private var kugouHomeJob: Job? = null
@@ -416,14 +480,16 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private var lastVipRefreshMs = 0L
 
     fun refreshKugou(force: Boolean = false) {
-        if (!cloudEnabled || kugouLoading) return
+        if (!cloudEnabled) return
+        if (kugouLoading) { if (force) pendingKugouRefresh = true; return }
         if (!force && System.currentTimeMillis() - lastKugouRefreshMs < KUGOU_REFRESH_TTL_MS) return
         val generation = kugouGeneration
         val loggedIn = app.kugouCookie.isNotBlank()
         kugouLoading = true; kugouFailed = false
         kugouJob = viewModelScope.launch {
             try {
-                val mine = async { if (loggedIn) runCatching { app.kugou.userPlaylists(1, 60) }.getOrNull() else emptyList() }
+                // 写操作（收藏/取消收藏/新建）后必须绕过本地服务 120s 缓存，否则刷新会拿回旧列表。
+                val mine = async { if (loggedIn) runCatching { app.kugou.userPlaylists(1, 60, noCache = force) }.getOrNull() else emptyList() }
                 val rec = async { runCatching { app.kugou.recommendedPlaylists(1, 30) }.getOrNull() }
                 val vip = async { if (loggedIn) runCatching { app.kugou.vipInfo() }.getOrNull() else CloudVipInfo() }
                 val user = async { if (loggedIn) runCatching { app.kugou.account() }.getOrNull() else null }
@@ -440,13 +506,15 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     val all = mineList.orEmpty()
                     kugouOwnListIds.clear()
-                    kugouCollectedListIds.clear()
+                    val collectedIds = HashMap<String, String>()
                     all.filter { (it.isOwn || it.isLiked) && it.listId.isNotBlank() }
                         .forEach { kugouOwnListIds[it.toCloudPlaylist().id] = it.listId }
                     // 别人的歌单（type=1）：记下 global_collection_id → 自己 listid，供取消收藏用。
                     all.filterNot { it.isOwn || it.isLiked || it.isCollectedAlbum }
                         .filter { it.globalCollectionId.isNotBlank() && it.listId.isNotBlank() }
-                        .forEach { kugouCollectedListIds[it.globalCollectionId] = it.listId }
+                        .forEach { collectedIds[it.globalCollectionId] = it.listId }
+                    kugouCollectedListIds.clear()
+                    kugouCollectedListIds.putAll(collectedIds)
                     val loaded = all.filterNot { it.isCollectedAlbum }.map { it.toCloudPlaylist() }
                         .filterNot { playlist ->
                             hiddenKugouPlaylistIds.contains(playlist.remoteId) ||
@@ -478,7 +546,12 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { if (generation == kugouGeneration) kugouFailed = true }
-            finally { if (generation == kugouGeneration) kugouLoading = false }
+            finally {
+                if (generation == kugouGeneration) {
+                    kugouLoading = false
+                    if (pendingKugouRefresh) { pendingKugouRefresh = false; refreshKugou(force = true) }
+                }
+            }
         }
     }
 
@@ -525,6 +598,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 if (generation != kugouGeneration) return@launch
                 kugouLikedSongs = songs.reversed()
                 kugouLikedHashes = songs.mapTo(mutableSetOf()) { it.kugouHash }
+                notifyNotificationControlsChanged()
                 kugouLikedFileIds.clear()
                 kugouLikedFileIds.putAll(fileIds)
                 flushPendingLikes()
@@ -748,6 +822,44 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 批量把酷狗歌曲加入用户自建的酷狗歌单（多选「收藏到歌单」按当前音源走酷狗接口）。 */
+    fun kugouAddSongsToPlaylist(playlist: CloudPlaylist, tracks: List<Song>, complete: (Boolean) -> Unit = {}) {
+        val kugouSongs = tracks.filter { it.isKugou }.distinctBy { it.key }
+        if (kugouSongs.isEmpty() || playlist.provider != PROVIDER_KUGOU) { complete(false); return }
+        kugouAddError = ""
+        viewModelScope.launch {
+            var listId = resolveKugouListId(playlist)
+            if (listId.isBlank()) listId = resolveKugouListIdFromServer(playlist)
+            if (listId.isBlank()) {
+                kugouAddError = tr("kugou_playlist_not_writable", "该歌单不是自建歌单，无法添加歌曲")
+                kugouMessage = tr("kugou_playlist_add_failed", "添加到歌单失败")
+                complete(false)
+                return@launch
+            }
+            var added = 0
+            var failedDetail = ""
+            for (song in kugouSongs) {
+                val payload = runCatching { kugouSongWithDetails(song) }.getOrDefault(song)
+                val ok = runCatching { app.kugou.addLikedTrack(listId, payload) }.getOrDefault(false)
+                if (ok) added++ else {
+                    failedDetail = app.kugou.lastAddError
+                    break
+                }
+            }
+            if (added > 0) {
+                kugouPlaylists = kugouPlaylists.map { if (it.id == playlist.id) it.copy(count = it.count + added) else it }
+                pendingKugouPlaylists = pendingKugouPlaylists.map { if (it.id == playlist.id) it.copy(count = it.count + added) else it }
+            }
+            if (added == kugouSongs.size) {
+                complete(true)
+            } else {
+                kugouAddError = failedDetail
+                kugouMessage = tr("kugou_playlist_add_failed", "添加到歌单失败")
+                complete(false)
+            }
+        }
+    }
+
     private fun resolveKugouListId(playlist: CloudPlaylist): String {
         kugouOwnListIds[playlist.id].orEmpty().takeIf { it.isNotBlank() }?.let { return it }
         val remote = playlist.remoteId
@@ -882,8 +994,16 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         if (gcid.isBlank()) { onResult(false); return }
         kugouPlaylistBusy = true
         viewModelScope.launch {
-            val collected = gcid in kugouCollectedListIds
+            // 以 UI 判定为准，避免刷新竞态期间把「已收藏」误当成未收藏再次调用收藏接口。
+            val collected = isKugouCollected(gcid)
             val targetListId = kugouCollectedListIds[gcid].orEmpty()
+            if (collected && targetListId.isBlank()) {
+                kugouPlaylistBusy = false
+                refreshKugou(force = true)
+                error = tr("kugou_uncollect_failed", "取消收藏失败，请稍后重试")
+                onResult(false)
+                return@launch
+            }
             var newListId: String? = null
             val ok = runCatching {
                 if (collected) {
@@ -893,13 +1013,25 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.getOrDefault(false)
             if (ok) {
-                if (collected) kugouCollectedListIds.remove(gcid)
-                else kugouCollectedListIds[gcid] = newListId.orEmpty()
+                if (collected) {
+                    kugouCollectedListIds.remove(gcid)
+                    kugouPlaylists = kugouPlaylists.filterNot { it.provider == PROVIDER_KUGOU && it.remoteId == gcid }
+                } else {
+                    kugouCollectedListIds[gcid] = newListId.orEmpty()
+                    if (kugouPlaylists.none { it.provider == PROVIDER_KUGOU && it.remoteId == gcid }) {
+                        kugouPlaylists = kugouPlaylists + playlist.copy(
+                            remoteId = gcid,
+                            provider = PROVIDER_KUGOU,
+                        )
+                    }
+                }
                 kugouMessage = if (collected) tr("kugou_uncollected", "已取消收藏") else tr("kugou_collected", "已收藏到我的歌单")
                 refreshKugou(force = true)
             } else {
-                kugouMessage = if (collected) tr("kugou_uncollect_failed", "取消收藏失败")
+                val failed = if (collected) tr("kugou_uncollect_failed", "取消收藏失败")
                 else tr("kugou_collect_failed", "收藏失败，请稍后重试")
+                kugouMessage = failed
+                error = failed
             }
             kugouPlaylistBusy = false
             onResult(ok)
@@ -979,6 +1111,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         if (app.kugouCookie.isBlank()) { error = tr("kugou_login_required", "请先登录酷狗概念版"); return }
         if (!kugouLiking.add(hash)) return
         kugouLikedHashes = if (liked) kugouLikedHashes + hash else kugouLikedHashes - hash
+        notifyNotificationControlsChanged()
         kugouLikedSongs = if (liked) listOf(song) + kugouLikedSongs.filterNot { it.kugouHash == hash }
         else kugouLikedSongs.filterNot { it.kugouHash == hash }
         // 重新收藏会生成新的歌单记录，旧 fileid 随之作废（沿用会静默删不掉）。
@@ -1094,6 +1227,12 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                         kugouGuessPool = (kugouGuessPool + extra).distinctBy { it.key }
                     }
                 }
+                // 「我喜欢的音乐」穿插进心动池：每几首在线推荐夹一首喜欢的歌，翻页时也能轮到。
+                val likedPool = kugouLikedPool()
+                if (likedPool.isNotEmpty()) {
+                    kugouGuessPool = interleaveLiked(kugouGuessPool, likedPool, every = 3)
+                    registerSongs(kugouGuessPool)
+                }
                 if (kugouGuessPool.isEmpty()) {
                     kugouGuessFailed = true
                 } else {
@@ -1112,13 +1251,19 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     /** 每日推荐（需登录）与新歌速递。 */
     fun refreshKugouHome(force: Boolean = false) {
         if (!cloudEnabled || kugouHomeLoading) return
-        if (!force && kugouNewSongs.isNotEmpty()) return
+        val hidden = settings.value.homeLayout(btm.m.auraplayer.data.HomeSectionTarget.KUGOU).hidden
+        val needDaily = "daily_radar" !in hidden
+        val needFresh = "singles" !in hidden
+        if (!needDaily && !needFresh) return
         val loggedIn = app.kugouCookie.isNotBlank()
+        val dailyLoaded = !needDaily || !loggedIn || kugouDailySongs.isNotEmpty()
+        val freshLoaded = !needFresh || kugouNewSongs.isNotEmpty()
+        if (!force && dailyLoaded && freshLoaded) return
         kugouHomeLoading = true
         kugouHomeJob = viewModelScope.launch {
             try {
-                val daily = async { if (loggedIn) runCatching { app.kugou.dailySongs().map { it.toSong() } }.getOrNull() else null }
-                val fresh = async { runCatching { app.kugou.newSongs(1, 30).items.map { it.toSong() } }.getOrNull() }
+                val daily = async { if (loggedIn && needDaily) runCatching { app.kugou.dailySongs().map { it.toSong() } }.getOrNull() else null }
+                val fresh = async { if (needFresh) runCatching { app.kugou.newSongs(1, 30).items.map { it.toSong() } }.getOrNull() else null }
                 val dailyList = daily.await(); val freshList = fresh.await()
                 ensureActive()
                 if (dailyList != null) kugouDailySongs = dailyList
@@ -1184,14 +1329,17 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun clearKugouState() {
         kugouJob?.cancel(); kugouLikedJob?.cancel(); kugouChartsJob?.cancel(); kugouHomeJob?.cancel(); kugouHomePlayJob?.cancel()
+        kugouGuessJob?.cancel(); kugouFmPreviewJob?.cancel(); kugouFmPreviewJob = null
         kugouGeneration++
-        kugouLoading = false; kugouFailed = false; kugouMessage = ""
+        kugouLoading = false; kugouFailed = false; kugouMessage = ""; pendingKugouRefresh = false
         kugouAccount = null; kugouVipInfo = CloudVipInfo()
         kugouPlaylists = emptyList(); pendingKugouPlaylists = emptyList(); kugouPlaylistBusy = false
         kugouSubscribedAlbums = emptyList()
         kugouPurchasedAlbums = emptyList(); kugouPurchasedSongs = emptyList()
         kugouRecommended = emptyList(); kugouDailySongs = emptyList(); kugouNewSongs = emptyList()
         kugouCharts = emptyList(); kugouChartsLoading = false; kugouChartsFailed = false
+        kugouGuessSongs = emptyList(); kugouGuessPool = emptyList(); kugouGuessCursor = 0
+        kugouGuessLoading = false; kugouGuessFailed = false; kugouFmPreviewSong = null
         kugouOwnListIds.clear()
         // 换号登录/登出时必须把「我喜欢」也一起清掉并复位 loading，
         // 否则旧账号的红心/歌曲串到新账号，或 loading 卡死导致新账号永远拉不到喜欢列表。
@@ -1237,6 +1385,15 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         (radar.await() + candidates.awaitAll().flatten()).distinctBy { it.key }.sortedBy { it.key in previous }
+    }
+
+    /** 心动（QQ）：先确保推荐歌单已拉取，再按批次返回雷达 + 推荐歌单混排的单曲。 */
+    internal suspend fun loadQqHeartbeatSongs(batch: Int, previous: Set<String>): List<Song> {
+        if (qqRecommended.isEmpty() && !qqLoading) {
+            refreshQq()
+            qqJob?.join()
+        }
+        return loadQqRecommendedSingles(batch, previous)
     }
 
     internal fun openQqSpotlightSongs(key: String, title: String, tracks: List<Song>, artwork: String) {
@@ -1457,7 +1614,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         attemptedAlbumTrackIds.removeAll { it.first == PROVIDER_QQ }
         subscribedAlbumStates = subscribedAlbumStates.filterKeys { !it.startsWith("cloud:album:qq:") }
         cloudContents.filterValues { it.playlist.provider == PROVIDER_QQ }.keys.toList().forEach { cloudContents.remove(it)?.job?.cancel() }
-        if (cloudQueue?.playlist?.provider == PROVIDER_QQ) { cloudQueue?.job?.cancel(); cloudQueue = null }
+        if (cloudQueue?.playlist?.provider == PROVIDER_QQ) { cloudQueue?.job?.cancel(); cloudQueue = null; shufflePrefetchJob?.cancel(); shufflePrefetchJob = null }
         if (activeCollectionId in ids) {
             val previous = collectionDestinations.maxByOrNull { it.key }?.value
             collection = previous?.collection; cloudCollection = previous?.cloud; activeCollectionId = previous?.id ?: 0L
@@ -1488,7 +1645,28 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         cloudPlaylists = emptyList(); qqPlaylists = emptyList(); qqRecommended = emptyList(); cloudBusy = false
     }
     private var controller: MediaController? = null
-    private val knownSongs = mutableMapOf<String, Song>()
+    private var pendingSeekTarget: Long? = null
+    private var pendingSeekAtMs: Long = 0L
+
+    // MediaController 的 seekTo 是异步命令；在服务端确认新位置前，防止 100ms 轮询用旧位置覆盖乐观进度造成回弹。
+    private fun shouldHoldOptimisticSeek(player: Player): Boolean {
+        val target = pendingSeekTarget ?: return false
+        val now = android.os.SystemClock.elapsedRealtime()
+        val elapsed = now - pendingSeekAtMs
+        val pos = runCatching { player.currentPosition }.getOrDefault(target)
+        val nearTarget = kotlin.math.abs(pos - target) <= 900L
+        val buffering = runCatching { player.playbackState == Player.STATE_BUFFERING }.getOrDefault(false)
+        // 在线流拖动后需要重新解析/填充缓冲，可能超过 800ms；缓冲期间继续显示目标位置，
+        // 直到播放器回报目标附近或超时，避免进度条被旧位置拉回去看起来像“拖动无效”。
+        if (nearTarget || elapsed > 6_000L || (!buffering && elapsed > 1_500L)) {
+            pendingSeekTarget = null
+            return false
+        }
+        return true
+    }
+    private val knownSongs = object : LinkedHashMap<String, Song>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Song>): Boolean = size > 1200
+    }
 
     /** 云端列表常常只带半套字段；用已有记录补齐，避免把正在播放的歌刷成「未知歌曲」。 */
     private fun Song.filledFrom(previous: Song): Song = copy(
@@ -1511,17 +1689,107 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     private val artistArtworkCache = mutableStateMapOf<Long, String>()
+    private fun rememberArtistArtwork(artistId: Long, artwork: String) {
+        if (artistId <= 0L || artwork.isBlank()) return
+        artistArtworkCache[artistId] = artwork
+        if (artistArtworkCache.size > 256) {
+            val overflow = artistArtworkCache.size - 256
+            artistArtworkCache.keys.take(overflow).forEach { artistArtworkCache.remove(it) }
+        }
+    }
     private val songArtistCache = mutableMapOf<String, List<SongArtist>>()
-    private val cloudCreditsSongSeeds = mutableMapOf<Long, Song>()
-    private val songCreditsCache = mutableMapOf<Long, SongCreditsData>()
+    private val cloudCreditsSongSeeds = object : LinkedHashMap<String, Song>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Song>): Boolean = size > 256
+    }
+    private val songCreditsCache = object : LinkedHashMap<String, SongCreditsData>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SongCreditsData>): Boolean = size > 128
+    }
     private val prefetchedArtists = mutableSetOf<Long>()
     private var lastCurrentKey: String? = null
-    private val future = MediaController.Builder(app, SessionToken(app, ComponentName(app, PlaybackService::class.java))).buildAsync()
+    // 最近一次真正开始播放的曲目 key：MediaController 的 currentMediaItem 回推有一拍延迟，
+    // 用它立即判断「正在播放的是不是这张歌单里的歌」，避免后台随机追页在错误时机启动。
+    private var activeSongKey: String? = null
+    // play() 刚发出的起始曲目 key；在播放器事件回推确认之前，忽略可能迟到的旧曲目事件，避免误判。
+    private var pendingPlayKey: String? = null
+    // 随机播放时「下一首播放」插入的曲目需要临时关闭随机，否则会被随机到别处/跳过；曲目开始后恢复。
+    private var pendingPlayNextId: String? = null
+    private var pendingPlayNextIndex: Int = -1
+    private var pendingRestoreShuffle: Boolean = false
+    private var pendingRestoreRepeatOne: Boolean = false
+    private var future = buildControllerFuture()
+    private var reconnectJob: kotlinx.coroutines.Job? = null
+
+    private fun buildControllerFuture(): com.google.common.util.concurrent.ListenableFuture<MediaController> =
+        MediaController.Builder(app, SessionToken(app, ComponentName(app, PlaybackService::class.java)))
+            .setListener(object : MediaController.Listener {
+                override fun onDisconnected(controller: MediaController) {
+                    // 媒体会话断开（服务被回收/重建）后旧 controller 发出的 play()/setMediaItems() 会被静默丢弃，
+                    // 界面可能停在“已请求播放但进度永远 0:00”。标记断开并自动重连。
+                    if (controller !== this@AuraViewModel.controller) return
+                    this@AuraViewModel.controller = null
+                    btm.m.auraplayer.playback.PlaybackDiag.log("VM", "MediaController disconnected, reconnecting")
+                    scheduleControllerReconnect()
+                }
+            })
+            .buildAsync()
+
+    private fun attachControllerFuture(target: com.google.common.util.concurrent.ListenableFuture<MediaController>) {
+        target.addListener({
+            runCatching { target.get() }.onSuccess { mc ->
+                if (controller != null && controller !== mc) {
+                    runCatching { mc.release() }
+                    return@onSuccess
+                }
+                controller = mc
+                mc.addListener(listener)
+                restoreRoamingSessionIfNeeded(mc)
+                listener.onEvents(mc, Player.Events(androidx.media3.common.FlagSet.Builder().build()))
+            }.onFailure {
+                if (controller == null) error = tr("player_connect_error", "无法连接播放服务")
+            }
+        }, ContextCompat.getMainExecutor(app))
+    }
+
+    private fun scheduleControllerReconnect() {
+        if (reconnectJob?.isActive == true) return
+        reconnectJob = viewModelScope.launch {
+            var attempts = 0
+            while (isActive && controller == null && attempts < 12) {
+                attempts++
+                delay(if (attempts == 1) 300L else 1_000L)
+                val next = buildControllerFuture()
+                future = next
+                attachControllerFuture(next)
+                delay(150L)
+                if (controller != null) break
+                if (attempts < 12) runCatching { MediaController.releaseFuture(next) }
+            }
+        }
+    }
+
+    /**
+     * 进程被回收/服务重建后，队列与暂停进度由 PlaybackService.restoreState 恢复，
+     * 但 ViewModel 里的漫游激活态会丢。这里按服务持久化的漫游标记把 FM 会话重新挂上，
+     * 避免首页 FM 卡片误判为「未在漫游」而走 onStart() 重建队列、从第一首 0 秒重新开始。
+     */
+    private fun restoreRoamingSessionIfNeeded(player: Player) {
+        if (roamingModeActive || roamingActiveProvider != null) return
+        if (player.mediaItemCount <= 0 || player.currentMediaItem == null) return
+        val provider = btm.m.auraplayer.playback.PlaybackService.activeInstance?.roamingSessionProvider
+            ?: btm.m.auraplayer.playback.PlaybackService.savedRoamingProvider(app)
+            ?: return
+        markRoaming(true, provider)
+        lastExitedRoamingAtMs = 0L
+    }
+
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             current = player.currentMediaItem?.let(::songFor)
             if (current?.key != lastCurrentKey) {
                 lastCurrentKey = current?.key
+                if (pendingPlayKey == current?.key) pendingPlayKey = null
+                if (pendingPlayKey == null) activeSongKey = current?.key
+                pendingSeekTarget = null
                 qualityJob?.cancel()
                 qualitySongKey = null
                 qualityLoading = false
@@ -1540,6 +1808,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 queue = (0 until player.mediaItemCount).map { songFor(player.getMediaItemAt(it)) }
             }
             queueIndex = player.currentMediaItemIndex
+            val previousPlaybackMode = playbackMode
             playbackMode = when {
                 originalHeartbeatQueue != null -> HEARTBEAT_PLAYBACK_MODE
                 roamingModeActive -> ROAMING_PLAYBACK_MODE
@@ -1547,8 +1816,12 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 player.shuffleModeEnabled -> 1
                 else -> 0
             }
+            if (playbackMode != previousPlaybackMode) notifyNotificationControlsChanged()
             duration = player.duration.takeIf { it > 0 } ?: current?.duration ?: 0
-            position = player.currentPosition.coerceAtLeast(0)
+            if (!shouldHoldOptimisticSeek(player)) {
+                position = player.currentPosition.coerceAtLeast(0)
+            }
+            runCatching { player.bufferedPosition }.getOrNull()?.coerceAtLeast(0L)?.let { if (it != bufferedPosition) bufferedPosition = it }
             // currentTracks 每次都会分配一份新的 Tracks，只在轨道变化时读。
             if (events.containsAny(
                     Player.EVENT_TRACKS_CHANGED,
@@ -1571,12 +1844,28 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             playbackSpeed = player.playbackParameters.speed
             cloudQueue?.takeIf { originalHeartbeatQueue == null && !roamingModeActive && !it.failed && player.currentMediaItemIndex >= player.mediaItemCount - 5 }
                 ?.let { loadCloudSongs(it) }
-            if (roamingModeActive && player.currentMediaItemIndex >= player.mediaItemCount - 2) {
+            if (roamingModeActive && player.mediaItemCount > 0 &&
+                player.currentMediaItemIndex >= player.mediaItemCount - ROAMING_LOW_WATER
+            ) {
                 loadMoreRoamingSongs(player)
             }
         }
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            knownSongs[mediaItem?.mediaId]?.let(history::record)
+            knownSongs[mediaItem?.mediaId]?.let { history.record(it); recordQueueHistory(it) }
+            if (bufferedPosition != 0L) bufferedPosition = 0L
+            if ((pendingRestoreShuffle || pendingRestoreRepeatOne) && controller != null) {
+                val reachedPending = mediaItem?.mediaId == pendingPlayNextId ||
+                    (pendingPlayNextIndex >= 0 && controller!!.currentMediaItemIndex >= pendingPlayNextIndex) ||
+                    reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+                if (reachedPending) {
+                    if (pendingRestoreShuffle) controller?.shuffleModeEnabled = true
+                    if (pendingRestoreRepeatOne) controller?.repeatMode = Player.REPEAT_MODE_ONE
+                    pendingRestoreShuffle = false
+                    pendingRestoreRepeatOne = false
+                    pendingPlayNextId = null
+                    pendingPlayNextIndex = -1
+                }
+            }
         }
         override fun onPlayerError(e: PlaybackException) {
             // PlaybackService 统一负责重试、自动跳过与严重错误提示，避免界面先弹一次错误。
@@ -1585,12 +1874,20 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) { refreshLibrary(debounce = true) }
     }
+    /** 通知栏自定义按钮（收藏/播放模式）到界面逻辑的桥；只做转发，不额外持有状态。 */
+    private val notificationControlsBridge = object : NotificationControlsBridge {
+        override fun isFavorite(song: Song): Boolean = this@AuraViewModel.isFavorite(song)
+        override fun toggleFavorite(song: Song) = this@AuraViewModel.toggleFavorite(song)
+        override fun playbackMode(): Int = this@AuraViewModel.playbackMode
+        override fun cyclePlaybackMode() = this@AuraViewModel.cyclePlaybackMode()
+    }
+    private fun notifyNotificationControlsChanged() {
+        btm.m.auraplayer.playback.PlaybackService.activeInstance?.syncMediaButtonPreferences()
+    }
     init {
+        app.notificationControlsBridge = notificationControlsBridge
         app.contentResolver.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, observer)
-        future.addListener({
-            runCatching { future.get() }.onSuccess { controller = it; it.addListener(listener); listener.onEvents(it, Player.Events(androidx.media3.common.FlagSet.Builder().build())) }
-                .onFailure { error = tr("player_connect_error", "无法连接播放服务") }
-        }, ContextCompat.getMainExecutor(app))
+        attachControllerFuture(future)
         viewModelScope.launch {
             btm.m.auraplayer.playback.PlaybackFailureNotifier.events.collect { event ->
                 if (event.fatal) {
@@ -1602,20 +1899,64 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             while (isActive) {
-                controller?.let { player ->
+                val player = controller
+                if (player != null) {
+                    val colorOsLyricsEnabled = app.nowPlaying.state.value.colorOsLyrics
+                    if (colorOsLyricsEnabled != lastColorOsLyricsEnabled) {
+                        lastColorOsLyricsEnabled = colorOsLyricsEnabled
+                        current?.let { publishColorOsLyrics(it) }
+                    }
                     streamInfo = current?.let(btm.m.auraplayer.playback.PlaybackStreams::forSong)
-                    position = player.currentPosition.coerceAtLeast(0)
+                    if (!shouldHoldOptimisticSeek(player)) {
+                        position = player.currentPosition.coerceAtLeast(0)
+                    }
+                    runCatching { player.bufferedPosition }.getOrNull()?.coerceAtLeast(0L)?.let { if (it != bufferedPosition) bufferedPosition = it }
                     duration = player.duration.takeIf { it > 0 } ?: current?.duration ?: 0
-                    currentLyricLine = lyrics.lastOrNull { it.start <= position }?.text?.trim().orEmpty()
+                    // 二分定位当前歌词行，避免 100ms 级轮询对整份歌词线性扫描。
+                    var lo = 0
+                    var hi = lyrics.size - 1
+                    var lyricIndex = -1
+                    while (lo <= hi) {
+                        val mid = (lo + hi) ushr 1
+                        if (lyrics[mid].start <= position) {
+                            lyricIndex = mid
+                            lo = mid + 1
+                        } else {
+                            hi = mid - 1
+                        }
+                    }
+                    currentLyricLine = if (lyricIndex >= 0) lyrics[lyricIndex].text.trim() else ""
+                    val previousSleepRemaining = sleepRemaining
+                    val previousSleepEnd = sleepTimerEnd
                     sleepRemaining = (playbackPreferences.sleepDeadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                     sleepTimerEnd = PlaybackService.activeInstance?.sleepTimerEnd
+                    if ((sleepRemaining > 0L) != (previousSleepRemaining > 0L) || sleepTimerEnd != previousSleepEnd) {
+                        notifyNotificationControlsChanged()
+                    }
+                    val playbackActive = player.isPlaying ||
+                        player.playbackState == androidx.media3.common.Player.STATE_BUFFERING
+                    val quietPolling = !playerPageVisible || playerAodPolling
+                    delay(
+                        when {
+                            // 播放页不可见（或模拟 AOD）只做低频状态同步；暂停且不可见时进一步降频。
+                            quietPolling && playbackActive -> 1_000L
+                            quietPolling -> 3_000L
+                            playbackActive -> 100L
+                            else -> 500L
+                        },
+                    )
+                } else {
+                    delay(1_000L)
                 }
-                delay(100)
             }
         }
-        refreshLibrary()
         restoreAccount()
-        refreshDownloadedSongs()
+        // 本地曲库扫描与已下载列表放到首帧后启动，避免冷启动第一帧被大量列表构建/IO 阻塞。
+        viewModelScope.launch {
+            delay(260L)
+            refreshLibrary()
+            refreshDownloadedSongs()
+        }
         viewModelScope.launch {
             delay(2500)
             validateSessions()
@@ -1706,6 +2047,10 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val before = settings.value
         settings.update(transform)
         val after = settings.value
+        if (before.notificationLeftButton != after.notificationLeftButton ||
+            before.notificationRightButton != after.notificationRightButton) {
+            btm.m.auraplayer.playback.PlaybackService.activeInstance?.syncMediaButtonPreferences()
+        }
         if (before.heartbeatEnabled && !after.heartbeatEnabled) leaveHeartbeat()
         if (!before.cloudDisabled && after.cloudDisabled) shutdownCloud()
         else if (before.cloudDisabled && !after.cloudDisabled) { restoreAccount(); refreshQq() }
@@ -1952,17 +2297,24 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun play(queue: List<Song>, start: Int = 0, shuffle: Boolean = false, sourceId: Long = 0L) {
         if (queue.isEmpty()) return
         val player = controller ?: run { error = tr("player_connecting", "播放服务正在连接，请稍后重试"); return }
+        spotlightPlayingKey = consumeSpotlightKey()
         cancelHeartbeat()
         originalHeartbeatQueue = null
-        roamingModeActive = false
+        markRoaming(false, "")
         lastExitedRoamingAtMs = 0L
         roamingRefreshJob?.cancel()
         roamingLoadMoreJob?.cancel()
         if (playbackMode == HEARTBEAT_PLAYBACK_MODE || playbackMode == ROAMING_PLAYBACK_MODE) playbackMode = 0
         cloudQueue = null
+        // 换队列就停掉旧的随机追页；playCollection 会在安装好新队列后按条件重新启动。
+        shufflePrefetchJob?.cancel()
+        shufflePrefetchJob = null
         registerSongs(queue)
         val items = queue.map { mediaItem(it, sourceId) }
         val startIndex = if (shuffle) items.indices.random() else start.coerceIn(0, items.lastIndex)
+        activeSongKey = queue[startIndex].key
+        recordQueueHistory(queue[startIndex])
+        pendingPlayKey = activeSongKey
         if (shuffle) {
             player.repeatMode = Player.REPEAT_MODE_ALL
             player.shuffleModeEnabled = true
@@ -2086,7 +2438,10 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             if (current?.key == song.key) { localAudioBase = detail; localAudioDetails = detail.withFormat(audioFormat) }
         }
         lyricKey = song?.key; lyricJob?.cancel(); lyrics = emptyList(); currentLyricLine = ""; resolvedLyricsVariant = null; hasDualTranslationSources = false; lyricsLoading = song != null
+        lyricsMatchSource = lyricRepository.manualSource(song?.key)
         btm.m.auraplayer.playback.BluetoothLyricsBridge.clear()
+        // 切歌先清掉上一首的 ColorOS 锁屏歌词，等新歌词解析后再发布，避免串歌词。
+        PlaybackService.activeInstance?.updateColorOsLyrics(null, "")
         if (song == null) return
         lyricJob = viewModelScope.launch {
             try {
@@ -2095,6 +2450,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     hasDualTranslationSources = resolved.hasDualTranslationSources
                     lyrics = resolved.select(lyricTranslationSource)
                     publishBluetoothLyrics(song.key)
+                    publishColorOsLyrics(song)
                     if (lyrics.isNotEmpty()) lyricsLoading = false
                 }
             } catch (e: CancellationException) { throw e }
@@ -2102,6 +2458,28 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             finally { if (lyricKey == song.key) lyricsLoading = false }
         }
     }
+    private var colorOsLyricsGeneration = 0
+    private var lastColorOsLyricsEnabled: Boolean? = null
+
+    /**
+     * 把当前歌词时间轴发布为 ColorOS 锁屏 lyricInfo（完整时间轴一次发布，不随播放进度更新）。
+     * 开关关闭/无歌词/超限时清除平台字段；其它系统对多余 metadata 字段无感知。
+     */
+    private fun publishColorOsLyrics(song: Song) {
+        val service = PlaybackService.activeInstance
+        if (!app.nowPlaying.state.value.colorOsLyrics || lyrics.isEmpty()) {
+            service?.updateColorOsLyrics(null, "")
+            return
+        }
+        val json = runCatching {
+            btm.m.auraplayer.lyrics.ColorOsLyricPayload.build(
+                lyrics, song.title, song.artist, song.key, song.album, ++colorOsLyricsGeneration,
+            )
+        }.getOrNull()
+        if (json == null) service?.updateColorOsLyrics(null, "")
+        else service?.updateColorOsLyrics(json, "${song.title}|${song.artist}")
+    }
+
     /** 把当前歌词时间轴同步给播放服务的蓝牙歌词通道（后台播放时也能按进度逐句更新）。 */
     private fun publishBluetoothLyrics(songKey: String) {
         btm.m.auraplayer.playback.BluetoothLyricsBridge.setLines(
@@ -2112,6 +2490,14 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             },
         )
     }
+    fun changeLyricsMatchSource(source: btm.m.auraplayer.lyrics.LyricsMatchSource) {
+        val song = current ?: return
+        lyricRepository.setManualSource(song.key, source)
+        lyricsMatchSource = source
+        lyricKey = null
+        loadLyrics(song)
+    }
+
     fun lyricsOptions(translation: Boolean, pronunciation: Boolean) {
         showTranslation = translation; showPronunciation = pronunciation
         playbackPreferences.translation = translation; playbackPreferences.pronunciation = pronunciation
@@ -2121,6 +2507,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         playbackPreferences.translationSource = source
         resolvedLyricsVariant?.let { lyrics = it.select(source) }
         publishBluetoothLyrics(lyricKey.orEmpty())
+        current?.let { publishColorOsLyrics(it) }
         app.floatingLyricsController.notifyTranslationSourceChanged()
         app.hyperIslandLyricsController.notifyTranslationSourceChanged()
     }
@@ -2150,6 +2537,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             hasDualTranslationSources = updated.hasDualTranslationSources
             lyrics = updated.select(lyricTranslationSource)
             publishBluetoothLyrics(song.key)
+            publishColorOsLyrics(song)
             lyricsLoading = false
         }
         app.floatingLyricsController.updateResolvedLyrics(song.key, updated)
@@ -2168,8 +2556,18 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-    fun seekTo(value: Long) { controller?.seekTo(value.coerceIn(0L, duration.coerceAtLeast(0))); position = value.coerceIn(0L, duration.coerceAtLeast(0)) }
-    fun queueTo(index: Int) { controller?.let { if (index in 0 until it.mediaItemCount) { it.seekToDefaultPosition(index); it.play() } } }
+    fun seekTo(value: Long) {
+        val player = controller ?: return
+        val safeDuration = duration.takeIf { it > 0L }
+        // 云源在起播/解析阶段 duration 可能暂时为 0；此时不能把目标位置钳成 0，
+        // 否则用户拖动进度条会被直接送回开头。
+        val target = if (safeDuration != null) value.coerceIn(0L, safeDuration) else value.coerceAtLeast(0L)
+        pendingSeekTarget = target
+        pendingSeekAtMs = android.os.SystemClock.elapsedRealtime()
+        player.seekTo(target)
+        position = target
+    }
+    fun queueTo(index: Int) { controller?.let { pendingSeekTarget = null; if (index in 0 until it.mediaItemCount) { it.seekToDefaultPosition(index); it.play() } } }
     fun removeQueue(index: Int) { controller?.let { if (index in 0 until it.mediaItemCount) it.removeMediaItem(index) } }
     fun moveQueue(from: Int, to: Int) { controller?.let {
         if (from in 0 until it.mediaItemCount && to in 0 until it.mediaItemCount && from != to) it.moveMediaItem(from, to)
@@ -2180,7 +2578,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             originalHeartbeatQueue != null -> leaveHeartbeat()
             heartbeatLoading -> cancelHeartbeat().also { setListRepeat(player) }
             roamingModeActive -> {
-                roamingModeActive = false
+                markRoaming(false)
                 lastExitedRoamingAtMs = android.os.SystemClock.elapsedRealtime()
                 playbackMode = 0
                 setListRepeat(player)
@@ -2189,7 +2587,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             playbackMode == 1 -> { player.shuffleModeEnabled = false; player.repeatMode = Player.REPEAT_MODE_ONE }
             lastExitedRoamingAtMs > 0L && android.os.SystemClock.elapsedRealtime() - lastExitedRoamingAtMs <= 10_000L -> {
                 lastExitedRoamingAtMs = 0L
-                roamingModeActive = true
+                markRoaming(true)
                 playbackMode = ROAMING_PLAYBACK_MODE
                 setListRepeat(player)
             }
@@ -2202,6 +2600,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 setListRepeat(player)
             }
         }
+        notifyNotificationControlsChanged()
     }
 
     private fun setListRepeat(player: Player) {
@@ -2637,7 +3036,14 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             playing = true
             playbackRequested = true
-            player.play()
+            if (roamingModeActive && player.playbackState == Player.STATE_ENDED) {
+                // 漫游队列播到末尾（STATE_ENDED）时直接 play() 会被 Media3 把当前曲拉回 0 重播；
+                // 改为先续一批新歌并接到末尾之后继续，续不到才从头循环本批。
+                resumeRoamingAfterEnded(player)
+            } else {
+                if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                player.play()
+            }
         }
     }
 
@@ -2649,13 +3055,53 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             player.pause()
         }
     }
-    fun next() { controller?.seekToNextMediaItem() }
-    fun previous() { controller?.seekToPrevious() }
+    fun next() { pendingSeekTarget = null; controller?.seekToNextMediaItem() }
+    fun previous() {
+        pendingSeekTarget = null
+        val player = controller ?: return
+        val candidate = btm.m.auraplayer.playback.pickHistoryCandidate(
+            history = queueHistory,
+            queueKeys = queue.mapTo(HashSet(queue.size.coerceAtLeast(1))) { it.key },
+            currentKey = current?.key,
+        )
+        when (btm.m.auraplayer.playback.previousTrackAction(
+            positionMs = player.currentPosition,
+            hasPreviousQueueItem = player.hasPreviousMediaItem(),
+            hasHistoryCandidate = candidate != null,
+            restartCurrentOnPrevious = playbackPreferences.previousRestartsCurrent,
+        )) {
+            btm.m.auraplayer.playback.PreviousTrackAction.RESTART_CURRENT -> player.seekTo(0)
+            btm.m.auraplayer.playback.PreviousTrackAction.PREVIOUS_ITEM -> player.seekToPreviousMediaItem()
+            btm.m.auraplayer.playback.PreviousTrackAction.HISTORY -> {
+                val song = candidate ?: return
+                knownSongs[song.key] = song
+                player.addMediaItem(0, mediaItem(song))
+                player.seekTo(0, 0)
+            }
+        }
+    }
     fun enqueueNext(song: Song) {
         val player = controller ?: run { error = tr("player_connecting", "播放服务正在连接，请稍后重试"); return }
         if (player.mediaItemCount == 0) { play(listOf(song)); return }
         knownSongs[song.key] = song
-        player.addMediaItem((player.currentMediaItemIndex + 1).coerceIn(0, player.mediaItemCount), mediaItem(song))
+        val insertIndex = (player.currentMediaItemIndex + 1).coerceIn(0, player.mediaItemCount)
+        val shuffleWasEnabled = player.shuffleModeEnabled
+        val repeatOneWasEnabled = player.repeatMode == Player.REPEAT_MODE_ONE
+        if (shuffleWasEnabled) {
+            // 随机播放时插入到当前曲后并不能保证下一首就是它，先切回顺序播放，等它开始播放后恢复随机。
+            player.shuffleModeEnabled = false
+        }
+        if (repeatOneWasEnabled) {
+            // 单曲循环会一直重播当前曲，直接跳过插入的下一首；临时改为列表循环，曲目切到后恢复。
+            player.repeatMode = Player.REPEAT_MODE_ALL
+        }
+        if (shuffleWasEnabled || repeatOneWasEnabled) {
+            pendingPlayNextId = song.key
+            pendingPlayNextIndex = insertIndex
+            pendingRestoreShuffle = shuffleWasEnabled
+            pendingRestoreRepeatOne = repeatOneWasEnabled
+        }
+        player.addMediaItem(insertIndex, mediaItem(song))
     }
     fun enqueue(song: Song) {
         val player = controller ?: run { error = tr("player_connecting", "播放服务正在连接，请稍后重试"); return }
@@ -2671,7 +3117,15 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         return true
     }
-    fun refreshDownloadedSongs() { downloadedSongs = btm.m.auraplayer.download.MusicDownloads.downloadedSongs(app) }
+    fun refreshDownloadedSongs() {
+        downloadedRefreshJob?.cancel()
+        downloadedRefreshJob = viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) {
+                btm.m.auraplayer.download.MusicDownloads.downloadedSongs(app)
+            }
+            downloadedSongs = list
+        }
+    }
     fun changePlaybackSpeed(value: Float) {
         if (value !in listOf(.5f, .75f, 1f, 1.5f, 2f, 3f)) return
         controller?.setPlaybackSpeed(value)
@@ -2683,15 +3137,17 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         playbackPreferences.sleepMinutes = minutes
         playbackPreferences.sleepDeadline = if (minutes > 0) android.os.SystemClock.elapsedRealtime() + minutes * 60_000L else 0L
         sleepRemaining = if (minutes > 0) minutes * 60_000L else 0L
+        notifyNotificationControlsChanged()
     }
     internal fun setSleepTimerEnd(target: SleepTimerEnd) {
         val service = PlaybackService.activeInstance ?: return
         service.setSleepTimerEnd(target)
         sleepTimerEnd = service.sleepTimerEnd
         sleepRemaining = (playbackPreferences.sleepDeadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        notifyNotificationControlsChanged()
     }
     fun download(song: Song, quality: btm.m.auraplayer.playback.StreamQuality, complete: (Boolean) -> Unit) {
-        if (!song.netease || downloadBusy) { if (song.isQq) complete(false); return }
+        if (!song.netease || downloadBusy) { if (!song.netease) complete(false); return }
         downloadBusy = true
         viewModelScope.launch {
             try {
@@ -2735,42 +3191,222 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-    fun openSongAlbum(song: Song) = openSongCatalog(song, false)
-    fun openSongArtist(song: Song) = openSongCatalog(song, true)
+    fun openSongAlbum(song: Song) {
+        if (!song.cloud || albumInfoTrusted(song)) { openSongCatalog(song, false); return }
+        // 旧数据/早期换源遗留：专辑 id 可能属于另一个音源（例如把网易云 albumId 当酷狗 albumId 用），
+        // 先回当前音源查真实专辑信息再打开，避免打开成别的歌手的专辑。
+        viewModelScope.launch {
+            val repaired = repairSongAlbum(song)
+            if (repaired != null) openSongCatalog(repaired, false)
+            else error = tr("album_unavailable", "专辑信息暂不可用，请稍后重试")
+        }
+    }
+
+    fun openSongArtist(song: Song) {
+        if (!song.cloud) { openSongCatalog(song, true); return }
+        val credit = song.artists.firstOrNull { it.id == song.artistId } ?: song.artists.firstOrNull()
+        openCloudArtist(song, credit)
+    }
+
     fun openSongArtist(song: Song, artist: SongArtist) {
-        if (song.netease && artist.artwork.isNotBlank()) artistArtworkCache[artist.id] = artist.artwork
-        openSongArtist(song.copy(artist = artist.name, artistId = artist.id, artists = listOf(artist)))
+        if (song.netease && artist.artwork.isNotBlank()) rememberArtistArtwork(artist.id, artist.artwork)
+        if (!song.cloud) {
+            openSongCatalog(song.copy(artist = artist.name, artistId = artist.id, artists = listOf(artist)), true)
+            return
+        }
+        openCloudArtist(song, artist)
+    }
+
+    private fun albumInfoTrusted(song: Song): Boolean = when {
+        song.albumId <= 0L -> false
+        song.isKugou || song.isQq -> song.albumRemoteId.isNotBlank()
+        // 网易云专辑页只认数字 albumId（网易云的 albumRemoteId 恒为空）；带着别家 albumRemoteId 的是换源旧数据。
+        else -> song.albumRemoteId.isBlank()
+    }
+
+    private fun openCloudArtist(song: Song, credit: SongArtist?) {
+        val provider = song.provider
+        val chosen = credit ?: song.artists.firstOrNull { it.id == song.artistId } ?: song.artists.firstOrNull()
+        if (chosen != null && chosen.fitsCloudProvider(provider)) {
+            openSongCatalog(song.copy(artist = chosen.name, artistId = chosen.id, artists = listOf(chosen)), true)
+            return
+        }
+        // 网易云首页歌手卡片 / 搜索歌手结果：调用方直接给了网易云数字歌手 id、没有歌手列表，直接打开。
+        if (!song.isQq && !song.isKugou && chosen == null && song.artistId > 0L) {
+            openSongCatalog(song, true)
+            return
+        }
+        // 歌手信息缺失或来自别的音源（换源遗留）：绝不把别的音源的歌手 id 当成当前音源的 id 去请求
+        // （网易云陶喆 artistId=5196 在酷狗恰好是歌手「罗敏庄」的 singerid），
+        // 先按当前音源的歌曲身份回源解析真实歌手信息，再打开歌手页。
+        viewModelScope.launch {
+            val targetName = chosen?.name?.trim().orEmpty().ifBlank { song.artist.trim() }
+            val resolvedList = resolveCloudArtists(song, targetName)
+            val resolved = resolvedList.firstOrNull { it.fitsCloudProvider(provider) }
+            if (resolved != null) {
+                cacheRepairedArtists(song, resolvedList)
+                if (song.netease && resolved.artwork.isNotBlank()) rememberArtistArtwork(resolved.id, resolved.artwork)
+                openSongCatalog(song.copy(artist = resolved.name, artistId = resolved.id, artists = listOf(resolved)), true)
+            } else {
+                error = tr("artist_unavailable", "歌手信息暂不可用，请稍后重试")
+            }
+        }
+    }
+
+    /**
+     * 回当前音源解析歌曲的真实歌手信息（含本音源歌手 id）：
+     * 酷狗走 /audio 详情 → 歌手搜索（精确同名）兜底；QQ 走 track_info.singer；网易云走 song/detail。
+     */
+    private suspend fun resolveCloudArtists(song: Song, preferredName: String = ""): List<SongArtist> {
+        val target = preferredName.trim()
+        return when {
+            song.isKugou -> withContext(Dispatchers.IO) {
+                val hash = song.uri.substringAfterLast('/').substringBefore('?')
+                val detailArtists = if (hash.isBlank()) emptyList() else runCatching {
+                    app.kugou.songsDetails(listOf(hash))[hash]?.artists.orEmpty().filter { it.remoteId.isNotBlank() }
+                }.getOrDefault(emptyList())
+                if (detailArtists.isNotEmpty() && (target.isBlank() || detailArtists.any { it.name.trim().equals(target, true) })) {
+                    return@withContext detailArtists
+                }
+                // 歌曲自带歌手里没有要点的那位（例如「制作团队」里的词曲/制作人），或详情没给歌手：按名字精确搜酷狗歌手。
+                val keyword = target.ifBlank { song.artist.substringBefore(" / ").substringBefore("、").trim() }
+                if (keyword.isBlank() || keyword == "未知歌手") emptyList() else runCatching {
+                    app.kugou.searchArtists(keyword, 1, 5).items
+                        .firstOrNull { it.name.trim().equals(keyword, ignoreCase = true) && it.id.isNotBlank() }
+                        ?.let { listOf(SongArtist(kugouArtistNumericId(it.id), it.name.trim(), it.avatar, it.id)) }
+                }.getOrNull().orEmpty()
+            }
+            song.isQq -> withContext(Dispatchers.IO) {
+                val mid = song.uri.substringAfterLast('/').substringBefore('?')
+                val artists = if (mid.isBlank()) emptyList() else runCatching { app.qq.songArtists(mid) }.getOrNull().orEmpty()
+                artists.filter { it.remoteId.isNotBlank() && (target.isBlank() || it.name.trim().equals(target, true)) }
+            }
+            song.cloud -> withContext(Dispatchers.IO) {
+                val artists = runCatching { app.api.songArtists(song.id) }.getOrNull().orEmpty()
+                artists.filter { it.id > 0L && (target.isBlank() || it.name.trim().equals(target, true)) }
+            }
+            else -> emptyList()
+        }
+    }
+
+    /** 把回源解析出的真实歌手信息写回缓存，后续再点同一首的艺术家行就不用再回源。 */
+    private fun cacheRepairedArtists(song: Song, artists: List<SongArtist>) {
+        val valid = artists.filter { it.id > 0L }
+        if (valid.isEmpty()) return
+        knownSongs[song.key] = song.copy(artistId = valid.first().id, artists = valid)
+        if (song.cloud && !song.isQq && !song.isKugou) songArtistCache[song.key] = valid
+    }
+
+    private suspend fun repairSongAlbum(song: Song): Song? = withContext(Dispatchers.IO) {
+        val fresh = when {
+            song.isKugou -> {
+                val hash = song.uri.substringAfterLast('/').substringBefore('?')
+                if (hash.isBlank()) null else runCatching { app.kugou.songsDetails(listOf(hash))[hash]?.toSong() }.getOrNull()
+            }
+            song.isQq -> {
+                val mid = song.uri.substringAfterLast('/').substringBefore('?')
+                if (mid.isBlank()) null else runCatching { app.qq.songDetail(mid) }.getOrNull()
+            }
+            song.cloud -> runCatching { app.api.songDetail(song.id) }.getOrNull()
+            else -> null
+        } ?: return@withContext null
+        val albumId = fresh.albumId
+        val albumRemote = fresh.albumRemoteId
+        val trusted = if (song.isKugou || song.isQq) albumId > 0L && albumRemote.isNotBlank() else albumId > 0L && albumRemote.isBlank()
+        if (!trusted) null else song.copy(
+            album = fresh.album.ifBlank { song.album },
+            albumId = albumId,
+            albumRemoteId = albumRemote,
+            artwork = song.artwork.ifBlank { fresh.artwork },
+        )
     }
     fun rememberSongForCredits(song: Song) {
-        if (song.cloud && song.id > 0L) cloudCreditsSongSeeds[song.id] = song
+        // 来源无关地按稳定 key 记录种子：酷狗 hash 的 Long 值可能为负，不能再按 id > 0 过滤。
+        if (song.cloud) cloudCreditsSongSeeds[song.key] = song
     }
-    fun findCloudSongForCredits(songId: Long): Song? {
-        if (songId <= 0L) return null
-        return cloudCreditsSongSeeds[songId]
-            ?: current?.takeIf { it.cloud && it.id == songId }
-            ?: knownSongs["cloud:$songId"]
-            ?: queue.firstOrNull { it.cloud && it.id == songId }
-            ?: collection?.songs?.firstOrNull { it.cloud && it.id == songId }
-            ?: cloudCollection?.songs?.firstOrNull { it.cloud && it.id == songId }
-            ?: cloudRecentSongs.firstOrNull { it.cloud && it.id == songId }
-            ?: cloudRankPreviewSongs.firstOrNull { it.cloud && it.id == songId }
+    fun findCloudSongForCredits(songKey: String): Song? {
+        if (songKey.isBlank()) return null
+        cloudCreditsSongSeeds[songKey]?.let { return it }
+        val legacyId = songKey.toLongOrNull()
+        fun List<Song>.match(): Song? = firstOrNull { song ->
+            song.cloud && (song.key == songKey || (legacyId != null && legacyId > 0L && song.netease && song.id == legacyId))
+        }
+        return current?.takeIf { it.cloud && it.key == songKey }
+            ?: knownSongs[songKey]
+            ?: queue.match()
+            ?: collection?.songs?.match()
+            ?: cloudCollection?.songs?.match()
+            ?: cloudRecentSongs.match()
+            ?: cloudRankPreviewSongs.match()
+            ?: songs.match()
     }
-    suspend fun loadSongCredits(songId: Long, forceRefresh: Boolean = false): SongCreditsData {
-        if (!forceRefresh) songCreditsCache[songId]?.let { return it }
-        if (findCloudSongForCredits(songId)?.isQq == true) throw java.io.IOException("UNSUPPORTED")
-        val data = app.api.songCredits(songId, findCloudSongForCredits(songId))
-        songCreditsCache[songId] = data
+    suspend fun loadSongCredits(songKey: String, forceRefresh: Boolean = false): SongCreditsData {
+        if (!forceRefresh) songCreditsCache[songKey]?.let { return it }
+        val seed = findCloudSongForCredits(songKey)
+        val data = when {
+            seed?.isKugou == true -> {
+                fun hasCredits(value: SongCreditsData) = value.songwriting.isNotEmpty() || value.production.isNotEmpty()
+                val primary = try {
+                    withTimeoutOrNull(4500L) { app.kugou.lyricText(seed)?.takeIf { it.isNotBlank() } }.orEmpty()
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { "" }
+                val parsed = parseLyricCredits(seed, primary)
+                if (hasCredits(parsed)) parsed else {
+                    val alternate = try {
+                        withTimeoutOrNull(4500L) { loadOnlineLyricForCredits(seed)?.takeIf { it.isNotBlank() } }.orEmpty()
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { "" }
+                    parseLyricCredits(seed, alternate).takeIf(::hasCredits) ?: parsed
+                }
+            }
+            seed?.isQq == true -> {
+                val lyric = try {
+                    withTimeoutOrNull(6000L) { loadOnlineLyricForCredits(seed)?.takeIf { it.isNotBlank() } }.orEmpty()
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { "" }
+                parseLyricCredits(seed, lyric)
+            }
+            seed?.cloud == true -> app.api.songCredits(seed.id, seed)
+            songKey.startsWith("cloud:kugou:") || songKey.startsWith("cloud:qq:") -> {
+                // 种子已不在内存（例如恢复页面）时也不要回落到网易云接口，直接展示空词曲信息。
+                val kugou = songKey.startsWith("cloud:kugou:")
+                val fallback = Song(
+                    id = 0L, title = "", artist = "", album = "", uri = "",
+                    cloud = true, provider = if (kugou) PROVIDER_KUGOU else PROVIDER_QQ,
+                )
+                parseLyricCredits(fallback, "")
+            }
+            else -> app.api.songCredits(songKey.toLongOrNull() ?: 0L, seed)
+        }
+        songCreditsCache[songKey] = data
         return data
     }
+    private fun parseLyricCredits(song: Song, lyric: String): SongCreditsData {
+        val lyricJson = org.json.JSONObject().put("lrc", org.json.JSONObject().put("lyric", lyric))
+        return SongCreditsParser.parse(song.id, lyricJson, null, song)
+    }
     suspend fun resolveSongArtists(song: Song): List<SongArtist> = coroutineScope {
-        // 酷狗没有接入歌手详情接口，直接用歌曲里的歌手名，避免拿 hash 化的 id 去请求网易云
-        if (song.isQq || song.isKugou) return@coroutineScope song.creditedArtists()
-        val credits = if (song.cloud) songArtistCache[song.key] ?: song.artists.ifEmpty {
-            try { app.api.songArtists(song.id) }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { emptyList() }
-        }.ifEmpty { song.creditedArtists() }.also { if (it.all { artist -> artist.id > 0 }) songArtistCache[song.key] = it }
-        else song.creditedArtists()
+        // QQ / 酷狗没有可直接用的歌手详情接口，但歌曲自带歌手信息必须带本音源的歌手 id（remoteId）；
+        // 缺失或明显是别的音源遗留的（换源前的旧数据）时，回当前音源解析真实歌手信息再展示。
+        if (song.isQq || song.isKugou) {
+            val credited = song.creditedArtists()
+            if (credited.isNotEmpty() && credited.all { it.fitsCloudProvider(song.provider) }) return@coroutineScope credited
+            val repaired = resolveCloudArtists(song, credited.firstOrNull()?.name.orEmpty())
+            if (repaired.isNotEmpty()) cacheRepairedArtists(song, repaired)
+            return@coroutineScope repaired.ifEmpty { credited }
+        }
+        val extras = song.artists
+        val extrasTrusted = extras.isNotEmpty() && extras.all { it.id > 0L && it.remoteId.isBlank() }
+        val credits = if (song.cloud) {
+            val cached = songArtistCache[song.key]?.takeIf { list -> list.isNotEmpty() && list.all { it.id > 0L } }
+            val fromApi = if (cached == null && !extrasTrusted) {
+                try { app.api.songArtists(song.id) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { emptyList() }
+            } else emptyList()
+            (cached ?: extras.takeIf { extrasTrusted } ?: fromApi.ifEmpty { song.creditedArtists() })
+                .also { if (it.isNotEmpty() && it.all { artist -> artist.id > 0 && artist.remoteId.isBlank() }) songArtistCache[song.key] = it }
+        } else song.creditedArtists()
         credits.map { artist -> async {
             if (!song.cloud) {
                 val local = songs.firstOrNull { it.artist.equals(artist.name, ignoreCase = true) }
@@ -2781,9 +3417,17 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     app.api.artistArtwork(artist.id)
                 } catch (e: CancellationException) { throw e } catch (_: Exception) { "" } else ""
                 if (artwork.isNotBlank()) {
-                    artistArtworkCache[artist.id] = artwork
-                    if (prefetchedArtists.add(artist.id)) SingletonImageLoader.get(app).enqueue(
-                        ImageRequest.Builder(app).data(artwork).size(512).build())
+                    rememberArtistArtwork(artist.id, artwork)
+                    val powerSave = (app.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager)?.isPowerSaveMode == true
+                    val allowPrefetch = !powerSave &&
+                        !btm.m.auraplayer.data.NetworkTrafficPolicy.isMetered(app)
+                    // 仅在非计费网络、非省电模式时预取歌手头像，避免占用移动流量和低电量时的解码资源。
+                    if (allowPrefetch && prefetchedArtists.add(artist.id)) SingletonImageLoader.get(app).enqueue(
+                        ImageRequest.Builder(app)
+                            .data(artwork)
+                            .size(512)
+                            .build(),
+                    )
                 }
                 artist.copy(artwork = artwork)
             }
@@ -2827,6 +3471,9 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val id = ++collectionSerial
         collectionDestinations[id] = CollectionDestination(id, value, content)
         collection = value; cloudCollection = content; activeCollectionId = id
+        val opened = onCollectionOpened ?: return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) opened(id)
+        else mainHandler.post { onCollectionOpened?.invoke(id) }
     }
     fun openCollection(value: MusicCollection) { pushCollection(value, null) }
     fun closeCollection(id: Long) {
@@ -2869,7 +3516,14 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             old.value.job?.cancel(); cloudContents.remove(old.key)
         }
         pushCollection(MusicCollection(collectionKeyOf(playlist), playlist.name, "", content.songs, playlist.artwork), content)
-        if (content.songs.isEmpty() && !content.failed) loadCloudSongs(content)
+        if (content.songs.isEmpty() && !content.loading) {
+            // 上次失败或拿到空页的缓存对象也要能重新拉取，不能永久停在 0 首。
+            if (content.failed || !content.hasMore) {
+                content.failed = false; content.hasMore = true; content.offset = 0
+            }
+            // 首屏请求不在这里立刻发出：一镜展开期间写 songs/loading 状态会触发整页重组，
+            // 但展开期画面来自离屏录制纹理，这次重组既看不见又抢主线程。交给 CollectionPage 落地后触发。
+        }
     }
 
     fun openCloudHomeItem(item: CloudHomeItem) {
@@ -2962,7 +3616,12 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     MusicCollection("cloud:style:${chart.spec.id}", resolvedTitle, "", content.songs, chart.artwork),
                     content,
                 )
-                if (content.songs.isEmpty() && !content.failed) loadCloudSongs(content)
+                if (content.songs.isEmpty() && !content.loading) {
+                    if (content.failed || !content.hasMore) {
+                        content.failed = false; content.hasMore = true; content.offset = 0
+                    }
+                    loadCloudSongs(content)
+                }
             }
         }
     }
@@ -3019,6 +3678,12 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadMoreCloudSongs() { cloudCollection?.let { loadCloudSongs(it) } }
     fun loadMoreCloudSongsFor(content: CloudPlaylistContent) { loadCloudSongs(content) }
+
+    /** 歌单详情首屏请求：等一镜展开落地后由 CollectionPage 调用，避免展开期更新列表状态。 */
+    fun ensureCloudPlaylistLoaded(content: CloudPlaylistContent) {
+        if (!cloudEnabled || content.loading || content.failed || !content.hasMore || content.songs.isNotEmpty()) return
+        loadCloudSongs(content)
+    }
     private fun qqChartContent(chart: QqChart) = CloudPlaylistContent(chart.playlist, "qq_chart", chart.period)
 
     internal fun playQqChart(chart: QqChart) = playQqHomeCollection(qqChartContent(chart))
@@ -3042,6 +3707,11 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshCloudSongs() {
         val destination = collectionDestinations[activeCollectionId] ?: return
         refreshCloudSongs(destination)
+    }
+    /** 页面发现空歌单时自动走一次手动下拉刷新同款绕过缓存的刷新。 */
+    fun refreshCloudContent(content: CloudPlaylistContent) {
+        val destination = collectionDestinations.values.firstOrNull { it.cloud === content } ?: return
+        refreshCloudSongs(destination, force = true)
     }
     private fun refreshCloudSongs(destination: CollectionDestination, force: Boolean = false) {
         val old = destination.cloud ?: return
@@ -3077,6 +3747,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         content: CloudPlaylistContent,
         refresh: Boolean = false,
         onLoaded: ((List<Song>) -> Unit)? = null,
+        allowFreshRetry: Boolean = true,
     ) {
         if (!cloudEnabled || content.loading || !content.hasMore) return
         if (content.source == NETEASE_CLOUD_DRIVE_SOURCE && account?.userId != content.playlist.id) return
@@ -3117,24 +3788,48 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     else -> when {
                         isQq -> app.qq.playlistSongs(content.playlist.id, content.offset, refresh = refresh)
                         isKugou -> kugouPlaylistPage(content, remoteId)
-                        else -> app.api.playlistSongs(content.playlist.id, content.offset, refresh = refresh)
+                        else -> app.api.playlistSongs(content.playlist.id, content.offset, limit = 100, refresh = refresh)
                     }
                 }
                 ensureActive()
                 if (generation != cloudGeneration || isQq && qqSessionGeneration != qqGeneration) return@launch
+                val emptyFirstPage = page.items.isEmpty() && content.songs.isEmpty() && content.offset == 0 &&
+                    !refresh && allowFreshRetry && (content.playlist.count > 0 || (page.total ?: 0) > 0 || content.total > 0)
+                if (emptyFirstPage) {
+                    // 上游偶发空页（含被缓存住的空响应）：自动绕过缓存重试一次，等同于下拉刷新。
+                    content.loading = false
+                    viewModelScope.launch {
+                        kotlinx.coroutines.yield()
+                        loadCloudSongs(content, refresh = true, allowFreshRetry = false, onLoaded = onLoaded)
+                    }
+                    return@launch
+                }
                 if (content.source == "rank" && rankType == 0) cloudRankPreviewSongs = page.items
                 if (content.source == "recent") cloudRecentSongs = page.items
-                if (catalog != null) collectionDestinations.values.filter { it.cloud === content }.forEach { destination ->
-                    destination.collection = destination.collection.copy(
-                        title = catalog.title.ifBlank { destination.collection.title }, artwork = catalog.artwork.ifBlank { destination.collection.artwork })
-                    if (destination.id == activeCollectionId) collection = destination.collection
+                if (catalog != null) {
+                    val coverFallback = catalog.artwork.takeIf { it.isNotBlank() }
+                        ?: page.items.firstNotNullOfOrNull { it.artwork.takeIf(String::isNotBlank) }
+                        ?: ""
+                    collectionDestinations.values.filter { it.cloud === content }.forEach { destination ->
+                        destination.collection = destination.collection.copy(
+                            title = catalog.title.ifBlank { destination.collection.title },
+                            artwork = coverFallback.ifBlank { destination.collection.artwork },
+                        )
+                        if (destination.id == activeCollectionId) collection = destination.collection
+                    }
                 }
                 catalog?.info?.let { content.catalog = it }
-                val existing = content.songs.mapTo(hashSetOf()) { it.key }
-                val newSongs = page.items.distinctBy { it.key }.filterNot { it.key in existing }
-                content.songs = content.songs + newSongs
-                // 酷狗「我喜欢」上游按添加时间正序返回，本地翻转成官方展示顺序：新喜欢在最前。
-                if (isKugou && content.playlist.specialType == 5) content.songs = content.songs.reversed()
+                // 去重与整表拼接放到 Default：700 首的歌单每翻一页都要重建一次全表，
+                // 放在主线程会正好压在展开落地后的补拉窗口里。
+                val (newSongs, mergedSongs) = withContext(Dispatchers.Default) {
+                    val existing = content.songs.mapTo(hashSetOf()) { it.key }
+                    val added = page.items.distinctBy { it.key }.filterNot { it.key in existing }
+                    val combined = content.songs + added
+                    // 酷狗「我喜欢」上游按添加时间正序返回，本地翻转成官方展示顺序：新喜欢在最前。
+                    val merged = if (isKugou && content.playlist.specialType == 5) combined.reversed() else combined
+                    added to merged
+                }
+                content.songs = mergedSongs
                 content.offset = page.nextOffset
                 content.loadedAt = System.currentTimeMillis()
                 content.hasMore = page.hasMore
@@ -3186,7 +3881,57 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         if (controller != null && tracks.isNotEmpty() && content != null) {
             cloudQueue = content
             val activeIndex = controller?.currentMediaItemIndex ?: index
-            if (shuffle || activeIndex >= tracks.size - 5) loadCloudSongs(content)
+            if (shuffle && content.hasMore) {
+                // 随机播放不能只局限在当前已加载的一页：先把整张歌单剩余曲目拉完，
+                // 期间新页会追加进播放队列，全部完成后重排一次覆盖全曲目的随机顺序。
+                loadAllCloudSongsForShuffle(content)
+            } else if (shuffle || activeIndex >= tracks.size - 5) {
+                loadCloudSongs(content)
+            }
+        }
+    }
+
+    /** 只有当前正在播放的曲目仍属于这张歌单，才允许后台继续追页。 */
+    private fun currentlyPlayingInContent(content: CloudPlaylistContent): Boolean {
+        val key = activeSongKey ?: current?.key ?: return false
+        if (content.songs.any { it.key == key }) return true
+        // 极少数详情页队列来自 collection.songs、content.songs 尚未回填；只要队列仍绑定该歌单且包含当前曲目也算。
+        return cloudQueue === content && queue.any { it.key == key }
+    }
+
+    /** 随机播放时后台顺序拉完歌单剩余页，避免 700 首歌单只随机到前 50/100 首。 */
+    private fun loadAllCloudSongsForShuffle(content: CloudPlaylistContent) {
+        shufflePrefetchJob?.cancel()
+        val generation = cloudGeneration
+        shufflePrefetchJob = viewModelScope.launch {
+            // 当前播放已经不在该歌单（如用户从搜索/别的歌单点了歌）就不启动后续追页。
+            if (!currentlyPlayingInContent(content)) return@launch
+            var guard = 0
+            // 覆盖网易云/QQ（每页 100）与酷狗（每页 50，最多约 4000 首）的完整追页。
+            while (isActive && cloudGeneration == generation && cloudQueue === content &&
+                content.hasMore && !content.failed && guard++ < 80) {
+                // 追页期间一旦切走队列/切到不属于该歌单的曲目，就暂停后续页，避免后台空转耗电。
+                if (!currentlyPlayingInContent(content)) return@launch
+                if (content.loading) {
+                    content.job?.join()
+                    kotlinx.coroutines.yield()
+                    continue
+                }
+                loadCloudSongs(content)
+                content.job?.join()
+                if (!currentlyPlayingInContent(content)) return@launch
+                // 让出主线程，避免整张 700 首歌单连续追页时把列表状态更新挤在同一帧。
+                kotlinx.coroutines.delay(28)
+            }
+            val player = controller ?: return@launch
+            if (cloudQueue === content && !content.failed && generation == cloudGeneration && currentlyPlayingInContent(content)) {
+                // 队列已包含全部页；重置一次 shuffle 顺序让全部曲目参与随机（保持当前曲目不变）。
+                if (player.shuffleModeEnabled) {
+                    player.shuffleModeEnabled = false
+                    player.shuffleModeEnabled = true
+                }
+                if (playbackMode == 1) playbackMode = 1
+            }
         }
     }
     /** Cloud search uses its own provider preference, independent of the Cloud tab's display. */
@@ -3380,7 +4125,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun toggleFavorite(song: Song) {
         if (song.isKugou) { setKugouLiked(song, song.kugouHash !in kugouLikedHashes); return }
-        if (!song.netease) { history.toggle(song); return }
+        if (!song.netease) { history.toggle(song); notifyNotificationControlsChanged(); return }
         val user = account ?: run { error = tr("login_required", "请先登录网易云音乐"); return }
         if (!liking.add(song.id)) return
         val generation = cloudGeneration
@@ -3394,6 +4139,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 app.api.likeSong(song.id, like)
                 if (generation != cloudGeneration || account?.userId != user.userId) return@launch
                 cloudLikedIds = if (like) cloudLikedIds + song.id else cloudLikedIds - song.id
+                notifyNotificationControlsChanged()
                 val liked = cloudPlaylists.firstOrNull { it.specialType == 5 && it.creatorId == user.userId }
                 if (liked != null) {
                     cloudPlaylists = cloudPlaylists.map { if (it.id == liked.id) it.copy(count = (it.count + if (like) 1 else -1).coerceAtLeast(0)) else it }
@@ -3507,7 +4253,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         val user = account ?: run { complete(false); return }
         val neteaseSongs = tracks.filter { it.netease && it.id > 0L }.distinctBy { it.key }
         val songIds = neteaseSongs.map { it.id }.distinct()
-        if (songIds.isEmpty() || playlist.creatorId != user.userId || playlist.specialType == 5) {
+        if (songIds.isEmpty() || playlist.provider == PROVIDER_QQ || playlist.provider == PROVIDER_KUGOU ||
+            playlist.creatorId != user.userId || playlist.specialType == 5) {
             complete(false)
             return
         }
@@ -3556,7 +4303,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             ?: cloudPlaylists.firstOrNull { it.id == playlist.id }?.creatorId
             ?: 0L
         val songIds = tracks.filter { it.netease && it.id > 0L }.map { it.id }.distinct()
-        if (songIds.isEmpty() || ownerId != user.userId || playlist.provider == PROVIDER_QQ) {
+        if (songIds.isEmpty() || ownerId != user.userId || playlist.provider == PROVIDER_QQ || playlist.provider == PROVIDER_KUGOU) {
             complete(false)
             return
         }
@@ -3593,7 +4340,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
 
     fun isOwnedNeteasePlaylist(content: CloudPlaylistContent?): Boolean {
         val user = account ?: return false
-        if (content == null || content.source != "playlist" || content.playlist.provider == PROVIDER_QQ) return false
+        if (content == null || content.source != "playlist" || content.playlist.provider == PROVIDER_QQ || content.playlist.provider == PROVIDER_KUGOU) return false
         val ownerId = content.playlist.creatorId.takeIf { it > 0L }
             ?: cloudPlaylists.firstOrNull { it.id == content.playlist.id }?.creatorId
             ?: 0L
@@ -3602,7 +4349,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reorderCloudPlaylist(content: CloudPlaylistContent, orderedSongs: List<Song>) {
         val user = account ?: return
-        if (content.source != "playlist" || content.playlist.provider == PROVIDER_QQ) return
+        if (content.source != "playlist" || content.playlist.provider == PROVIDER_QQ || content.playlist.provider == PROVIDER_KUGOU) return
         val ownerId = content.playlist.creatorId.takeIf { it > 0L }
             ?: cloudPlaylists.firstOrNull { it.id == content.playlist.id }?.creatorId
             ?: 0L
@@ -3849,6 +4596,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         heartbeatLoading = false
     }
     private fun enterHeartbeat(player: MediaController) {
+        spotlightPlayingKey = null
         val user = account ?: return
         val startingItem = player.currentMediaItem ?: return
         val generation = cloudGeneration
@@ -3864,7 +4612,13 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                     setListRepeat(player)
                     return@launch
                 }
-                val tracks = app.api.heartbeatSongs(liked.id, seed)
+                val heartbeat = app.api.heartbeatSongs(liked.id, seed)
+                // 心动模式同样把在线心动推荐与「我喜欢的音乐」穿插（每 3 首夹 1 首）。
+                val likedSongs = neteaseLikedCache.ifEmpty {
+                    runCatching { app.api.playlistSongs(liked.id, limit = 200).items }.getOrNull().orEmpty()
+                }
+                if (likedSongs.isNotEmpty()) neteaseLikedCache = likedSongs
+                val tracks = interleaveLiked(heartbeat, likedSongs, every = 3).ifEmpty { heartbeat }
                 ensureActive()
                 if (generation != cloudGeneration || originalHeartbeatQueue != null || !settings.value.heartbeatEnabled ||
                     player.currentMediaItem != startingItem || player.repeatMode != Player.REPEAT_MODE_ONE) return@launch
@@ -3876,6 +4630,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 originalHeartbeatQueue = HeartbeatQueue(List(player.mediaItemCount, player::getMediaItemAt),
                     player.currentMediaItemIndex, player.currentPosition.coerceAtLeast(0), cloudQueue)
                 cloudQueue = null
+                shufflePrefetchJob?.cancel()
+                shufflePrefetchJob = null
                 playbackMode = HEARTBEAT_PLAYBACK_MODE
                 setListRepeat(player)
                 registerSongs(tracks)
@@ -3904,24 +4660,86 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         player.setMediaItems(original.items + loadedWhileAway, original.index, original.positionMs)
         player.prepare()
     }
+    private fun markRoaming(active: Boolean, provider: String = roamingProvider) {
+        roamingModeActive = active
+        roamingProvider = provider
+        roamingActiveProvider = if (active) provider else null
+        if (active) spotlightPlayingKey = null
+        // 把漫游归属同步给播放服务随队列一起持久化，进程/服务重建后仍能识别 FM 会话。
+        runCatching {
+            btm.m.auraplayer.playback.PlaybackService.activeInstance
+                ?.setRoamingSession(if (active) provider else null)
+        }
+    }
+
+    /** 清空本轮私人FM会话的去重窗口与游标（重新开启/切换 FM 来源时调用）。 */
+    private fun resetRoamingSession() {
+        roamingSeenOrder.clear()
+        roamingSeenSet.clear()
+        roamingLastEmptyAtMs = 0L
+        roamingSourceCursor = 0
+        roamingLastSeedSong = null
+    }
+
+    private fun rememberRoamingSeen(tracks: List<Song>) {
+        tracks.forEach { song ->
+            val key = song.key
+            if (key.isBlank() || !roamingSeenSet.add(key)) return@forEach
+            roamingSeenOrder.addLast(key)
+            while (roamingSeenOrder.size > ROAMING_SEEN_MAX) {
+                roamingSeenSet.remove(roamingSeenOrder.removeFirst())
+            }
+        }
+    }
+
+    private fun currentQueueKeys(player: Player?): Set<String> {
+        val p = player ?: return emptySet()
+        return (0 until p.mediaItemCount).mapTo(HashSet(p.mediaItemCount)) { p.getMediaItemAt(it).mediaId }
+    }
+
+    /** 今日精选卡片的播放入口：记录归属卡片，真正的 play() 调用时落到 spotlightPlayingKey。 */
+    internal fun playFromSpotlight(key: String, action: () -> Unit) {
+        pendingSpotlightKey = key
+        pendingSpotlightAtMs = android.os.SystemClock.elapsedRealtime()
+        action()
+    }
+
+    /** 取出并消费待生效的今日精选卡片归属；超时未触发播放则丢弃，避免串到之后的普通播放。 */
+    private fun consumeSpotlightKey(): String? {
+        val key = pendingSpotlightKey ?: return null
+        val fresh = android.os.SystemClock.elapsedRealtime() - pendingSpotlightAtMs <= 15_000L
+        pendingSpotlightKey = null
+        return if (fresh) key else null
+    }
     fun refreshRoamingPreview() {
-        if (!cloudEnabled || account == null) return
+        if (!cloudEnabled || account == null || roamingModeActive) return
         val generation = cloudGeneration
         viewModelScope.launch {
-            val songs = cloudSection { app.api.personalFmSongs() }.orEmpty()
-            if (generation != cloudGeneration || songs.isEmpty()) return@launch
+            val online = cloudSection { app.api.personalFmSongs() }.orEmpty()
+            if (generation != cloudGeneration || online.isEmpty()) return@launch
+            // 在线私人FM与「我喜欢的音乐」穿插。
+            val songs = interleaveLiked(online, neteaseLikedPool(), every = 3)
+            if (songs.isEmpty()) return@launch
             roamingBatch = songs
             roamingPreviewSong = songs.firstOrNull()
         }
     }
     fun startRoamingMode() {
         val player = controller ?: run { error = tr("player_connecting", "播放服务正在连接，请稍后重试"); return }
+        // 已有网易云私人FM队列（可能是暂停/服务重建后恢复的）→ 续播当前曲，绝不重建队列从头开始。
+        if (roamingModeActive && roamingProvider == "" && player.mediaItemCount > 0) {
+            resumeRoamingPlayback(player, "")
+            return
+        }
         if (!cloudEnabled || account == null) return
         val generation = cloudGeneration
         roamingRefreshJob?.cancel()
         roamingLoadMoreJob?.cancel()
         viewModelScope.launch {
-            val tracks = roamingBatch.ifEmpty { cloudSection { app.api.personalFmSongs() }.orEmpty() }
+            resetRoamingSession()
+            val seed = roamingBatch
+            val tracks = fetchFreshRoamingTracks(emptySet(), kugouSource = false, targetOnline = 9, seed = seed)
+                .ifEmpty { seed }
             if (generation != cloudGeneration) return@launch
             if (tracks.isEmpty()) {
                 error = tr("roaming_empty", "暂时没有漫游推荐")
@@ -3930,39 +4748,370 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             cancelHeartbeat()
             originalHeartbeatQueue = null
             cloudQueue = null
-            roamingModeActive = true
+            shufflePrefetchJob?.cancel()
+            shufflePrefetchJob = null
+            markRoaming(true, "")
             lastExitedRoamingAtMs = 0L
             playbackMode = ROAMING_PLAYBACK_MODE
             setListRepeat(player)
             registerSongs(tracks)
+            rememberRoamingSeen(tracks)
+            roamingLastSeedSong = tracks.lastOrNull { it.cloud }
             player.setMediaItems(tracks.map(::mediaItem), 0, 0L)
             player.prepare()
             player.play()
             roamingBatch = emptyList()
-            roamingRefreshJob = viewModelScope.launch {
-                delay(30_000L)
-                if (generation == cloudGeneration) {
-                    refreshRoamingPreview()
+            notifyNotificationControlsChanged()
+        }
+    }
+
+    /** 恢复已有的私人FM会话：保留队列与暂停位置，直接继续播放（ENDED 时先续歌）。 */
+    private fun resumeRoamingPlayback(player: Player, provider: String) {
+        markRoaming(true, provider)
+        playbackMode = ROAMING_PLAYBACK_MODE
+        lastExitedRoamingAtMs = 0L
+        setListRepeat(player)
+        if (player.playbackState == Player.STATE_ENDED) {
+            resumeRoamingAfterEnded(player)
+        } else {
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+            player.play()
+        }
+        notifyNotificationControlsChanged()
+    }
+
+    /** 漫游队列处于 STATE_ENDED 时点播放：先续一批新歌接到末尾之后继续；续不到才从头循环本批。 */
+    private fun resumeRoamingAfterEnded(player: Player) {
+        if (roamingLoadMoreJob?.isActive == true) return
+        val kugouSource = roamingProvider == ROAMING_PROVIDER_KUGOU
+        if (!cloudEnabled || (!kugouSource && account == null)) {
+            if (player.mediaItemCount > 0) { player.seekToDefaultPosition(0); player.play() }
+            return
+        }
+        val generation = if (kugouSource) kugouGeneration else cloudGeneration
+        val oldCount = player.mediaItemCount
+        roamingLoadMoreJob = viewModelScope.launch {
+            try {
+                val fresh = fetchFreshRoamingTracks(currentQueueKeys(player), kugouSource, targetOnline = if (kugouSource) 12 else 6)
+                val stillSame = if (kugouSource) generation == kugouGeneration else generation == cloudGeneration
+                if (!stillSame || !roamingModeActive) return@launch
+                if (fresh.isNotEmpty()) {
+                    registerSongs(fresh)
+                    rememberRoamingSeen(fresh)
+                    player.addMediaItems(fresh.map(::mediaItem))
+                    trimRoamingQueue(player)
+                    val targetIndex = oldCount.coerceIn(0, (player.mediaItemCount - 1).coerceAtLeast(0))
+                    if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition(targetIndex)
+                    player.prepare()
+                    player.play()
+                } else if (player.mediaItemCount > 0) {
+                    player.seekToDefaultPosition(0)
+                    player.play()
                 }
+            } finally {
+                val stillSame = if (kugouSource) generation == kugouGeneration else generation == cloudGeneration
+                if (stillSame && roamingLoadMoreJob === coroutineContext[Job]) roamingLoadMoreJob = null
             }
         }
     }
+
     private fun loadMoreRoamingSongs(player: Player) {
-        if (roamingLoadMoreJob?.isActive == true || !cloudEnabled || account == null) return
-        val generation = cloudGeneration
+        if (roamingLoadMoreJob?.isActive == true || !roamingModeActive) return
+        val kugouSource = roamingProvider == ROAMING_PROVIDER_KUGOU
+        if (!cloudEnabled) return
+        if (!kugouSource && account == null) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (roamingLastEmptyAtMs > 0L && now - roamingLastEmptyAtMs < ROAMING_EMPTY_COOLDOWN_MS) return
+        val generation = if (kugouSource) kugouGeneration else cloudGeneration
         roamingLoadMoreJob = viewModelScope.launch {
             try {
-                val tracks = cloudSection { app.api.personalFmSongs() }.orEmpty()
-                if (generation != cloudGeneration || !roamingModeActive || tracks.isEmpty()) return@launch
-                val existingIds = (0 until player.mediaItemCount).mapTo(hashSetOf()) { player.getMediaItemAt(it).mediaId }
-                val fresh = tracks.filter { it.key !in existingIds }
-                if (fresh.isNotEmpty()) {
-                    registerSongs(fresh)
-                    player.addMediaItems(fresh.map(::mediaItem))
+                val fresh = fetchFreshRoamingTracks(
+                    currentQueueKeys(player),
+                    kugouSource = kugouSource,
+                    targetOnline = if (kugouSource) 12 else 6,
+                )
+                val stillSame = if (kugouSource) generation == kugouGeneration else generation == cloudGeneration
+                if (!stillSame || !roamingModeActive) return@launch
+                if (fresh.isEmpty()) {
+                    roamingLastEmptyAtMs = android.os.SystemClock.elapsedRealtime()
+                    return@launch
+                }
+                roamingLastEmptyAtMs = 0L
+                registerSongs(fresh)
+                rememberRoamingSeen(fresh)
+                player.addMediaItems(fresh.map(::mediaItem))
+                trimRoamingQueue(player)
+            } finally {
+                val stillSame = if (kugouSource) generation == kugouGeneration else generation == cloudGeneration
+                if (stillSame && roamingLoadMoreJob === coroutineContext[Job]) roamingLoadMoreJob = null
+            }
+        }
+    }
+
+    /** 私人FM 队列过长时裁掉当前曲之前的已播历史（保留当前曲前后缓冲），避免长播无限膨胀。 */
+    private fun trimRoamingQueue(player: Player) {
+        val count = player.mediaItemCount
+        if (count <= ROAMING_TRIM_THRESHOLD) return
+        val current = player.currentMediaItemIndex
+        val removeCount = (current - ROAMING_TRIM_KEEP_BEHIND).coerceAtMost(count - 40)
+        if (removeCount > 0) player.removeMediaItems(0, removeCount)
+    }
+
+    /**
+     * 拉取一批“全新”的私人FM曲目：在线推荐按来源持续取流（绕过本地缓存、酷狗多源轮换），
+     * 会话内去重窗口过滤已推荐过的在线曲目，再与「我喜欢的音乐」每 3 首穿插 1 首；
+     * 整批全是重复/接口为空时返回空，由调用方进入冷却。
+     */
+    private suspend fun fetchFreshRoamingTracks(
+        existing: Set<String>,
+        kugouSource: Boolean,
+        targetOnline: Int,
+        seed: List<Song> = emptyList(),
+    ): List<Song> {
+        val online = collectRoamingOnline(kugouSource, existing, targetOnline, seed)
+        val liked = if (kugouSource) kugouLikedPool() else neteaseLikedPool()
+        val merged = interleaveRoaming(online, liked, existing)
+        if (merged.isNotEmpty()) return merged
+        // 在线推荐全被过滤/接口失败：用喜欢列表洗牌兜底，保证 FM 永不断粮。
+        return liked.shuffled().filter { it.key !in existing }.distinctBy { it.key }.take(8)
+    }
+
+    private suspend fun collectRoamingOnline(
+        kugouSource: Boolean,
+        existing: Set<String>,
+        target: Int,
+        seed: List<Song> = emptyList(),
+    ): List<Song> {
+        val result = LinkedHashMap<String, Song>()
+        fun accept(songs: List<Song>): Int {
+            var added = 0
+            for (song in songs) {
+                val key = song.key
+                if (key.isBlank() || key in existing || key in roamingSeenSet || result.containsKey(key)) continue
+                result[key] = song
+                added++
+            }
+            return added
+        }
+        accept(seed)
+        if (kugouSource) {
+            val triedSources = HashSet<Int>()
+            var attempts = 0
+            while (result.size < target && attempts < 5) {
+                val source = nextKugouRoamingSource(triedSources)
+                triedSources.add(source)
+                attempts++
+                val batch = try {
+                    fetchKugouRoamingSource(source)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                if (batch.isNotEmpty() && accept(batch) > 0) {
+                    roamingLastSeedSong = batch.lastOrNull { it.cloud } ?: batch.lastOrNull()
+                }
+            }
+            if (result.isEmpty()) {
+                // 去重窗口/接口全部命中重复：退一步忽略 seen 取一份新歌速递随机页，避免播放器断粮。
+                val raw = runCatching {
+                    app.kugou.newSongs(kotlin.random.Random.nextInt(1, 11), 30, noCache = true).items.map { it.toSong() }
+                }.getOrNull().orEmpty().filter { it.key !in existing }.distinctBy { it.key }
+                raw.forEach { result[it.key] = it }
+                if (raw.isNotEmpty()) roamingLastSeedSong = raw.last()
+            }
+        } else {
+            var attempts = 0
+            while (result.size < target && attempts < 3) {
+                attempts++
+                val batch = cloudSection { app.api.personalFmSongs() }.orEmpty()
+                if (batch.isEmpty()) break
+                accept(batch)
+                roamingLastSeedSong = batch.lastOrNull { it.cloud } ?: batch.lastOrNull() ?: roamingLastSeedSong
+            }
+            if (result.size < 2) {
+                // 网易云 FM 一次只给 3 首，且重复/限流时可能拿不满：用当前种子曲的相似歌曲补齐。
+                val seedSong = roamingLastSeedSong ?: seed.lastOrNull()
+                val seedId = seedSong?.takeIf {
+                    it.cloud && it.provider != PROVIDER_QQ &&
+                        it.provider != btm.m.auraplayer.data.PROVIDER_KUGOU && it.id > 0L
+                }?.id ?: 0L
+                if (seedId > 0L) {
+                    val similar = cloudSection {
+                        app.api.similarSongs(seedId, limit = 20, offset = kotlin.random.Random.nextInt(0, 30))
+                    }.orEmpty()
+                    accept(similar)
+                }
+            }
+        }
+        return result.values.toList()
+    }
+
+    private fun nextKugouRoamingSource(tried: Set<Int>): Int {
+        val total = 5
+        repeat(total) {
+            val candidate = (roamingSourceCursor++) % total
+            if (candidate !in tried) return candidate
+        }
+        return (roamingSourceCursor++) % total
+    }
+
+    /** 酷狗私人FM 多源取流：心动推荐 → 每日推荐 → 新歌速递随机页 → 榜单随机页 → 同歌手灵感台。 */
+    private suspend fun fetchKugouRoamingSource(source: Int): List<Song> {
+        return when (source) {
+            0 -> app.kugou.guessSongs(noCache = true).map { it.toSong() }
+            1 -> app.kugou.dailySongs(noCache = true).map { it.toSong() }
+            2 -> app.kugou.newSongs(kotlin.random.Random.nextInt(1, 11), 30, noCache = true).items.map { it.toSong() }
+            3 -> {
+                val charts = kugouCharts.ifEmpty {
+                    runCatching { app.kugou.charts(noCache = true) }.getOrNull().orEmpty()
+                }.filter { it.id.isNotBlank() }
+                val chart = charts.randomOrNull() ?: return emptyList()
+                app.kugou.chartSongs(chart.id, kotlin.random.Random.nextInt(1, 4), 30, noCache = true).items.map { it.toSong() }
+            }
+            else -> {
+                val seedArtist = (roamingLastSeedSong ?: current)?.artist
+                    ?.substringBefore('/')?.substringBefore('&')?.trim().orEmpty()
+                if (seedArtist.isBlank()) return emptyList()
+                app.kugou.searchSongs(seedArtist, kotlin.random.Random.nextInt(1, 4), 15, noCache = true).map { it.toSong() }
+            }
+        }
+    }
+
+    /** 私人FM 的在线推荐与「我喜欢的音乐」穿插：每 [every] 首在线插 1 首喜欢的歌（洗牌），双方都避开已在队列里的歌。 */
+    private fun interleaveRoaming(online: List<Song>, liked: List<Song>, existing: Set<String>, every: Int = 3): List<Song> {
+        val seen = HashSet<String>(existing)
+        val base = ArrayList<Song>(online.size)
+        online.forEach { song ->
+            val key = song.key
+            if (key.isNotBlank() && seen.add(key)) base.add(song)
+        }
+        val pool = ArrayList<Song>()
+        liked.forEach { song ->
+            val key = song.key
+            if (key.isNotBlank() && key !in seen) pool.add(song)
+        }
+        pool.shuffle()
+        if (base.isEmpty()) return emptyList()
+        if (pool.isEmpty() || every <= 0) return base
+        val merged = ArrayList<Song>(base.size + (base.size + every - 1) / every)
+        var nextLiked = 0
+        base.forEachIndexed { index, song ->
+            merged.add(song)
+            if ((index + 1) % every == 0 && nextLiked < pool.size) merged.add(pool[nextLiked++])
+        }
+        return merged
+    }
+
+    /**
+     * 把在线推荐与「我喜欢的音乐」穿插：每 [every] 首在线推荐插入 1 首喜欢的歌（喜欢列表随机顺序），
+     * 按 key 去重，保持在线推荐的原有顺序；在线列表为空时返回空。
+     */
+    private fun interleaveLiked(online: List<Song>, liked: List<Song>, every: Int = 3): List<Song> {
+        val base = ArrayList<Song>(online.size)
+        val seen = HashSet<String>(online.size + liked.size)
+        online.forEach { if (seen.add(it.key)) base.add(it) }
+        if (base.isEmpty() || liked.isEmpty() || every <= 0) return base
+        val pool = ArrayList<Song>()
+        liked.forEach { if (it.key !in seen) pool.add(it) }
+        if (pool.isEmpty()) return base
+        pool.shuffle()
+        val merged = ArrayList<Song>(base.size + (base.size + every - 1) / every)
+        var nextLiked = 0
+        base.forEachIndexed { index, song ->
+            merged.add(song)
+            if ((index + 1) % every == 0 && nextLiked < pool.size) merged.add(pool[nextLiked++])
+        }
+        return merged
+    }
+
+    /** 酷狗侧「我喜欢的音乐」池：云端喜欢列表（未就绪时最多等 3 秒），为空时回退本地红心。 */
+    private suspend fun kugouLikedPool(): List<Song> {
+        if (kugouLikedSongs.isEmpty() && cloudEnabled && app.kugouCookie.isNotBlank() && !kugouLikedLoading) {
+            refreshKugouLiked()
+            withTimeoutOrNull(3_000L) { kugouLikedJob?.join() }
+        }
+        return kugouLikedSongs.ifEmpty { localLikedSongs() }
+    }
+
+    /** 本地曲库中已点红心的歌曲。 */
+    private fun localLikedSongs(): List<Song> {
+        val favorites = app.history.favorites()
+        if (favorites.isEmpty()) return emptyList()
+        return songs.filter { it.key in favorites }
+    }
+
+    /** 网易云「我喜欢的音乐」（内存缓存），为空时回退本地红心。 */
+    private suspend fun neteaseLikedPool(): List<Song> {
+        if (neteaseLikedCache.isNotEmpty()) return neteaseLikedCache
+        val user = account ?: return localLikedSongs()
+        val list = cloudSection {
+            val liked = cloudPlaylists.firstOrNull { it.specialType == 5 && it.creatorId == user.userId }
+                ?: app.api.playlists(user.userId).items.firstOrNull { it.specialType == 5 && it.creatorId == user.userId }
+            if (liked == null) emptyList() else app.api.playlistSongs(liked.id, limit = 200).items
+        }.orEmpty()
+        if (list.isNotEmpty()) neteaseLikedCache = list
+        return list.ifEmpty { localLikedSongs() }
+    }
+
+    /** 首页「私人FM」提取色玻璃卡的预览曲：先复用已有心动列表，没有就请求一次。 */
+    fun refreshKugouFmPreview() {
+        if (!cloudEnabled || roamingModeActive || kugouFmPreviewJob?.isActive == true) return
+        if (kugouFmPreviewSong != null) return
+        val generation = kugouGeneration
+        kugouFmPreviewJob = viewModelScope.launch {
+            try {
+                val pool = kugouGuessSongs.ifEmpty {
+                    runCatching { app.kugou.guessSongs().map { it.toSong() } }.getOrNull().orEmpty()
+                }
+                if (generation != kugouGeneration) return@launch
+                val pick = pool.randomOrNull() ?: kugouNewSongs.randomOrNull() ?: kugouDailySongs.randomOrNull()
+                if (pick != null) {
+                    registerSongs(listOf(pick))
+                    kugouFmPreviewSong = pick
                 }
             } finally {
-                if (generation == cloudGeneration) roamingLoadMoreJob = null
+                if (generation == kugouGeneration && kugouFmPreviewJob === coroutineContext[Job]) kugouFmPreviewJob = null
             }
+        }
+    }
+
+    /** 进入酷狗概念版漫游（私人FM）：多源持续取流，播到末尾自动续歌，可无限播放。 */
+    fun startKugouRoamingMode() {
+        val player = controller ?: run { error = tr("player_connecting", "播放服务正在连接，请稍后重试"); return }
+        // 已有酷狗私人FM队列（可能是暂停/服务重建后恢复的）→ 续播当前曲，绝不重建队列从头开始。
+        if (roamingModeActive && roamingProvider == ROAMING_PROVIDER_KUGOU && player.mediaItemCount > 0) {
+            resumeRoamingPlayback(player, ROAMING_PROVIDER_KUGOU)
+            return
+        }
+        if (!cloudEnabled) return
+        val generation = kugouGeneration
+        roamingRefreshJob?.cancel()
+        roamingLoadMoreJob?.cancel()
+        viewModelScope.launch {
+            resetRoamingSession()
+            val tracks = fetchFreshRoamingTracks(emptySet(), kugouSource = true, targetOnline = 12)
+            if (generation != kugouGeneration) return@launch
+            if (tracks.isEmpty()) {
+                error = tr("roaming_empty", "暂时没有漫游推荐")
+                return@launch
+            }
+            cancelHeartbeat()
+            originalHeartbeatQueue = null
+            cloudQueue = null
+            shufflePrefetchJob?.cancel()
+            shufflePrefetchJob = null
+            markRoaming(true, ROAMING_PROVIDER_KUGOU)
+            lastExitedRoamingAtMs = 0L
+            playbackMode = ROAMING_PLAYBACK_MODE
+            setListRepeat(player)
+            registerSongs(tracks)
+            rememberRoamingSeen(tracks)
+            roamingLastSeedSong = tracks.lastOrNull { it.cloud }
+            player.setMediaItems(tracks.map(::mediaItem), 0, 0L)
+            player.prepare()
+            player.play()
+            notifyNotificationControlsChanged()
         }
     }
     fun openCatalogAlbum(album: CatalogAlbum, cloud: Boolean = true) = openSongAlbum(
@@ -3986,14 +5135,18 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             finally { if (generation == cloudGeneration) subscribedAlbumsLoading = false }
         }
     }
-    fun isAlbumFavorite(collectionKey: String, albumId: Long, isQq: Boolean): Boolean {
+    val localFavoriteAlbums: List<CatalogAlbum> get() {
+        val rev = app.history.revision
+        return if (rev >= 0) app.history.favoriteAlbumRecords() else emptyList()
+    }
+    fun isAlbumFavorite(collectionKey: String, albumId: Long, isQq: Boolean, isKugou: Boolean = false): Boolean {
         val rev = app.history.revision
         subscribedAlbumStates[collectionKey]?.let { return it }
-        if (!isQq && albumId > 0L && subscribedAlbums.any { it.id == albumId }) return true
+        if (!isQq && !isKugou && albumId > 0L && subscribedAlbums.any { it.id == albumId }) return true
         return rev >= 0 && collectionKey in app.history.favoriteAlbums()
     }
-    suspend fun refreshAlbumFavorite(collectionKey: String, albumId: Long, isQq: Boolean): Boolean? {
-        if (isQq || albumId <= 0L || !cloudEnabled) return null
+    suspend fun refreshAlbumFavorite(collectionKey: String, albumId: Long, isQq: Boolean, isKugou: Boolean = false): Boolean? {
+        if (isQq || isKugou || albumId <= 0L || !cloudEnabled) return null
         val user = account ?: return null
         val generation = cloudGeneration
         return try {
@@ -4016,11 +5169,12 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         albumId: Long,
         isQq: Boolean,
         tracks: List<Song> = emptyList(),
+        isKugou: Boolean = false,
         onResult: (Boolean) -> Unit = {},
     ) {
         val key = collection.key
-        val target = !isAlbumFavorite(key, albumId, isQq)
-        if (!isQq && albumId > 0L && account != null && cloudEnabled) {
+        val target = !isAlbumFavorite(key, albumId, isQq, isKugou)
+        if (!isQq && !isKugou && albumId > 0L && account != null && cloudEnabled) {
             if (!subscribingAlbums.add(key)) return
             val generation = cloudGeneration
             val user = account
@@ -4069,25 +5223,51 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
         }
-        app.history.setFavoriteAlbum(key, target)
+        val localAlbum = CatalogAlbum(
+            id = albumId,
+            title = collection.title,
+            artwork = collection.artwork,
+            artistId = tracks.firstOrNull()?.artistId ?: 0L,
+            artist = collection.subtitle.ifBlank { tracks.firstOrNull()?.artist.orEmpty() },
+            count = tracks.size,
+            provider = if (isKugou) PROVIDER_KUGOU else if (isQq) PROVIDER_QQ else "",
+            remoteId = collection.key.substringAfterLast(':'),
+        )
+        app.history.setFavoriteAlbum(key, target, localAlbum.takeIf { target })
         subscribedAlbumStates = subscribedAlbumStates + (key to target)
         onResult(true)
     }
     fun loadMoreArtistAlbums(content: CloudPlaylistContent) {
         if (!cloudEnabled || content.albumsLoading || !content.albumsHasMore) return
         val isQq = content.playlist.provider == PROVIDER_QQ
+        val isKugou = content.playlist.provider == PROVIDER_KUGOU
+        val remoteId = content.remoteId.ifBlank { content.playlist.remoteId }.ifBlank { content.playlist.id.toString() }
         content.albumsLoading = true; content.albumsFailed = false
         content.albumsJob = viewModelScope.launch {
             try {
-                val page = if (isQq) app.qq.artistAlbums(content.remoteId.ifBlank { content.playlist.id.toString() }, content.albumsOffset)
-                    else app.api.artistAlbums(content.playlist.id, content.albumsOffset)
+                val page = when {
+                    isQq -> app.qq.artistAlbums(remoteId, content.albumsOffset)
+                    isKugou -> {
+                        // 酷狗 /artist/albums 按页返回；offset 统一换算成整页边界，避免坏数据/去重后原地打转。
+                        val pageNo = content.albumsOffset / 30 + 1
+                        val raw = app.kugou.artistAlbums(remoteId, pageNo, 30)
+                        val next = pageNo * 30
+                        val hasMore = raw.hasMore && (raw.total?.let { next < it } ?: raw.items.isNotEmpty())
+                        CloudPage(raw.items.map { it.toCatalogAlbum() }, next, hasMore, raw.total)
+                    }
+                    else -> app.api.artistAlbums(content.playlist.id, content.albumsOffset)
+                }
                 content.albums = applyCachedTracksToAlbums((content.albums + page.items).distinctBy { it.id })
                 content.albumsOffset = page.nextOffset; content.albumsHasMore = page.hasMore
                 hydrateArtistAlbumTracks(content)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 content.albumsFailed = true
-                if (isQq) error = tr("qq_request_failed", "QQ音乐请求失败，请检查网络或服务地址") else cloudFailure(e)
+                when {
+                    isQq -> error = tr("qq_request_failed", "QQ音乐请求失败，请检查网络或服务地址")
+                    isKugou -> error = tr("kugou_request_failed", "酷狗请求失败，请检查网络后重试")
+                    else -> cloudFailure(e)
+                }
             }
             finally { content.albumsLoading = false }
         }
@@ -4237,6 +5417,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         cloudHomeLoading = false
         cloudChartsLoading = false; cloudChartsFailed = false; cloudChartsHydrated = false
         cloudLikedIds = emptySet(); cloudLikesReady = false; liking.clear()
+        neteaseLikedCache = emptyList()
         followedArtistStates = emptyMap(); followingArtists.clear()
         cloudHomeItems = emptyList(); cloudDiscoverAlbums = emptyList(); cloudHomeCharts = NeteaseChartCatalog.defaultHomeItems(); cloudChartsByGroup = NeteaseChartCatalog.defaultGroupedItems(); cloudRecommendedPlaylists = emptyList(); cloudFollowedAlbums = emptyList(); cloudRecentSongs = emptyList(); cloudRankPreviewSongs = emptyList(); cloudDailySongs = emptyList(); cloudPublicBanners = emptyList(); cloudHomeFailed = false
         cloudVipInfo = CloudVipInfo()
@@ -4246,6 +5427,10 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         cloudPurchasedSongs = emptyList(); cloudPurchasedSongsOffset = 0; cloudPurchasedSongsLoading = false; cloudPurchasedSongsFailed = false; cloudPurchasedSongsHasMore = false; cloudPurchasedSongsTotal = 0
         cloudFollowsPreview = emptyList(); cloudFollowsTotal = 0
         roamingPreviewSong = null; roamingBatch = emptyList(); roamingRefreshJob?.cancel(); roamingLoadMoreJob?.cancel()
+        kugouFmPreviewSong = null; kugouFmPreviewJob?.cancel(); kugouFmPreviewJob = null
+        roamingActiveProvider = if (roamingModeActive) roamingProvider else null
+        spotlightPlayingKey = null; pendingSpotlightKey = null
+        if (!roamingModeActive) roamingProvider = ""
         subscribedAlbums = emptyList(); subscribedAlbumOffset = 0; subscribedAlbumsLoading = false
         subscribedAlbumsHasMore = false; subscribedAlbumsFailed = false
         collectionDestinations.values.forEach {
@@ -4260,6 +5445,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         cloudIds.forEach { collectionDestinations[it]?.cloud?.job?.cancel(); collectionDestinations.remove(it) }
         cloudCollection?.job?.cancel()
         cloudQueue?.job?.cancel()
+        shufflePrefetchJob?.cancel()
+        shufflePrefetchJob = null
         cloudQueue = null; cloudCollection = null; cloudContents.clear()
         cloudPlaylistOffset = 0; cloudPlaylistsLoading = false
         cloudPlaylistRetryReset = false; cloudPlaylistRetryRefresh = false
@@ -4419,9 +5606,22 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshCloudHome(force: Boolean = false) {
         if (!cloudEnabled) return
         val user = account
+        val hidden = settings.value.homeLayout(btm.m.auraplayer.data.HomeSectionTarget.NETEASE).hidden
+        val needHomeFeed = "daily_radar" !in hidden || "singles" !in hidden ||
+            "recommend" !in hidden || "discover_albums" !in hidden
+        val needRecommend = "daily_radar" !in hidden || "singles" !in hidden || "recommend" !in hidden
+        val needDaily = user != null && ("daily_radar" !in hidden || "singles" !in hidden)
+        val needRadarCovers = "daily_radar" !in hidden
+        val needRecent = "recent" !in hidden
+        val needCharts = "charts" !in hidden
+        val needBanners = "banners" !in hidden
+        val needFollow = "follow" !in hidden
+        val needDiscover = "discover_albums" !in hidden
+        val needTaste = user != null && (needHomeFeed || needRecent)
         if (cloudHomeLoading && cloudHomeUserId == user?.userId) return
         if (!force && cloudHomeUserId == user?.userId &&
-            (cloudHomeItems.isNotEmpty() || cloudRecommendedPlaylists.isNotEmpty()) &&
+            (cloudHomeItems.isNotEmpty() || cloudRecommendedPlaylists.isNotEmpty() ||
+                cloudHomeCharts.isNotEmpty() || cloudPublicBanners.isNotEmpty()) &&
             System.currentTimeMillis() - cloudHomeLoadedAtMs < 10 * 60 * 1000L
         ) {
             return
@@ -4433,17 +5633,18 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         cloudHomeJob = viewModelScope.launch {
             try {
                 if (force) withContext(Dispatchers.IO) { app.api.invalidateHomeCaches() }
-                val home = async { cloudSection { app.api.homeItems() } }
-                val recommended = async { cloudSection { app.api.recommendedPlaylists(personalized = user != null) } }
-                val daily = async { if (user != null) fetchCloudDailySongs() else emptyList() }
-                val followed = async { if (user != null) cloudSection { app.api.followedArtistAlbums() } else null }
-                val banners = async { cloudSection { app.api.publicBanners() } }
-                val toplistMetaDeferred = async { cloudSection { app.api.toplistMetaMap() } }
-                val tasteProfileDeferred = async { if (user != null) fetchCloudTasteProfile() else null }
-                val homeItems = home.await()
+                // 只在对应首页分区可见时发起请求；隐藏的模块不刷新、也不预取封面。
+                val home = if (needHomeFeed) async { cloudSection { app.api.homeItems() } } else null
+                val recommended = if (needRecommend) async { cloudSection { app.api.recommendedPlaylists(personalized = user != null) } } else null
+                val daily = if (needDaily) async { fetchCloudDailySongs() } else null
+                val followed = if (needFollow && user != null) async { cloudSection { app.api.followedArtistAlbums() } } else null
+                val banners = if (needBanners) async { cloudSection { app.api.publicBanners() } } else null
+                val toplistMetaDeferred = if (needCharts) async { cloudSection { app.api.toplistMetaMap() } } else null
+                val tasteProfileDeferred = if (needTaste) async { fetchCloudTasteProfile() } else null
+                val homeItems = home?.await()
                 val homeAlbumItems = homeItems.orEmpty().filter { it.kind == "album" }
-                val profile = tasteProfileDeferred.await()
-                val discoveredAlbums = cloudSection {
+                val profile = tasteProfileDeferred?.await()
+                val discoveredAlbums = if (needDiscover) cloudSection {
                     NeteaseHomeRecommendations.loadDiscoverAlbums(
                         api = app.api,
                         profile = profile,
@@ -4451,14 +5652,16 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                         refresh = false,
                         homeAlbumItems = homeAlbumItems,
                     )
-                }
-                val recommendations = recommended.await()
-                daily.await()
+                } else null
+                val recommendations = recommended?.await()
+                daily?.await()
                 val recentTracks = profile?.recentSongs
-                val toplistMeta = toplistMetaDeferred.await().orEmpty()
+                val toplistMeta = toplistMetaDeferred?.await().orEmpty()
+                val bannerItems = banners?.await()
+                val followedAlbums = followed?.await()
                 ensureActive()
                 if (generation == cloudGeneration && account?.userId == user?.userId) {
-                    cloudHomeItems = homeItems.orEmpty()
+                    if (homeItems != null) cloudHomeItems = homeItems
                     if (!discoveredAlbums.isNullOrEmpty()) cloudDiscoverAlbums = discoveredAlbums
                     if (toplistMeta.isNotEmpty()) {
                         val existingHome = cloudHomeCharts.associateBy { it.stableKey }
@@ -4468,38 +5671,47 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
                             applyToplistMeta(specs, toplistMeta, existingAll)
                         }
                     }
-                    val playlists = (recommendations.orEmpty() + homeItems.orEmpty().filter { it.kind == "playlist" })
-                        .sortedBy { it.section == "recommended" }.distinctBy { it.id }
-                    cloudRecommendedPlaylists = playlists
-                    if (user == null) cloudRecentSongs = emptyList()
-                    else recentTracks?.let { cloudRecentSongs = it }
-                    cloudPublicBanners = banners.await()
-                        .orEmpty()
-                    cloudFollowedAlbums = followed.await().orEmpty()
-                    cloudHomeFailed = homeItems == null && recommendations == null && discoveredAlbums.isNullOrEmpty() && toplistMeta.isEmpty()
-                    if (!cloudHomeFailed) cloudHomeLoadedAtMs = System.currentTimeMillis()
-                    val covers = playlists.filter { it.section == "radar" }.take(6).map { radar ->
-                        async { radar.id to cloudSection { app.api.playlistSongs(radar.id, limit = 1).items.firstOrNull()?.artwork } }
-                    }.awaitAll().toMap()
-                    val homeChartPreviews = cloudHomeCharts.filter { it.tracks.isEmpty() }.map { chart ->
-                        async {
-                            chart.spec.id to cloudSection {
-                                app.api.playlistSongs(chart.spec.id, limit = 3).items
+                    if (homeItems != null || recommendations != null) {
+                        val playlists = (recommendations.orEmpty() + homeItems.orEmpty().filter { it.kind == "playlist" })
+                            .sortedBy { it.section == "recommended" }.distinctBy { it.id }
+                        cloudRecommendedPlaylists = playlists
+                        if (needRadarCovers) {
+                            val covers = playlists.filter { it.section == "radar" }.take(6).map { radar ->
+                                async { radar.id to cloudSection { app.api.playlistSongs(radar.id, limit = 1).items.firstOrNull()?.artwork } }
+                            }.awaitAll().toMap()
+                            cloudRecommendedPlaylists = playlists.map { item ->
+                                covers[item.id]?.takeIf(String::isNotBlank)?.let { item.copy(artwork = it) } ?: item
                             }
                         }
-                    }.awaitAll().toMap()
-                    ensureActive()
-                    cloudRecommendedPlaylists = playlists.map { item ->
-                        covers[item.id]?.takeIf(String::isNotBlank)?.let { item.copy(artwork = it) } ?: item
                     }
-                    if (homeChartPreviews.isNotEmpty()) {
-                        cloudHomeCharts = cloudHomeCharts.map { chart ->
-                            val previewSongs = homeChartPreviews[chart.spec.id].orEmpty()
-                            if (previewSongs.isEmpty()) chart
-                            else chart.copy(
-                                artwork = chart.artwork.ifBlank { previewSongs.firstOrNull()?.artwork.orEmpty() },
-                                tracks = previewSongs.take(3).map { NeteaseChartTrackPreview(it.title, it.artist) },
-                            )
+                    if (user == null) {
+                        if (needRecent) cloudRecentSongs = emptyList()
+                    } else if (needRecent && recentTracks != null) {
+                        cloudRecentSongs = recentTracks
+                    }
+                    if (bannerItems != null) cloudPublicBanners = bannerItems.orEmpty()
+                    if (followedAlbums != null) cloudFollowedAlbums = followedAlbums.orEmpty()
+                    cloudHomeFailed = needHomeFeed && homeItems == null && recommendations == null &&
+                        discoveredAlbums.isNullOrEmpty() && toplistMeta.isEmpty()
+                    if (!cloudHomeFailed) cloudHomeLoadedAtMs = System.currentTimeMillis()
+                    if (needCharts) {
+                        val homeChartPreviews = cloudHomeCharts.filter { it.tracks.isEmpty() }.map { chart ->
+                            async {
+                                chart.spec.id to cloudSection {
+                                    app.api.playlistSongs(chart.spec.id, limit = 3).items
+                                }
+                            }
+                        }.awaitAll().toMap()
+                        ensureActive()
+                        if (homeChartPreviews.isNotEmpty()) {
+                            cloudHomeCharts = cloudHomeCharts.map { chart ->
+                                val previewSongs = homeChartPreviews[chart.spec.id].orEmpty()
+                                if (previewSongs.isEmpty()) chart
+                                else chart.copy(
+                                    artwork = chart.artwork.ifBlank { previewSongs.firstOrNull()?.artwork.orEmpty() },
+                                    tracks = previewSongs.take(3).map { NeteaseChartTrackPreview(it.title, it.artist) },
+                                )
+                            }
                         }
                     }
                 }
@@ -4765,7 +5977,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         likesJob?.cancel()
         likesJob = viewModelScope.launch {
             try { val ids = app.api.likedSongIds(user.userId)
-                if (generation == cloudGeneration && account?.userId == user.userId) { cloudLikedIds = ids; cloudLikesReady = true }
+                if (generation == cloudGeneration && account?.userId == user.userId) { cloudLikedIds = ids; cloudLikesReady = true; notifyNotificationControlsChanged() }
             } catch (e: CancellationException) { throw e } catch (e: Exception) { if (generation == cloudGeneration) cloudFailure(e) }
         }
         loadMoreSubscribedAlbums(reset = true)
@@ -4804,6 +6016,174 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
             finally { if (generation == cloudGeneration) cloudPlaylistsLoading = false }
         }
     }
+    // ---------------------------------------------------------------
+    // 网易云原生扫码 / 手机号验证码登录（对齐酷狗概念版登录体验）
+    // ---------------------------------------------------------------
+
+    var neteaseLoginMode by mutableStateOf(""); private set
+    var neteaseLoginMessage by mutableStateOf(""); private set
+    var neteaseQrUrl by mutableStateOf(""); private set
+    var neteaseCaptchaSending by mutableStateOf(false); private set
+    var neteasePhoneLogging by mutableStateOf(false); private set
+    var neteasePhoneCountdown by mutableIntStateOf(0); private set
+    private var neteaseLoginJob: kotlinx.coroutines.Job? = null
+    private var neteasePhoneCountdownJob: kotlinx.coroutines.Job? = null
+    private var neteaseQrPrefetch: NeteaseQrLogin? = null
+    private var neteaseQrPrefetchJob: kotlinx.coroutines.Job? = null
+
+    /** 进入登录页前预取二维码，点开「扫码登录」就能直接出码。 */
+    fun prewarmNeteaseQr() {
+        if (account != null || app.endpoint.isNotBlank()) return
+        if (neteaseQrPrefetch != null || neteaseLoginJob?.isActive == true || neteaseQrPrefetchJob?.isActive == true) return
+        neteaseQrPrefetchJob = viewModelScope.launch {
+            val qr = app.api.qrLoginCreate() ?: return@launch
+            if (neteaseLoginJob?.isActive != true) neteaseQrPrefetch = qr
+        }
+    }
+
+    fun startNeteaseLogin(mode: String = "qr") {
+        if (app.endpoint.isNotBlank()) return
+        neteaseLoginJob?.cancel()
+        neteaseLoginJob = null
+        neteaseLoginMode = mode
+        neteaseQrUrl = ""
+        neteaseLoginMessage = ""
+        if (mode == "phone") {
+            neteaseLoginMessage = "请输入手机号并获取验证码"
+            return
+        }
+        neteaseLoginMessage = "正在获取二维码…"
+        neteaseLoginJob = viewModelScope.launch {
+            val session = neteaseQrPrefetch.also { neteaseQrPrefetch = null }
+                ?: app.api.qrLoginCreate()
+            if (session == null) {
+                neteaseLoginMessage = "二维码获取失败，请稍后重试"
+                return@launch
+            }
+            neteaseQrUrl = session.url
+            neteaseLoginMessage = "请使用网易云音乐 App 扫码登录"
+            var scanned = false
+            repeat(90) { attempt ->
+                delay(if (attempt == 0) 300L else if (scanned) 1000L else 2000L)
+                val status = app.api.qrLoginCheck(session.key) ?: return@repeat
+                when (status.code) {
+                    800 -> {
+                        neteaseQrUrl = ""
+                        neteaseLoginMessage = "二维码已过期，请重新获取"
+                        return@launch
+                    }
+                    801 -> if (!scanned) neteaseLoginMessage = "请使用网易云音乐 App 扫码登录"
+                    802 -> {
+                        scanned = true
+                        neteaseLoginMessage = "扫码成功，请在手机上确认登录"
+                    }
+                    803 -> {
+                        val cookie = status.cookie
+                        if (cookie.split(';').any { it.trim().startsWith("MUSIC_U=") }) {
+                            neteaseLoginMode = ""
+                            neteaseQrUrl = ""
+                            neteaseLoginMessage = ""
+                            completeOfficialLogin(cookie)
+                        } else {
+                            neteaseLoginMessage = "登录验证失败，请重新扫码"
+                        }
+                        return@launch
+                    }
+                    else -> {
+                        neteaseLoginMessage = status.message.ifBlank { "登录失败，请稍后重试" }
+                        return@launch
+                    }
+                }
+            }
+            neteaseQrUrl = ""
+            neteaseLoginMessage = "二维码已过期，请重新获取"
+        }
+    }
+
+    fun sendNeteaseLoginCaptcha(mobile: String) {
+        if (neteaseCaptchaSending || neteasePhoneCountdown > 0) return
+        val phone = mobile.trim()
+        if (phone.length != 11) { neteaseLoginMessage = "请输入11位手机号"; return }
+        neteaseCaptchaSending = true
+        neteaseLoginMessage = "正在发送验证码…"
+        viewModelScope.launch {
+            val result = runCatching { app.api.sendCaptcha(phone, "86") }
+            neteaseCaptchaSending = false
+            if (result.isSuccess) {
+                neteaseLoginMessage = "验证码已发送"
+                startNeteaseCaptchaCountdown()
+            } else {
+                val apiError = result.exceptionOrNull() as? CloudApiException
+                neteaseLoginMessage = apiError?.message
+                    ?.takeIf { it.isNotBlank() && it != "API ${apiError.status}" }
+                    ?: "发送失败，请检查网络后重试"
+            }
+        }
+    }
+
+    private fun startNeteaseCaptchaCountdown() {
+        neteasePhoneCountdownJob?.cancel()
+        neteasePhoneCountdown = 60
+        neteasePhoneCountdownJob = viewModelScope.launch {
+            while (neteasePhoneCountdown > 0) {
+                delay(1000)
+                neteasePhoneCountdown--
+            }
+        }
+    }
+
+    fun loginNeteaseByPhone(mobile: String, code: String) {
+        if (neteasePhoneLogging || cloudBusy) return
+        val phone = mobile.trim()
+        val captcha = code.trim()
+        if (phone.length != 11) { neteaseLoginMessage = "请输入11位手机号"; return }
+        if (captcha.isBlank()) { neteaseLoginMessage = "请输入验证码"; return }
+        neteasePhoneLogging = true
+        neteaseLoginMessage = "正在登录…"
+        viewModelScope.launch {
+            try {
+                val generation = cloudGeneration
+                val (cookie, user) = withContext(Dispatchers.IO) { app.api.login(phone, "86", captcha) }
+                currentCoroutineContext().ensureActive()
+                if (generation != cloudGeneration) return@launch
+                val previousUserId = account?.userId
+                if (previousUserId != null && previousUserId != user.userId) clearCloudQueue() else resetCloudPaging()
+                cloudPlaylists = emptyList()
+                app.saveAccountSession(user, cookie)
+                syncSavedAccounts()
+                account = user
+                neteaseSessionExpired = false
+                loginMessage = tr("login_success", "登录成功")
+                loadCloudPlaylists(reset = true)
+                if (settings.value.homeContent == "netease") refreshCloudHome()
+                neteaseLoginMode = ""
+                neteaseLoginMessage = ""
+                neteasePhoneCountdownJob?.cancel()
+                neteasePhoneCountdown = 0
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val apiError = e as? CloudApiException
+                neteaseLoginMessage = apiError?.message
+                    ?.takeIf { it.isNotBlank() && it != "API ${apiError.status}" }
+                    ?: "登录失败，请检查网络后重试"
+            } finally {
+                neteasePhoneLogging = false
+            }
+        }
+    }
+
+    fun cancelNeteaseLogin() {
+        neteaseLoginJob?.cancel()
+        neteaseLoginJob = null
+        neteaseQrUrl = ""
+        neteaseLoginMessage = ""
+        neteaseLoginMode = ""
+        neteaseCaptchaSending = false
+        neteasePhoneCountdownJob?.cancel()
+        neteasePhoneCountdown = 0
+    }
+
     fun sendCaptcha(phone: String, country: String) {
         if (smsRemaining > 0 || phone.isBlank() || country.isBlank()) return
         cloudAction {
@@ -4900,6 +6280,7 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         account = null; cloudPlaylists = emptyList(); cloudBusy = false; loginMessage = ""
     }
     fun logout() {
+        cancelNeteaseLogin()
         cloudGeneration++
         cloudJob?.cancel()
         clearCloudQueue()
@@ -4951,6 +6332,8 @@ class AuraViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     override fun onCleared() {
+        reconnectJob?.cancel()
+        if (app.notificationControlsBridge === notificationControlsBridge) app.notificationControlsBridge = null
         downloadsPreferences.unregisterOnSharedPreferenceChangeListener(downloadsListener)
         app.contentResolver.unregisterContentObserver(observer)
         controller?.removeListener(listener)

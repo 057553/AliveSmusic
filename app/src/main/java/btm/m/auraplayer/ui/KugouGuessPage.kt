@@ -39,7 +39,7 @@ internal fun KugouGuessPage(model: AuraViewModel, padding: PaddingValues) {
     // 和收藏页一样把列表滚动交给页面级 ScrollBehavior，大标题才会跟着收成顶栏小标题。
     val pageScroll = LocalPageScroll.current
 
-    LazyColumn(
+    WheelLazyColumn(
         // 必须占满可用高度，否则列表短时滚动联动不成立，大标题收不起来，
         // 顶栏看起来就和收藏页不是一个动效。
         modifier = Modifier
@@ -111,7 +111,7 @@ internal fun KugouGuessPage(model: AuraViewModel, padding: PaddingValues) {
 }
 
 @Composable
-private fun GuessChip(label: String, primary: Boolean = false, onClick: () -> Unit) {
+internal fun GuessChip(label: String, primary: Boolean = false, onClick: () -> Unit) {
     val shape = RoundedCornerShape(999.dp)
     val interaction = remember { MutableInteractionSource() }
     Box(

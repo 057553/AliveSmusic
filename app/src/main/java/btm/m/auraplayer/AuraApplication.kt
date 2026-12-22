@@ -10,7 +10,26 @@ import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okio.Path.Companion.toOkioPath
+
+/**
+ * 通知栏自定义按钮与播放界面之间的轻量桥，由 AuraViewModel 存活期间注册：
+ * 收藏、播放模式（含心动/漫游等模式）都走与播放界面完全一致的逻辑和状态。
+ */
+interface NotificationControlsBridge {
+    fun isFavorite(song: Song): Boolean
+    fun toggleFavorite(song: Song)
+
+    /** 与播放界面底部按钮同一口径：0 列表循环 / 1 随机 / 2 单曲 / 3 心动模式 / 4 漫游模式。 */
+    fun playbackMode(): Int
+    fun cyclePlaybackMode()
+}
 
 class AuraApplication : Application(), SingletonImageLoader.Factory {
     internal val localArtworkThumbnailCache by lazy {
@@ -57,8 +76,22 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
     @Volatile var accountsState: MultiAccountState = MultiAccountState(); private set
     @Volatile var cookie: String = ""; private set
     @Volatile var endpoint: String = ""; private set
+    /**
+     * 通知栏自定义按钮（收藏 / 播放模式）与界面状态之间的轻量桥：由 AuraViewModel 存活期间注册，
+     * 这样在通知栏点按钮时也能走与页面完全一致的收藏/播放模式逻辑并同步界面状态。
+     */
+    @Volatile var notificationControlsBridge: NotificationControlsBridge? = null
+    private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // 统一内存压力分级：内存吃紧清图片/翻译/空间封面内存缓存，UI 隐藏只保留可快速恢复的内存。
+        runCatching { CacheGovernor.onTrimMemory(this, level) }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        CrashLogStore.install(this)
+        JankRecorder.install(this)
         settings = AuraSettings(this)
         navigationMaterial = btm.m.auraplayer.ui.navigation.NavigationMaterialStore(this)
         aliveMaterial = btm.m.auraplayer.ui.navigation.alive.AliveMaterialStore(this)
@@ -118,9 +151,17 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
         hyperIslandLyrics = HyperIslandLyricsSettings(this)
         lyriconProviderController = btm.m.auraplayer.playback.LyriconProviderController(this)
         hyperIslandLyricsController = btm.m.auraplayer.playback.HyperIslandLyricsController(this, hyperIslandLyrics)
-        btm.m.auraplayer.download.MusicDownloads.resume(this)
-        if (btm.m.auraplayer.widget.WidgetUpdateCoordinator.hasActiveWidgets(this)) {
-            btm.m.auraplayer.widget.WidgetUpdateCoordinator.requestUpdate(this)
+        // 启动首帧后再做下载恢复、缓存治理与小组件刷新，把启动路径让给 Compose 首屏。
+        startupScope.launch {
+            delay(650L)
+            withContext(Dispatchers.IO) {
+                runCatching { CacheGovernor.resetCachesAfterUpdate(this@AuraApplication) }
+                runCatching { CacheGovernor.runHousekeeping(this@AuraApplication) }
+                runCatching { btm.m.auraplayer.download.MusicDownloads.resume(this@AuraApplication) }
+            }
+            if (btm.m.auraplayer.widget.WidgetUpdateCoordinator.hasActiveWidgets(this@AuraApplication)) {
+                runCatching { btm.m.auraplayer.widget.WidgetUpdateCoordinator.requestUpdate(this@AuraApplication) }
+            }
         }
     }
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -131,16 +172,23 @@ class AuraApplication : Application(), SingletonImageLoader.Factory {
             btm.m.auraplayer.widget.WidgetUpdateCoordinator.requestUpdate(this)
         }
     }
-    override fun newImageLoader(context: Context): ImageLoader = ImageLoader.Builder(context)
-        .components {
-            add(CloudImageResizeInterceptor())
-            add(OkHttpNetworkFetcherFactory(callFactory = { CloudHttpClient.media }))
-            add(LocalAudioArtworkFetcher.Factory(context))
-            add(LocalArtworkThumbnail.Factory { localArtworkThumbnailCache })
-        }
-        .memoryCache { MemoryCache.Builder().maxSizePercent(context, .15).build() }
-        .diskCache { DiskCache.Builder().directory(cacheDir.resolve("artwork").toOkioPath()).maxSizeBytes(256L * 1024 * 1024).build() }
-        .build()
+    override fun newImageLoader(context: Context): ImageLoader {
+        // 封面加载预算：内存缓存限制在堆上限的 1/4（32~96MB），磁盘 128MB；
+        // 解码/网络请求使用有界并发，避免列表快速滑动或 AOD 切歌时大量 Bitmap 同时解码造成 GC 抖动与发热。
+        val memoryBudget = (Runtime.getRuntime().maxMemory() / 4L).coerceIn(32L * 1024 * 1024, 96L * 1024 * 1024)
+        return ImageLoader.Builder(context)
+            .components {
+                add(CloudImageResizeInterceptor())
+                add(OkHttpNetworkFetcherFactory(callFactory = { CloudHttpClient.media }))
+                add(LocalAudioArtworkFetcher.Factory(context))
+                add(LocalArtworkThumbnail.Factory { localArtworkThumbnailCache })
+            }
+            .memoryCache { MemoryCache.Builder().maxSizeBytes(memoryBudget).build() }
+            .diskCache { DiskCache.Builder().directory(cacheDir.resolve("artwork").toOkioPath()).maxSizeBytes(128L * 1024 * 1024).build() }
+            .decoderCoroutineContext(Dispatchers.IO.limitedParallelism(2))
+            .fetcherCoroutineContext(Dispatchers.IO.limitedParallelism(3))
+            .build()
+    }
     private fun persistAccounts(next: MultiAccountState) {
         accountsState = next
         cookie = next.activeCookie

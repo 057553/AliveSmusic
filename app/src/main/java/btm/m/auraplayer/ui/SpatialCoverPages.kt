@@ -310,7 +310,7 @@ fun SpatialCoverDownloadsPage(padding: PaddingValues) {
     val socLabel = remember { btm.m.auraplayer.sing.AuraSingQualcommNpu.socModelName().ifBlank { "Snapdragon" } }
     var pendingDelete by remember { mutableStateOf<Pair<String, SpatialModelResource>?>(null) }
 
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(16.dp)) {
                 Text(
@@ -567,7 +567,7 @@ fun SpatialCoverCachePage(padding: PaddingValues, open: (String) -> Unit) {
 
     val totalBytes = remember(entries) { entries.sumOf { it.sizeBytes } }
 
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(16.dp)) {
                 Text(
@@ -787,14 +787,22 @@ fun SpatialCoverPreviewPage(cacheKey: String, back: () -> Unit) {
                 },
         ) {
             if (currentAssets != null) {
-                Image(
-                    bitmap = currentAssets.source.asImageBitmap(),
-                    contentDescription = null,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(60.dp),
-                    contentScale = ContentScale.Crop,
-                )
+                val blurredBackdrop = rememberBlurredSpatialBackdrop(cacheKey, currentAssets.source.asImageBitmap())
+                if (blurredBackdrop != null) {
+                    Image(
+                        bitmap = blurredBackdrop,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    Image(
+                        bitmap = currentAssets.source.asImageBitmap(),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
                 Box(
                     Modifier
                         .fillMaxSize()

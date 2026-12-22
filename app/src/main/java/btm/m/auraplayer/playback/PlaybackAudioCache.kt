@@ -17,7 +17,7 @@ internal fun playbackAudioCacheKey(
     quality: String,
     scope: String = "",
 ): String? = when (provider) {
-    "netease", "qqmusic" ->
+    "netease", "qqmusic", "kugou" ->
         if (scope.isNotBlank()) "aura://$provider/$trackId?quality=$quality&scope=$scope"
         else "aura://$provider/$trackId?quality=$quality"
     else -> null
@@ -25,6 +25,28 @@ internal fun playbackAudioCacheKey(
 
 internal fun playbackAudioCacheFlags(flags: Int): Int =
     (flags and DataSpec.FLAG_DONT_CACHE_IF_LENGTH_UNKNOWN.inv()) or DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION
+
+/**
+ * v91: pure trial-clip heuristic used by both live probes and fully-cached entries.
+ * Returns a human-readable reason when [lengthBytes] for an item expected to last [expectedMs]
+ * can only be a short preview clip; null when the size looks normal or is unknown.
+ */
+internal fun looksLikeTrialAudioLength(lengthBytes: Long, expectedMs: Long, bitrate: Int): String? {
+    if (lengthBytes <= 0L || expectedMs < 90_000L) return null
+    if (bitrate > 0) {
+        val estimatedMs = lengthBytes * 8_000L / bitrate
+        if (estimatedMs in 1L..65_000L && estimatedMs * 100L < expectedMs * 55L) {
+            return "估算时长=${estimatedMs}ms 远短于曲目=${expectedMs}ms（码率 ${bitrate}bps）"
+        }
+        // 已知码率且大小正常：不再用隐含码率兜底，避免误伤低码率播客。
+        return null
+    }
+    val impliedBps = lengthBytes * 8_000.0 / expectedMs.toDouble()
+    if (impliedBps in 1.0..28_000.0) {
+        return "文件字节=${lengthBytes} 曲目=${expectedMs}ms 隐含码率=${impliedBps.toInt()}bps"
+    }
+    return null
+}
 
 internal fun migratePlaybackAudioCache(legacy: File, persistent: File): File = when {
     persistent.isDirectory || !legacy.isDirectory -> persistent
@@ -35,6 +57,7 @@ internal fun migratePlaybackAudioCache(legacy: File, persistent: File): File = w
 /** Disk cache for online audio. The cache key is the stable Aura URI and includes quality. */
 object PlaybackAudioCache {
     private const val DEFAULT_MAX_BYTES = 2048L * 1024 * 1024
+    private const val TRIAL_KEYS_PREF = "__trial_keys__"
     private val holder = AtomicReference<SimpleCache?>(null)
     private val trialKeys = java.util.Collections.synchronizedSet(HashSet<String>())
     private val streamMetaMemory = java.util.concurrent.ConcurrentHashMap<String, StreamInfo>()
@@ -79,15 +102,32 @@ object PlaybackAudioCache {
         streamMetaPrefs(context).edit().remove(key).apply()
     }
 
-    internal fun markTrialKey(key: String) {
-        if (key.isNotBlank()) trialKeys.add(key)
+    internal fun markTrialKey(context: Context, key: String) {
+        if (key.isBlank()) return
+        trialKeys.add(key)
+        val prefs = streamMetaPrefs(context)
+        val persisted = HashSet(prefs.getStringSet(TRIAL_KEYS_PREF, emptySet()).orEmpty())
+        if (persisted.add(key)) prefs.edit().putStringSet(TRIAL_KEYS_PREF, persisted).apply()
     }
 
-    internal fun clearTrialKey(key: String) {
-        if (key.isNotBlank()) trialKeys.remove(key)
+    internal fun clearTrialKey(context: Context, key: String) {
+        if (key.isBlank()) return
+        trialKeys.remove(key)
+        val prefs = streamMetaPrefs(context)
+        val persisted = HashSet(prefs.getStringSet(TRIAL_KEYS_PREF, emptySet()).orEmpty())
+        if (persisted.remove(key)) prefs.edit().putStringSet(TRIAL_KEYS_PREF, persisted).apply()
     }
 
-    internal fun isTrialKey(key: String): Boolean = key in trialKeys
+    internal fun isTrialKey(context: Context, key: String): Boolean {
+        if (key.isBlank()) return false
+        if (key in trialKeys) return true
+        val persisted = streamMetaPrefs(context).getStringSet(TRIAL_KEYS_PREF, null) ?: return false
+        if (key in persisted) {
+            trialKeys.add(key)
+            return true
+        }
+        return false
+    }
 
     @Synchronized
     fun get(context: Context): SimpleCache {
@@ -105,10 +145,16 @@ object PlaybackAudioCache {
     }
 
     fun isFullyCached(context: Context, key: String): Boolean {
-        if (key.isBlank() || isTrialKey(key)) return false
+        if (key.isBlank() || isTrialKey(context, key)) return false
         val cache = get(context)
         val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
         return length > 0L && cache.isCached(key, 0L, length)
+    }
+
+    /** v91: content length of a cached entry (0 when absent/unknown), used to spot fully cached trial clips. */
+    internal fun cachedLength(context: Context, key: String): Long {
+        if (key.isBlank()) return 0L
+        return ContentMetadata.getContentLength(get(context).getContentMetadata(key))
     }
 
     /** Returns an already-cached NetEase quality at or above [minQuality], preferring [preferred]. */
@@ -180,7 +226,7 @@ object PlaybackAudioCache {
 
     /** Copies a complete cached item, returning false when playback has only cached a partial range. */
     fun copyIfFullyCached(context: Context, key: String, output: File): Boolean {
-        if (isTrialKey(key)) return false
+        if (isTrialKey(context, key)) return false
         val cache = get(context)
         val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
         if (length <= 0L || !cache.isCached(key, 0L, length)) return false
@@ -201,6 +247,7 @@ object PlaybackAudioCache {
 
     @Synchronized
     fun clear(context: Context) {
+        trialKeys.clear()
         streamMetaMemory.clear()
         streamMetaPrefs(context).edit().clear().apply()
         holder.get()?.let { cache -> cache.keys.toList().forEach(cache::removeResource) }

@@ -23,6 +23,19 @@ class PlaybackAudioCacheTest {
         assertNull(playbackAudioCacheKey("local", "42", "standard"))
     }
 
+    @Test fun trialLengthHeuristicFlagsTinyPreviewEvenWhenBitrateIsZero() {
+        // v90 log: anonymous NetEase 30 s preview (481115 bytes) for a 248.6 s track, StreamInfo bitrate=0.
+        assertNotNull(looksLikeTrialAudioLength(481_115L, 248_607L, 0))
+        // A normal 4 MB / 248 s track (~128 kbps) must pass.
+        assertNull(looksLikeTrialAudioLength(4_000_000L, 248_607L, 0))
+        assertNull(looksLikeTrialAudioLength(3_900_000L, 248_607L, 128_000))
+        // Low-bitrate podcasts with a known bitrate are trusted instead of being flagged by implied bitrate.
+        assertNull(looksLikeTrialAudioLength(720_000L, 240_000L, 24_000))
+        // Short clips and unknown lengths are never classified from size alone.
+        assertNull(looksLikeTrialAudioLength(200_000L, 30_000L, 0))
+        assertNull(looksLikeTrialAudioLength(0L, 248_607L, 0))
+    }
+
     @Test fun migrationKeepsMedia3UidAndAudioSpansTogether() {
         val legacy = folders.newFolder("legacy")
         val persistent = folders.root.resolve("persistent")

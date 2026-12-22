@@ -127,7 +127,7 @@ internal fun SearchSettingsPage(model: AuraViewModel, padding: PaddingValues) {
     val effectiveDefaultScope = search.effectiveDefaultScope(cloudDisabled)
     val defaultCategories = search.categories(effectiveDefaultScope, settings.cloudSearchSource)
 
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),

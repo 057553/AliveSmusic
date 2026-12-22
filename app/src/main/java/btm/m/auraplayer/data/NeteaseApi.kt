@@ -16,6 +16,9 @@ import java.util.concurrent.TimeUnit
 
 class CloudApiException(val status: Int, message: String) : IOException(message)
 
+data class NeteaseQrLogin(val key: String, val url: String)
+data class NeteaseQrStatus(val code: Int, val message: String, val cookie: String)
+
 internal suspend fun <T> cloudSection(fetch: suspend () -> T): T? = try {
     fetch()
 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -36,6 +39,19 @@ class NeteaseApi(
     fun clearMetadataCache() {
         metadataCache?.clear()
         synchronized(resolvedUrlCache) { resolvedUrlCache.clear() }
+    }
+
+    /** 播放端遇到 403/过期地址后立即失效对应歌曲的直链缓存，下一次解析拿到新签名。 */
+    fun invalidateResolvedUrl(id: Long, level: String? = null) {
+        val prefix = "${cacheScope()}:$id:"
+        synchronized(resolvedUrlCache) {
+            if (level == null) {
+                val keys = resolvedUrlCache.keys.filter { it.startsWith(prefix) }
+                keys.forEach { resolvedUrlCache.remove(it) }
+            } else {
+                resolvedUrlCache.remove(prefix + level)
+            }
+        }
     }
 
     private data class CachedStreamUrl(
@@ -129,10 +145,16 @@ class NeteaseApi(
         val cacheable = ttlMs != null
         val key = cacheScope() + "/" + path + "/" + (values["uid"] ?: values["id"]).orEmpty() + "/" +
             values.toSortedMap().entries.joinToString("&") { "${it.key}=${it.value}" }
-        if (ttlMs != null && !bypassRead) metadataCache?.read(key, ttlMs)?.let { return it }
+        fun usablePlaylistPage(json: JSONObject): Boolean =
+            (json.optJSONArray("songs")?.length() ?: 0) > 0
+        if (ttlMs != null && !bypassRead) metadataCache?.read(key, ttlMs)?.let {
+            // 空歌曲页（上游偶发空返回/限流）不能当作 15 分钟缓存命中，否则重进歌单会一直 0 首。
+            if (path != "playlist/track/all" || usablePlaylistPage(it)) return it
+        }
         return try {
             requestNetwork(path, values, authenticated).also {
-                val shouldCache = cacheable && (path != "song/music/detail" || hasQualityDetails(it))
+                val shouldCache = cacheable && (path != "song/music/detail" || hasQualityDetails(it)) &&
+                    (path != "playlist/track/all" || usablePlaylistPage(it))
                 if (shouldCache) {
                     val writeKey = if (bypassRead) {
                         val normalizedValues = values.toMutableMap().apply { remove("afresh") }
@@ -156,7 +178,7 @@ class NeteaseApi(
         return if (hasMusicU) parts.filterNot { it.substringBefore('=').trim() == "MUSIC_A" }.joinToString("; ") else raw
     }
 
-    private fun requestNetwork(path: String, values: Map<String, String>, authenticated: Boolean): JSONObject {
+    private fun requestNetworkRaw(path: String, values: Map<String, String>, authenticated: Boolean): JSONObject {
         val base = endpoint().takeIf { it.isNotBlank() }
             ?: return official.request(path, values, authenticated)
         val url = (normalizeEndpoint(base) + "/" + path.trimStart('/')).toHttpUrl()
@@ -168,14 +190,39 @@ class NeteaseApi(
         val request = Request.Builder().url(url).post(body).header("Accept", "application/json").build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw CloudApiException(response.code, "HTTP ${response.code}")
-            val json = try { JSONObject(response.body?.string() ?: "{}") } catch (_: Exception) { throw IOException("INVALID_RESPONSE") }
-            val code = json.optInt("code", 200)
-            if (code != 200) throw CloudApiException(code, json.optString("message", json.optString("msg", "API $code")))
-            return json
+            return try { JSONObject(response.body?.string() ?: "{}") } catch (_: Exception) { throw IOException("INVALID_RESPONSE") }
         }
+    }
+    private fun requestNetwork(path: String, values: Map<String, String>, authenticated: Boolean): JSONObject {
+        val json = requestNetworkRaw(path, values, authenticated)
+        val code = json.optInt("code", 200)
+        if (code != 200) throw CloudApiException(code, json.optString("message", json.optString("msg", "API $code")))
+        return json
     }
     private suspend fun request(path: String, values: Map<String, String> = emptyMap(), authenticated: Boolean = true) =
         withContext(Dispatchers.IO) { requestBlocking(path, values, authenticated) }
+
+    /** 网易云官方扫码登录第一步：拿到 unikey 并拼出 App 可识别的二维码内容。 */
+    suspend fun qrLoginCreate(): NeteaseQrLogin? = withContext(Dispatchers.IO) {
+        val response = runCatching { requestNetworkRaw("login/qr/key", emptyMap(), authenticated = false) }.getOrNull()
+            ?: return@withContext null
+        val unikey = response.optString("unikey").ifBlank {
+            response.optJSONObject("data")?.optString("unikey").orEmpty()
+        }
+        if (unikey.isBlank()) null else NeteaseQrLogin(unikey, "https://music.163.com/login?codekey=$unikey")
+    }
+
+    /** 网易云扫码状态：800 过期 / 801 等待扫码 / 802 已扫码待确认 / 803 登录成功（带 Cookie）。 */
+    suspend fun qrLoginCheck(key: String): NeteaseQrStatus? = withContext(Dispatchers.IO) {
+        runCatching {
+            val response = requestNetworkRaw("login/qr/check", mapOf("key" to key), authenticated = false)
+            NeteaseQrStatus(
+                code = response.optInt("code", -1),
+                message = response.optString("message").ifBlank { response.optString("msg") },
+                cookie = response.optString("cookie"),
+            )
+        }.getOrNull()
+    }
 
     suspend fun sendCaptcha(phone: String, countryCode: String) {
         request("captcha/sent", mapOf("phone" to phone, "ctcode" to countryCode), authenticated = false)

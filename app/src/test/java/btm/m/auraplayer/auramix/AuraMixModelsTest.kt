@@ -24,6 +24,15 @@ class AuraMixModelsTest {
         assertEquals(900, plan.overlapMs)
     }
 
+    @Test fun customOverlapDurationsScalePlan() {
+        // v91: user-selectable overlap window presets / custom range (3..12 s) reach the planner intact.
+        assertEquals(4_000L, TransitionPlanner.plan(AuraMixMode.TRADITIONAL, 4_000, null, null).overlapMs)
+        assertEquals(8_000L, TransitionPlanner.plan(AuraMixMode.TRADITIONAL, 8_000, null, null).overlapMs)
+        val longPlan = TransitionPlanner.plan(AuraMixMode.SMART, 12_000, feature(240_000, tail = 2_000), feature(200_000, head = 1_500))
+        assertTrue(longPlan.overlapMs in 240..12_000)
+        assertEquals(12_000L, TransitionPlanner.plan(AuraMixMode.TRADITIONAL, 20_000, null, null).overlapMs)
+    }
+
     @Test fun equalPowerEndpointsAreStable() {
         val start = CrossfadeCurve.gains(0.0)
         val end = CrossfadeCurve.gains(1.0)

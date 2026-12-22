@@ -5,7 +5,10 @@ import androidx.compose.foundation.gestures.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import kotlin.math.abs
 
 internal enum class MiniPlayerDragAxis { TRACK, EXPAND }
@@ -66,38 +69,57 @@ internal fun Modifier.playerMiniDragGesture(
     val startCallback by rememberUpdatedState(onStart)
     val deltaCallback by rememberUpdatedState(onDelta)
     val endCallback by rememberUpdatedState(onEnd)
-    // No open/size keys: changing the morph must not cancel the gesture driving it.
-    return pointerInput(Unit) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            if (!canStart) return@awaitEachGesture
-            var axis: MiniPlayerDragAxis? = null
-            var initialDelta = Offset.Zero
-            val start = awaitTouchSlopOrCancellation(down.id) { change, delta ->
-                axis = when {
-                    abs(delta.x) > abs(delta.y) && canSwipeTracks -> MiniPlayerDragAxis.TRACK
-                    abs(delta.y) >= abs(delta.x) && delta.y < 0f -> MiniPlayerDragAxis.EXPAND
-                    else -> null
+    // 用根坐标计算位移，避免容器在跟手展开时自身位置/尺寸变化导致局部坐标增量被抵消，出现拖到一半回弹。
+    val coordinatesState = remember { mutableStateOf<LayoutCoordinates?>(null) }
+    return this
+        .onGloballyPositioned { coordinatesState.value = it }
+        .pointerInput(Unit) {
+            fun rootOf(pos: Offset): Offset {
+                val coords = coordinatesState.value
+                return if (coords != null && coords.isAttached) coords.localToRoot(pos) else pos
+            }
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                if (!canStart) return@awaitEachGesture
+                val downRoot = rootOf(down.position)
+                var axis: MiniPlayerDragAxis? = null
+                var startRoot = downRoot
+                val start = awaitTouchSlopOrCancellation(down.id) { change, delta ->
+                    axis = when {
+                        abs(delta.x) > abs(delta.y) && canSwipeTracks -> MiniPlayerDragAxis.TRACK
+                        abs(delta.y) >= abs(delta.x) && delta.y < 0f -> MiniPlayerDragAxis.EXPAND
+                        else -> null
+                    }
+                    if (axis != null) {
+                        startRoot = rootOf(change.position)
+                        change.consume()
+                    }
+                } ?: return@awaitEachGesture
+                var completed = false
+                var lastRoot = startRoot
+                try {
+                    startCallback(axis ?: return@awaitEachGesture)
+                    deltaCallback(startRoot - downRoot)
+                    var released = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            released = true
+                            change.consume()
+                            break
+                        }
+                        val root = rootOf(change.position)
+                        val deltaRoot = root - lastRoot
+                        lastRoot = root
+                        if (deltaRoot != Offset.Zero) deltaCallback(deltaRoot)
+                        change.consume()
+                    }
+                    completed = true
+                    endCallback(released)
+                } finally {
+                    if (!completed) endCallback(false)
                 }
-                if (axis != null) {
-                    initialDelta = delta
-                    change.consume()
-                }
-            } ?: return@awaitEachGesture
-            var completed = false
-            try {
-                startCallback(axis ?: return@awaitEachGesture)
-                deltaCallback(initialDelta)
-                val released = drag(start.id) { change ->
-                    deltaCallback(change.position - change.previousPosition)
-                    change.consume()
-                }
-                completed = true
-                endCallback(released)
-            } finally {
-                // Includes pointer coroutine cancellation when the view leaves composition.
-                if (!completed) endCallback(false)
             }
         }
-    }
 }

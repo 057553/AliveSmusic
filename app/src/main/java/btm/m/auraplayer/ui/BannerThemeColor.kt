@@ -22,10 +22,14 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.*
 
 @Immutable
@@ -74,12 +78,57 @@ private data class ExtractedDominantLab(
 private const val THEME_CACHE_LIMIT = 64
 private val extractedLabCache = LinkedHashMap<String, ExtractedDominantLab>(16, 0.75f, true)
 
+private fun cachedBannerLab(uri: String): ExtractedDominantLab? =
+    synchronized(extractedLabCache) { extractedLabCache[uri] }
+
+private suspend fun computeAndCacheBannerLab(context: Context, uri: String): ExtractedDominantLab? {
+    val computed = withContext(Dispatchers.IO) {
+        val bitmap = decodeBannerSampleBitmap(context, uri) ?: return@withContext null
+        try {
+            extractRestrainedDominantLab(bitmap)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+    if (computed != null) {
+        synchronized(extractedLabCache) {
+            extractedLabCache[uri] = computed
+            while (extractedLabCache.size > THEME_CACHE_LIMIT) {
+                val oldest = extractedLabCache.entries.firstOrNull()?.key ?: break
+                extractedLabCache.remove(oldest)
+            }
+        }
+    }
+    return computed
+}
+
+private val themePrefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+private val themePrefetchInFlight = ConcurrentHashMap.newKeySet<String>()
+
+/**
+ * 提前把封面主色提取进缓存。歌单页的取色默认等到一镜展开落地后才开始，
+ * 「解码 + 9 路颜色动画」会整段压在落地之后；提前预取后落地时直接命中缓存。
+ */
+internal fun prefetchHomeBannerTheme(context: Context, bannerUri: String) {
+    if (bannerUri.isBlank()) return
+    if (cachedBannerLab(bannerUri) != null) return
+    if (!themePrefetchInFlight.add(bannerUri)) return
+    val appContext = context.applicationContext
+    themePrefetchScope.launch {
+        try {
+            computeAndCacheBannerLab(appContext, bannerUri)
+        } finally {
+            themePrefetchInFlight.remove(bannerUri)
+        }
+    }
+}
+
 /**
  * Self-contained restrained dominant color extractor using Oklab hue clustering and asymptotic
  * chroma soft-capping (independent of Material Kolor / Monet).
  */
 @Composable
-internal fun rememberHomeBannerTheme(bannerUri: String): HomeBannerTheme {
+internal fun rememberHomeBannerTheme(bannerUri: String, enabled: Boolean = true): HomeBannerTheme {
     val context = LocalContext.current
     val baseSurface = MiuixTheme.colorScheme.surface
     val dark = baseSurface.luminance() < 0.5f
@@ -94,33 +143,16 @@ internal fun rememberHomeBannerTheme(bannerUri: String): HomeBannerTheme {
         if (bannerUri.isBlank()) null else synchronized(extractedLabCache) { extractedLabCache[bannerUri] }
     }
 
-    val extractedLab by produceState(initialValue = initialLab, bannerUri, context) {
-        if (bannerUri.isBlank()) {
-            value = null
+    val extractedLab by produceState(initialValue = initialLab, bannerUri, context, enabled) {
+        if (!enabled || bannerUri.isBlank()) {
+            value = initialLab
             return@produceState
         }
-        synchronized(extractedLabCache) { extractedLabCache[bannerUri] }?.let {
+        cachedBannerLab(bannerUri)?.let {
             value = it
             return@produceState
         }
-        val computed = withContext(Dispatchers.IO) {
-            val bitmap = decodeBannerSampleBitmap(context, bannerUri) ?: return@withContext null
-            try {
-                extractRestrainedDominantLab(bitmap)
-            } finally {
-                bitmap.recycle()
-            }
-        }
-        if (computed != null) {
-            synchronized(extractedLabCache) {
-                extractedLabCache[bannerUri] = computed
-                while (extractedLabCache.size > THEME_CACHE_LIMIT) {
-                    val oldest = extractedLabCache.entries.firstOrNull()?.key ?: break
-                    extractedLabCache.remove(oldest)
-                }
-            }
-        }
-        value = computed
+        value = computeAndCacheBannerLab(context, bannerUri)
     }
 
     val rawTheme = remember(

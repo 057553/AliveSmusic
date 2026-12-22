@@ -78,7 +78,7 @@ fun AuraSingPage(padding: PaddingValues, isActive: Boolean, open: (String) -> Un
     }
     val isEliteSoc = remember { AuraSingQualcommNpu.isSnapdragon8EliteOrAbove() }
 
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             EffectsCard {
                 SwitchPreference(
@@ -402,7 +402,7 @@ fun AuraSingDownloadsPage(padding: PaddingValues) {
     val socLabel = remember { AuraSingQualcommNpu.socModelName().ifBlank { "Snapdragon" } }
     var pendingDelete by remember { mutableStateOf<Pair<String, SpatialModelResource>?>(null) }
 
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(16.dp)) {
                 Text(
@@ -579,7 +579,7 @@ fun AuraSingCachePage(padding: PaddingValues) {
 
     val totalBytes = remember(entries) { entries.sumOf { it.totalBytes } }
 
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(16.dp)) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {

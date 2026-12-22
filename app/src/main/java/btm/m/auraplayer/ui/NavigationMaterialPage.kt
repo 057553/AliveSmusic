@@ -66,7 +66,7 @@ internal fun NavigationMaterialPage(model: AuraViewModel, padding: PaddingValues
     var advancedExpanded by rememberSaveable(style.preferenceValue) { mutableStateOf(false) }
     DisposableEffect(store) { onDispose { store.save() } }
 
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item(key = "preview") {
             NavigationMaterialPreview(model, style, cover)
         }
@@ -223,7 +223,7 @@ private fun NavigationMaterialPreview(model: AuraViewModel, style: NavigationSty
                 )
             }
             AuraBottomBar(selected, model, backdrop, Modifier.align(Alignment.BottomCenter),
-                searchMounted = false, searchProgress = { 0f }, secondaryProgress = 0f,
+                searchMounted = false, searchProgress = { 0f }, secondaryProgress = { 0f },
                 onSearch = { searchPressed = !searchPressed }, onPositioned = {}, navigationStyle = style.preferenceValue,
                 miuixBackdrop = navigationBackdrop)
         }

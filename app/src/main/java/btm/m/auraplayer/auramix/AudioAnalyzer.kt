@@ -7,6 +7,7 @@ import android.media.MediaFormat
 import android.net.Uri
 import androidx.media3.common.C
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -18,10 +19,11 @@ object AudioAnalyzer {
     private const val EDGE_WINDOW_US = 30_000_000L
 
     suspend fun analyze(context: Context, uri: Uri, edge: AudioEdge): AudioFeatures? = withContext(Dispatchers.IO) {
-        runCatching { decode(context, uri, edge) }.getOrNull()
+        val job = coroutineContext[Job]
+        runCatching { decode(context, uri, edge) { job?.isActive != true } }.getOrNull()
     }
 
-    private fun decode(context: Context, uri: Uri, edge: AudioEdge): AudioFeatures {
+    private fun decode(context: Context, uri: Uri, edge: AudioEdge, cancelled: () -> Boolean = { false }): AudioFeatures {
         val extractor = MediaExtractor()
         extractor.setDataSource(context, uri, null)
         try {
@@ -43,14 +45,24 @@ object AudioAnalyzer {
             if (windowStartUs > 0) extractor.seekTo(windowStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             val codec = MediaCodec.createDecoderByType(mime)
             val detector = SilenceDetector(sampleRate, channels)
+            val loudness = LoudnessMeter(sampleRate, channels)
+            val beat = BeatDetector(sampleRate, channels)
+            val outro = if (edge == AudioEdge.TAIL) OutroDetector(sampleRate, channels) else null
             val info = MediaCodec.BufferInfo()
+            val pcmScratch = FloatArray(16_384)
             var inputEnded = false
             var outputEnded = false
             var decodedFrames = 0L
+            var pcmEncoding = if (inputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                inputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else {
+                C.ENCODING_PCM_16BIT
+            }
             codec.configure(inputFormat, null, null, 0)
             codec.start()
             try {
                 while (!outputEnded) {
+                    if (cancelled()) break
                     if (!inputEnded) {
                         val inputIndex = codec.dequeueInputBuffer(10_000)
                         if (inputIndex >= 0) {
@@ -67,14 +79,25 @@ object AudioAnalyzer {
                         }
                     }
                     when (val outputIndex = codec.dequeueOutputBuffer(info, 10_000)) {
-                        MediaCodec.INFO_TRY_AGAIN_LATER, MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Unit
+                        MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+                        MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            val outFormat = codec.outputFormat
+                            if (outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                                pcmEncoding = outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                            }
+                        }
                         else -> if (outputIndex >= 0) {
                             val output = codec.getOutputBuffer(outputIndex)
                             if (output != null && info.size > 0) {
                                 val data = output.duplicate().order(ByteOrder.LITTLE_ENDIAN)
                                 data.position(info.offset).limit(info.offset + info.size)
-                                val encoding = if (inputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) inputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) else C.ENCODING_PCM_16BIT
-                                decodedFrames += acceptPcm(data, detector, encoding, channels)
+                                // When seeking near the tail the extractor may land on an earlier
+                                // sync frame; drop PCM before the 30 s window so loudness and beat
+                                // timestamps stay aligned to the actual file position.
+                                val skipFrames = if (windowStartUs > 0 && info.presentationTimeUs >= 0 && info.presentationTimeUs < windowStartUs) {
+                                    (windowStartUs - info.presentationTimeUs) * sampleRate / 1_000_000L
+                                } else 0L
+                                decodedFrames += acceptPcm(data, pcmScratch, detector, loudness, beat, pcmEncoding, channels, skipFrames, outro)
                             }
                             outputEnded = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                             codec.releaseOutputBuffer(outputIndex, false)
@@ -86,25 +109,70 @@ object AudioAnalyzer {
             val totalDurationMs = durationUs / 1000L
             val leading = if (edge == AudioEdge.HEAD) measured.leadingSilenceMs.coerceAtMost(totalDurationMs) else 0L
             val trailing = if (edge == AudioEdge.TAIL) measured.trailingSilenceMs.coerceAtMost(totalDurationMs) else 0L
-            return AudioFeatures(totalDurationMs, leading, (totalDurationMs - trailing).coerceAtLeast(leading), leading, trailing,
-                measured.rmsDb, measured.peakDb, measured.confidence)
+            val beatInfo = beat.finish(windowStartUs / 1000L)
+            val outroStartMs = if (outro != null) {
+                outro.finish(windowStartUs / 1000L, (totalDurationMs - trailing).coerceAtLeast(0L))
+            } else {
+                0L
+            }
+            return AudioFeatures(
+                totalDurationMs,
+                leading,
+                (totalDurationMs - trailing).coerceAtLeast(leading),
+                leading,
+                trailing,
+                measured.rmsDb,
+                measured.peakDb,
+                measured.confidence,
+                loudness.loudnessLufs(),
+                beatInfo.bpm,
+                beatInfo.confidence,
+                beatInfo.firstBeatMs,
+                beatInfo.lastBeatMs,
+                outroStartMs = outroStartMs,
+            )
         } finally { extractor.release() }
     }
 
-    private fun acceptPcm(buffer: ByteBuffer, detector: SilenceDetector, encoding: Int, channels: Int): Long {
+    private fun acceptPcm(
+        buffer: ByteBuffer,
+        scratch: FloatArray,
+        detector: SilenceDetector,
+        loudness: LoudnessMeter,
+        beat: BeatDetector,
+        encoding: Int,
+        channels: Int,
+        skipFrames: Long = 0L,
+        outro: OutroDetector? = null,
+    ): Long {
         val bytes = when (encoding) { C.ENCODING_PCM_8BIT -> 1; C.ENCODING_PCM_16BIT -> 2; C.ENCODING_PCM_24BIT -> 3; else -> 4 }
-        val frames = buffer.remaining() / (bytes * channels)
-        val samples = FloatArray(frames * channels)
-        for (i in samples.indices) samples[i] = when (encoding) {
-            C.ENCODING_PCM_8BIT -> ((buffer.get().toInt() and 255) - 128) / 128f
-            C.ENCODING_PCM_16BIT -> buffer.short / 32768f
-            C.ENCODING_PCM_24BIT -> {
-                val value = (buffer.get().toInt() and 255) or ((buffer.get().toInt() and 255) shl 8) or (buffer.get().toInt() shl 16)
-                value / 8388608f
+        val frameBytes = bytes * channels
+        val availableFrames = buffer.remaining() / frameBytes
+        val skip = skipFrames.coerceIn(0L, availableFrames.toLong()).toInt()
+        if (skip > 0) buffer.position(buffer.position() + skip * frameBytes)
+        var remainingFrames = buffer.remaining() / frameBytes
+        if (remainingFrames <= 0) return 0L
+        val chunkFrames = (scratch.size / channels).coerceAtLeast(1)
+        var total = 0L
+        while (remainingFrames > 0) {
+            val frames = minOf(remainingFrames, chunkFrames)
+            val count = frames * channels
+            for (i in 0 until count) scratch[i] = when (encoding) {
+                C.ENCODING_PCM_8BIT -> ((buffer.get().toInt() and 255) - 128) / 128f
+                C.ENCODING_PCM_16BIT -> buffer.short / 32768f
+                C.ENCODING_PCM_24BIT -> {
+                    val value = (buffer.get().toInt() and 255) or ((buffer.get().toInt() and 255) shl 8) or (buffer.get().toInt() shl 16)
+                    value / 8388608f
+                }
+                else -> buffer.float
             }
-            else -> buffer.float
+            detector.accept(scratch, 0, count)
+            loudness.acceptInterleaved(scratch, channels, frames)
+            beat.acceptInterleaved(scratch, frames)
+            outro?.acceptInterleaved(scratch, frames)
+            total += frames
+            remainingFrames -= frames
         }
-        detector.accept(samples)
-        return frames.toLong()
+        return total
     }
 }

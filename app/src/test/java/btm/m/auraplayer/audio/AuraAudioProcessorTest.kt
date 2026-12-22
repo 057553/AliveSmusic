@@ -3,6 +3,8 @@ package btm.m.auraplayer.audio
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
+import btm.m.auraplayer.auramix.AuraMixGainController
+import btm.m.auraplayer.auramix.AuraMixHeadBuffer
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -97,6 +99,54 @@ class AuraAudioProcessorTest {
             }
         }
     }
+    @Test fun eqFusionHeadMixWorksWhenDspIsBypassed() {
+        // Regression: bypass used to return before allocating headIn/headOut, then eqFusion
+        // wrote headIn[0] on the first overlap frame and crashed the audio thread.
+        val ctrl = AuraMixGainController()
+        val head = AuraMixHeadBuffer(44100, 2, 44100)
+        val pcm = ByteBuffer.allocate(22050 * 2 * 2).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(22050) { pcm.putShort(8192); pcm.putShort(8192) }
+        pcm.flip()
+        assertTrue(head.append(pcm))
+        ctrl.armOverlapTransition(1000, 1100, head, 1.0)
+        val p = AuraAudioProcessor({ DspConfig(bypass = true) }, mix = ctrl).apply {
+            configure(AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_16BIT))
+            flush(AudioProcessor.StreamMetadata.DEFAULT)
+            setChunkPresentationTimeUs(1_000_000L)
+        }
+        val input = ByteBuffer.allocateDirect(1024 * 2 * 2).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(1024) { input.putShort(16384); input.putShort(16384) }
+        input.flip()
+        val out = process(p, ByteArray(1024 * 2 * 2).also { input.get(it) })
+        assertEquals(1024 * 2 * 2, out.size)
+        assertTrue(out.any { it.toInt() != 0 })
+    }
+    @Test fun headStarvationRecoversCurrentTrackInsteadOfFadingToSilence() {
+        // Regression: a truncated head buffer used to leave A fading toward 0 with no B underneath,
+        // producing seconds of dead air mid-window. The processor must restore A when the head starves.
+        val ctrl = AuraMixGainController()
+        val head = AuraMixHeadBuffer(44100, 2, 2000)
+        val pcm = ByteBuffer.allocate(2000 * 2 * 2).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(2000) { pcm.putShort(8192); pcm.putShort(8192) }
+        pcm.flip()
+        assertTrue(head.append(pcm))
+        ctrl.armOverlapTransition(1000, 3000, head, 1.0)
+        val p = AuraAudioProcessor({ DspConfig(bypass = true) }, mix = ctrl).apply {
+            configure(AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_16BIT))
+            flush(AudioProcessor.StreamMetadata.DEFAULT)
+            setChunkPresentationTimeUs(1_000_000L)
+        }
+        val frames = 44100 / 2
+        val bytes = ByteArray(frames * 2 * 2)
+        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(frames) { bb.putShort(16384); bb.putShort(16384) }
+        val out = process(p, bytes)
+        val tail = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        tail.position(out.size - 4)
+        val lastL = tail.short.toInt()
+        val lastR = tail.short.toInt()
+        assertTrue("expected A recovered near 16384, got $lastL/$lastR", kotlin.math.abs(lastL - 16384) < 400 && kotlin.math.abs(lastR - 16384) < 400)
+    }
     @Test fun antiClippingTamesInterSampleOversInBypassWhileLeavingNormalSignalsUntouched() {
         val p = AuraAudioProcessor({ BuiltInPresets.all.first().config }, antiClipping = { true }).apply {
             configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_FLOAT))
@@ -110,7 +160,8 @@ class AuraAudioProcessorTest {
         quiet.flip()
         val quietRaw = ByteArray(quiet.remaining()).also { quiet.duplicate().get(it) }
         p.queueInput(quiet)
-        val quietOut = ByteArray(p.output.remaining()).also { p.output.get(it) }
+        val quietBuffer = p.output
+        val quietOut = ByteArray(quietBuffer.remaining()).also { quietBuffer.get(it) }
         assertArrayEquals(quietRaw, quietOut)
 
         val hot = ByteBuffer.allocateDirect(2400 * 2 * 4).order(ByteOrder.LITTLE_ENDIAN)

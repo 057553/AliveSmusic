@@ -277,7 +277,10 @@ class UsbExclusiveAudioSink(
         if (isExclusiveEnabled() && usbAudioStream?.isAlive == true) {
             muteDelegateIfNeeded()
         } else {
-            unmuteDelegateIfNeeded()
+            // 非 USB 独占播放时，App 音量与淡入淡出电压必须转发给默认 AudioSink；
+            // 之前这里什么都不做，导致音量滑块/淡入对内置音频输出完全失效。
+            delegateMuted = false
+            super.setVolume(volume)
         }
     }
 

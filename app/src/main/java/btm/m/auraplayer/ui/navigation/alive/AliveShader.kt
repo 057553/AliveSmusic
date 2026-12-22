@@ -166,6 +166,13 @@ internal class AliveShaderBinding {
         s.setIntUniform("nodeCount", 0)
         s.setIntUniform("mode", mode)
     }
+
+    /** Switches the shader pass without re-uploading the node/optics uniforms bound for this frame. */
+    fun selectMode(mode: Int, nodeCount: Int) {
+        val s = shader ?: return
+        s.setIntUniform("mode", mode)
+        s.setIntUniform("nodeCount", nodeCount.coerceIn(0, AliveShader.MAX_NODES))
+    }
     fun setNodeCount(count: Int) {
         shader?.setIntUniform("nodeCount", count.coerceIn(0, AliveShader.MAX_NODES))
     }

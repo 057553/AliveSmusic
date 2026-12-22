@@ -27,6 +27,16 @@ internal fun String.kugouUrl(): String {
     }
 }
 
+/**
+ * 播放页等大图场景用的高清封面：酷狗接口给的封面模板统一被 [kugouUrl] 换成了 400 档，
+ * 播放页按 1600 请求放大 4 倍会发虚。CDN 的 stdmusic/{size}/ 支持 240/400/480/720/960/1000/1024/1600
+ * 等档位，仅在播放页取图时升到 1024；列表缩略图仍走 400，不影响流量与流畅度。
+ */
+internal fun String.kugouArtworkAt(size: Int = 1024): String {
+    if (isEmpty() || !contains("kugou.com") || !contains("stdmusic/")) return this
+    return replace(Regex("(/stdmusic/)\\d{2,4}(/)"), "$1$size$2")
+}
+
 /** 只接受绝对地址：歌手专辑接口的 cover/pic 有时是裸文件名，直接用会加载失败。 */
 internal fun JSONObject.kugouImage(vararg keys: String): String {
     for (key in keys) {

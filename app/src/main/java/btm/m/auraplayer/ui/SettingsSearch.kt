@@ -375,6 +375,7 @@ internal fun buildSettingsSearchEntries(
                     tr("alive_material_title", "Alive 材质"),
                     tr("nav_hyper_glass", "Alive 材质"),
                     tr("nav_liquid", "液态玻璃导航栏"),
+                    tr("nav_smooth", "流畅材质"),
                     "navigation", "navbar", "bottom bar",
                 ),
                 target = SettingsSearchTarget.Route("appearance_settings"),
@@ -480,6 +481,92 @@ internal fun buildSettingsSearchEntries(
                 title = tr("back_maximum", "预测性返回动画最大进度"),
                 path = listOf(appearance),
                 keywords = listOf(appearance, tr("predictive_back", "预测性返回动画"), "back", "progress"),
+                target = SettingsSearchTarget.Route("appearance_settings"),
+            ),
+        )
+        add(
+            SettingsSearchEntry(
+                id = "seamless_animation_enabled",
+                category = SettingsSearchCategory.APPEARANCE,
+                title = tr("seamless_animation_enabled", "一镜展开动画"),
+                summary = tr("seamless_animation_enabled_summary", "关闭后页面切换恢复为滑动 + 淡入的经典效果"),
+                path = listOf(appearance, tr("theme", "主题")),
+                keywords = listOf(appearance, tr("theme", "主题"), "seamless", "animation", "一镜展开", "转场", "动画", "经典", "滑动"),
+                target = SettingsSearchTarget.Route("theme"),
+            ),
+        )
+        add(
+            SettingsSearchEntry(
+                id = "seamless_backdrop_blur",
+                category = SettingsSearchCategory.APPEARANCE,
+                title = tr("seamless_backdrop_blur", "展开背景模糊"),
+                summary = tr("seamless_backdrop_blur_summary", "一镜展开/收起时对底层页面做渐变模糊；关闭可降低绘制负载"),
+                path = listOf(appearance, tr("seamless_animation", "一镜展开动画")),
+                keywords = listOf(appearance, "seamless", "blur", "background", "一镜展开", "背景模糊", "模糊", "展开"),
+                target = SettingsSearchTarget.Route("appearance_settings"),
+            ),
+        )
+        add(
+            SettingsSearchEntry(
+                id = "limit_idle_refresh60",
+                category = SettingsSearchCategory.APPEARANCE,
+                title = tr("limit_idle_refresh60", "静止时限制 60Hz"),
+                summary = tr("limit_idle_refresh60_summary", "仅一镜转场期间使用高刷，转场结束立即释放；开启后其余时间限制为 60Hz 省电，关闭则跟随系统"),
+                path = listOf(appearance, tr("seamless_animation", "一镜展开动画")),
+                keywords = listOf(appearance, "60hz", "120hz", "refresh", "refresh rate", "刷新率", "耗电", "省电", "一镜展开"),
+                target = SettingsSearchTarget.Route("appearance_settings"),
+            ),
+        )
+        add(
+            SettingsSearchEntry(
+                id = "notification_button_left",
+                category = SettingsSearchCategory.APPEARANCE,
+                title = tr("notification_button_left", "左侧按钮"),
+                summary = tr("notification_buttons_title", "媒体通知按钮"),
+                path = listOf(appearance, tr("notification_buttons_title", "媒体通知按钮")),
+                keywords = listOf(appearance, "notification", "media", "媒体通知", "通知栏", "按钮", "左侧按钮", "自定义"),
+                target = SettingsSearchTarget.Route("appearance_settings"),
+            ),
+        )
+        add(
+            SettingsSearchEntry(
+                id = "notification_button_right",
+                category = SettingsSearchCategory.APPEARANCE,
+                title = tr("notification_button_right", "右侧按钮"),
+                summary = tr("notification_buttons_title", "媒体通知按钮"),
+                path = listOf(appearance, tr("notification_buttons_title", "媒体通知按钮")),
+                keywords = listOf(appearance, "notification", "media", "媒体通知", "通知栏", "按钮", "右侧按钮", "自定义"),
+                target = SettingsSearchTarget.Route("appearance_settings"),
+            ),
+        )
+        add(
+            SettingsSearchEntry(
+                id = "seamless_tilt",
+                category = SettingsSearchCategory.APPEARANCE,
+                title = tr("seamless_tilt", "3D 透视倾斜"),
+                summary = tr("seamless_tilt_summary", "展开/收起时卡片带轻量 3D 倾斜；关闭可进一步降低绘制负载"),
+                path = listOf(appearance),
+                keywords = listOf(appearance, "seamless", "tilt", "3d", "一镜展开", "动画", "倾斜"),
+                target = SettingsSearchTarget.Route("appearance_settings"),
+            ),
+        )
+        add(
+            SettingsSearchEntry(
+                id = "seamless_speed",
+                category = SettingsSearchCategory.APPEARANCE,
+                title = tr("seamless_speed", "动画速率"),
+                path = listOf(appearance),
+                keywords = listOf(appearance, "seamless", "speed", "一镜展开", "动画", "速率", "速度"),
+                target = SettingsSearchTarget.Route("appearance_settings"),
+            ),
+        )
+        add(
+            SettingsSearchEntry(
+                id = "seamless_dim",
+                category = SettingsSearchCategory.APPEARANCE,
+                title = tr("seamless_dim", "背景压暗"),
+                path = listOf(appearance),
+                keywords = listOf(appearance, "seamless", "dim", "scrim", "一镜展开", "压暗", "背景"),
                 target = SettingsSearchTarget.Route("appearance_settings"),
             ),
         )
@@ -784,10 +871,10 @@ internal fun buildSettingsSearchEntries(
                 keywords = listOf(
                     playback,
                     tr("effect_presets", "音效预设"),
-                    tr("sound_style", "声音风格"),
-                    tr("overall_sound_style", "声音整体风格"),
-                    tr("system_equalizer", "系统均衡器"),
+                    tr("audio_auto_genre_eq", "曲风自动匹配"),
+                    tr("sound_tuning", "调音"),
                     "eq", "dsp", "equalizer", "均衡器", "混响", "低音", "预设",
+                    "智能eq", "曲风", "自动匹配", "auto genre", "genre eq",
                 ),
                 target = SettingsSearchTarget.Route("audio_effects"),
             ),
@@ -796,9 +883,10 @@ internal fun buildSettingsSearchEntries(
             SettingsSearchEntry(
                 id = "effect_library",
                 category = SettingsSearchCategory.PLAYBACK,
-                title = tr("preset_library", "预设库"),
+                title = tr("preset_library", "预设库与调音"),
                 path = listOf(audioEffectsTitle),
-                keywords = listOf(playback, tr("builtin_presets", "内置预设"), tr("user_presets", "用户预设"), "preset", "eq"),
+                keywords = listOf(playback, tr("builtin_presets", "内置预设"), tr("user_presets", "用户预设"), "preset", "eq",
+                    tr("overall_sound_style", "声音整体风格"), tr("system_equalizer", "系统均衡器"), "均衡器"),
                 target = SettingsSearchTarget.Route("effect_library"),
             ),
         )
@@ -826,6 +914,9 @@ internal fun buildSettingsSearchEntries(
                     tr("player_special_effect", "特殊效果"),
                     tr("player_lyrics_awake", "显示歌词时屏幕常亮"),
                     tr("player_lyrics_immersive", "歌词自动沉浸"),
+                    tr("player_lyric_double_tap_seek", "双击歌词跳转"),
+                    tr("player_previous_restart_current", "上一首先回到开头"),
+                    tr("player_smart_source_switch", "智能换源"),
                     tr("experimental_features", "实验性功能"),
                     "player", "lyrics", "cover", "封面", "歌词", "背景", "动效", "沉浸",
                 ),
@@ -888,7 +979,12 @@ internal fun buildSettingsSearchEntries(
                 keywords = listOf(
                     playback,
                     tr("audio_fade", "音频淡入淡出"),
+                    tr("aura_mix_transition", "歌曲自然衔接"),
+                    tr("aura_mix_loudness", "歌曲响度统一"),
                     tr("aura_mix_auto", "自动计算衔接时长"),
+                    tr("aura_mix_overlap", "重叠混音过渡"),
+                    tr("aura_mix_overlap_duration", "重叠衔接时长"),
+                    tr("aura_mix_overlap_custom_duration", "自定义衔接时长"),
                     tr("audio_always_play", "始终播放"),
                     tr("audio_anti_clipping", "防爆音削波保护"),
                     tr("audio_auto_skip_on_error", "播放失败自动跳过"),
@@ -898,6 +994,8 @@ internal fun buildSettingsSearchEntries(
                     tr("audio_native_previous", "原生上一首逻辑"),
                     tr("audio_usb_exclusive", "USB 独占输出"),
                     "ffmpeg", "dac", "usb", "fade", "auramix", "解码", "淡入淡出", "爆音",
+                    "响度统一", "音量统一", "自然衔接", "loudness", "normalize", "crossfade", "beat",
+                    "重叠衔接时长", "重叠混音", "衔接时长", "自定义时长", "overlap duration", "mix duration",
                     "toast", "弹窗", "提示", "跳过",
                     "进度记忆", "恢复进度", "断点", "resume", "播客", "听书",
                 ),
@@ -985,11 +1083,34 @@ internal fun buildSettingsSearchEntries(
         // --- Information ---
         add(
             SettingsSearchEntry(
+                id = "diagnostics",
+                category = SettingsSearchCategory.INFORMATION,
+                title = tr("diagnostics_center", "诊断与导出"),
+                keywords = listOf(
+                    information, "diagnostics", "diag", "log", "export", "mix", "crash", "performance",
+                    "诊断", "日志", "导出", "混音", "崩溃", "性能", "设置备份",
+                ),
+                target = SettingsSearchTarget.Route("diagnostics"),
+            ),
+        )
+        add(
+            SettingsSearchEntry(
                 id = "performance_monitor",
                 category = SettingsSearchCategory.INFORMATION,
-                title = tr("performance_monitor", "性能监控"),
+                title = tr("performance_monitor", "性能统计"),
+                path = listOf(tr("diagnostics_center", "诊断与导出")),
                 keywords = listOf(information, "fps", "memory", "cpu", "performance", "帧率", "内存", "监控"),
                 target = SettingsSearchTarget.Route("performance_monitor"),
+            ),
+        )
+        add(
+            SettingsSearchEntry(
+                id = "crash_logs",
+                category = SettingsSearchCategory.INFORMATION,
+                title = tr("crash_logs", "崩溃日志"),
+                path = listOf(tr("diagnostics_center", "诊断与导出")),
+                keywords = listOf(information, "crash", "stacktrace", "崩溃", "闪退", "异常", "堆栈"),
+                target = SettingsSearchTarget.Route("crash_logs"),
             ),
         )
         add(

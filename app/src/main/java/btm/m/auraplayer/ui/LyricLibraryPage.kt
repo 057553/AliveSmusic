@@ -254,7 +254,7 @@ fun LyricLibraryPage(
             end = LocalAuraLayout.current.pageMargin,
             bottom = padding.calculateBottomPadding() + bottomExtra,
         )
-        LazyColumn(
+        WheelLazyColumn(
             modifier = Modifier.fillMaxSize().nestedScroll(scroll.nestedScrollConnection),
             contentPadding = contentPadding,
             verticalArrangement = Arrangement.spacedBy(12.dp),

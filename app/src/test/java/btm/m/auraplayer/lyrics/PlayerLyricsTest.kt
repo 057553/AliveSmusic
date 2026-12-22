@@ -52,4 +52,28 @@ class PlayerLyricsTest {
         focus.update(lines, 1500, 4, 1)
         assertTrue(focus.contains(0)); assertTrue(focus.contains(1)); assertEquals(2, focus.count)
     }
+
+    @Test fun appliesLrcOffsetToMainAndTranslation() {
+        val lines = LyricParse.parse(
+            "[offset:500]\n[00:10.00]夜の中\n[00:15.00]星が光る",
+            "[00:10.00]夜晚之中\n[00:15.00]星光闪耀",
+        )
+        assertEquals(9500, lines[0].start)
+        assertEquals(14500, lines[1].start)
+        assertEquals("夜晚之中", lines[0].translation)
+        assertEquals("星光闪耀", lines[1].translation)
+    }
+
+    @Test fun rejectsLyricWhoseTitleTagNamesAnotherSong() {
+        assertFalse(LyricText.titleTagMatches("[ti:散场]\n[00:01.00]原来你戏言所唱", "一番星"))
+        assertTrue(LyricText.titleTagMatches("[ti:一番星 (第一颗星)]\n[00:01.00]まだ何か", "一番星"))
+        assertTrue(LyricText.titleTagMatches("[00:01.00]まだ何か", "一番星"))
+    }
+
+    @Test fun decodesGbkSidecarText() {
+        val bytes = "[ti:一番星]\n[00:01.00]まだ何か伝えられるはず".toByteArray(java.nio.charset.Charset.forName("GB18030"))
+        val text = LyricText.decode(bytes)
+        assertTrue(text.contains("一番星"))
+        assertTrue(text.contains("まだ何か"))
+    }
 }

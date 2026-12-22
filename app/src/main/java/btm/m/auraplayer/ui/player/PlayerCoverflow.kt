@@ -1130,6 +1130,7 @@ internal fun PlayerCoverflowStage(
     )
     val latestTargetIndex by rememberUpdatedState(targetIndex)
     val latestStageVisible by rememberUpdatedState(params.stageVisible)
+    val latestStageActive by rememberUpdatedState(params.active)
     var syncingExternalTarget by remember { mutableStateOf(false) }
 
     LaunchedEffect(targetIndex, tracks.size) {
@@ -1138,7 +1139,8 @@ internal fun PlayerCoverflowStage(
         if (pagerState.currentPage != clamped || pagerState.settledPage != clamped) {
             syncingExternalTarget = true
             try {
-                if (latestStageVisible && abs(pagerState.currentPage - clamped) <= 3) {
+                // 封面 AOD 下 active=false：直接跳页，不播封面滑动/回弹动效。
+                if (latestStageVisible && latestStageActive && abs(pagerState.currentPage - clamped) <= 3) {
                     pagerState.animateScrollToPage(clamped)
                 } else {
                     pagerState.scrollToPage(clamped)

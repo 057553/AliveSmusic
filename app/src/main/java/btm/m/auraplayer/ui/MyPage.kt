@@ -224,7 +224,7 @@ internal fun MyPage(
             tr("refresh_completed", "刷新完成"),
         ),
     ) {
-        LazyColumn(
+        WheelLazyColumn(
             modifier = pageContentModifier(),
             contentPadding = PaddingValues(
                 start = LocalAuraLayout.current.pageMargin,
@@ -369,8 +369,11 @@ private fun ActionRow(actions: List<MyAction>) {
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         actions.forEach { action ->
+            val trigger = rememberSeamlessTrigger(cornerRadius = 14.dp)
             Column(
-                modifier = Modifier.width(60.dp).clip(RoundedCornerShape(14.dp)).clickable { action.onClick() },
+                modifier = Modifier.width(60.dp).clip(RoundedCornerShape(14.dp))
+                    .then(trigger?.modifier ?: Modifier)
+                    .clickable { trigger.runClick(action.onClick) },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(

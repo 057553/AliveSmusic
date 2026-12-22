@@ -233,20 +233,37 @@ public final class WebLyrics {
      * 139713786, 6169 characters of KRC, which is 38 lines with a time on every syllable.
      */
     private static Found kugou(NcmLyrics.Query q, Ask ask) throws Exception {
-        String terms = NcmLyrics.terms(q);
-        if (terms.isEmpty() || q.durationMs <= 0) {
-            // Without a duration nothing here can be proven, and the first result is a guess.
-            return null;
-        }
         long started = android.os.SystemClock.uptimeMillis();
-        Http.Reply songs = ask.get(String.format(KG_SONGS, enc(terms)));
-        String hash = songs.ok() ? hashOf(songs.body, q) : null;
+        // The song URI can carry the recording's own lyric ref ("id,accesskey"). It belongs to
+        // this hash, so the candidate is downloaded directly instead of searching a catalogue
+        // that answers with covers under the same title.
+        if (q.kugouRef != null && !q.kugouRef.isEmpty()) {
+            String[] parts = q.kugouRef.split(",", 2);
+            if (parts.length == 2 && !parts[0].trim().isEmpty() && !parts[1].trim().isEmpty()) {
+                Found direct = file(parts[0].trim(), parts[1].trim(), ask);
+                if (direct != null) {
+                    logFound(direct, started);
+                    return direct;
+                }
+            }
+        }
+        String terms = NcmLyrics.terms(q);
+        // 酷狗歌曲的 URI 自带 32 位 hash：它指向正在播放的录音本身，不需要再按歌名搜一次。
+        String hash = q.kugouHash;
+        if (hash == null || hash.isEmpty()) {
+            if (terms.isEmpty() || q.durationMs <= 0) {
+                // Without a duration nothing here can be proven, and the first result is a guess.
+                return null;
+            }
+            Http.Reply songs = ask.get(String.format(KG_SONGS, enc(terms)));
+            hash = songs.ok() ? hashOf(songs.body, q) : null;
+        }
         Found f = null;
-        if (hash != null) {
+        if (hash != null && !hash.isEmpty()) {
             Http.Reply by = ask.get(String.format(KG_BY_HASH, hash));
             f = by.ok() ? download(by.body, q, true, ask) : null;
         }
-        if (f == null) {
+        if (f == null && !terms.isEmpty() && q.durationMs > 0) {
             // The song search did not place the recording - it is a search, and it answers with
             // covers and remixes like every other one. The lyric service will take a name and a
             // length directly, and its candidates carry their own durations, so the same proof
@@ -255,12 +272,14 @@ public final class WebLyrics {
             Http.Reply by = ask.get(String.format(KG_BY_NAME, q.durationMs, enc(terms)));
             f = by.ok() ? download(by.body, q, false, ask) : null;
         }
-        if (f != null) {
-            Xp.log("[MCWeb] KuGou " + f.id + " -> " + (f.words ? "krc" : "lrc") + " "
-                    + f.body.length() + " chars in "
-                    + (android.os.SystemClock.uptimeMillis() - started) + "ms");
-        }
+        if (f != null) logFound(f, started);
         return f;
+    }
+
+    private static void logFound(Found f, long started) {
+        Xp.log("[MCWeb] KuGou " + f.id + " -> " + (f.words ? "krc" : "lrc") + " "
+                + f.body.length() + " chars in "
+                + (android.os.SystemClock.uptimeMillis() - started) + "ms");
     }
 
     /**

@@ -7,6 +7,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -32,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -65,6 +67,7 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import btm.m.auraplayer.R
+import btm.m.auraplayer.ui.LocalStaticAod
 import btm.m.auraplayer.ui.pressBloom
 import btm.m.auraplayer.ui.tr
 import kotlinx.coroutines.delay
@@ -94,38 +97,41 @@ internal fun MaterialWavyProgressSlider(
     modifier: Modifier = Modifier,
     onChange: (Float) -> Unit,
     onFinished: () -> Unit,
-    enabled: Boolean = true
+    onCancelled: () -> Unit = onFinished,
+    enabled: Boolean = true,
+    buffered: Float = 0f
 ) {
     val onChangeState by rememberUpdatedState(onChange)
     val onFinishedState by rememberUpdatedState(onFinished)
+    val onCancelledState by rememberUpdatedState(onCancelled)
     val valueState by rememberUpdatedState(value.coerceIn(0f, 1f))
     val haptics = LocalHapticFeedback.current
+    val aodStatic = LocalStaticAod.current
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var phase by remember { mutableFloatStateOf(0f) }
-
-    LaunchedEffect(playing, dragging, enabled) {
-        if (!playing || dragging || !enabled) return@LaunchedEffect
-        var lastNanos = 0L
-        while (isActive) {
-            withFrameNanos { nanos ->
-                if (lastNanos != 0L) {
-                    val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    phase = (phase + dt * 4.2f) % (2f * PI.toFloat())
-                }
-                lastNanos = nanos
-            }
+    var phaseFrameAt by remember { mutableLongStateOf(0L) }
+    val waveMotionEnabled = playing && !dragging && enabled && !aodStatic
+    LaunchedEffect(waveMotionEnabled) {
+        if (!waveMotionEnabled) phaseFrameAt = 0L
+    }
+    PlayerFrameEffect(enabled = waveMotionEnabled, fps = PLAYER_FRAME_30_FPS) { nowMs ->
+        val last = phaseFrameAt
+        phaseFrameAt = nowMs
+        if (last != 0L) {
+            val dt = ((nowMs - last) / 1000f).coerceIn(0f, 0.05f)
+            phase = (phase + dt * 4.2f) % (2f * PI.toFloat())
         }
     }
 
     val waveAmplitude by animateDpAsState(
-        targetValue = if (playing && !dragging && enabled) 2.5.dp else 0.dp,
-        animationSpec = expressiveEffectsSpring(),
+        targetValue = if (playing && !dragging && enabled && !aodStatic) 2.5.dp else 0.dp,
+        animationSpec = if (aodStatic) snap() else expressiveEffectsSpring(),
         label = "m3eWaveAmp"
     )
     val thumbHeight by animateDpAsState(
         targetValue = if (dragging) 22.dp else 18.dp,
-        animationSpec = expressiveSpatialSpring(),
+        animationSpec = if (aodStatic) snap() else expressiveSpatialSpring(),
         label = "m3eThumbH"
     )
 
@@ -153,20 +159,25 @@ internal fun MaterialWavyProgressSlider(
                     val down = awaitFirstDown()
                     down.consume()
                     dragging = true
-                    dragFraction = (down.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onChangeState(dragFraction)
-                    var pressed = true
-                    while (pressed) {
-                        val event = awaitPointerEvent()
-                        val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
-                        pointer.consume()
-                        dragFraction = (pointer.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    var released = false
+                    try {
+                        dragFraction = (down.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onChangeState(dragFraction)
-                        pressed = pointer.pressed
+                        var pressed = true
+                        while (pressed) {
+                            val event = awaitPointerEvent()
+                            val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                            pointer.consume()
+                            dragFraction = (pointer.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            onChangeState(dragFraction)
+                            pressed = pointer.pressed
+                            if (!pressed) released = true
+                        }
+                    } finally {
+                        dragging = false
+                        if (released) onFinishedState() else onCancelledState()
                     }
-                    dragging = false
-                    onFinishedState()
                 }
             }
     ) {
@@ -182,6 +193,7 @@ internal fun MaterialWavyProgressSlider(
         val thumbX = minX + (maxX - minX) * displayed
 
         val inactiveStart = (thumbX + thumbW / 2f + gapPx).coerceAtMost(maxX)
+        // 缓冲段：未播放区域里已经缓冲到的部分，用淡主色盖在轨道之上（只覆盖未播放段）。
         if (inactiveStart < maxX - strokePx / 2f) {
             drawLine(
                 color = trackColor,
@@ -190,6 +202,16 @@ internal fun MaterialWavyProgressSlider(
                 strokeWidth = strokePx,
                 cap = StrokeCap.Round
             )
+            val bufferedEnd = (minX + (maxX - minX) * buffered.coerceIn(0f, 1f)).coerceAtMost(maxX)
+            if (bufferedEnd > inactiveStart + strokePx) {
+                drawLine(
+                    color = activeColor.copy(alpha = 0.32f),
+                    start = Offset(inactiveStart, cy),
+                    end = Offset(bufferedEnd, cy),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Round
+                )
+            }
         }
         drawCircle(
             color = activeColor.copy(alpha = 0.72f),
@@ -255,29 +277,30 @@ internal fun MaterialExpressivePlayPauseButton(
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val aodStatic = LocalStaticAod.current
     val pressed by interactionSource.collectIsPressedAsState()
     val containerColor by animateColorAsState(
         targetValue = if (playing) colors.primary else colors.primaryContainer,
-        animationSpec = expressiveEffectsSpring(),
+        animationSpec = if (aodStatic) snap() else expressiveEffectsSpring(),
         label = "m3ePlayContainer"
     )
     val contentColor by animateColorAsState(
         targetValue = if (playing) colors.onPrimary else colors.onPrimaryContainer,
-        animationSpec = expressiveEffectsSpring(),
+        animationSpec = if (aodStatic) snap() else expressiveEffectsSpring(),
         label = "m3ePlayContent"
     )
     val width by animateDpAsState(
         targetValue = if (playing) playingWidth else pausedWidth,
-        animationSpec = expressiveSpatialSpring(),
+        animationSpec = if (aodStatic) snap() else expressiveSpatialSpring(),
         label = "m3ePlayWidth"
     )
     val corner by animateDpAsState(
         targetValue = when {
-            pressed -> 16.dp
+            pressed && !aodStatic -> 16.dp
             playing -> touchHeight / 2f
             else -> 22.dp
         },
-        animationSpec = expressiveSpatialSpring(),
+        animationSpec = if (aodStatic) snap() else expressiveSpatialSpring(),
         label = "m3ePlayCorner"
     )
     Box(
@@ -312,10 +335,11 @@ internal fun MaterialExpressiveTransportButton(
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val aodStatic = LocalStaticAod.current
     val pressed by interactionSource.collectIsPressedAsState()
     val corner by animateDpAsState(
-        targetValue = if (pressed) 14.dp else 22.dp,
-        animationSpec = expressiveSpatialSpring(),
+        targetValue = if (pressed && !aodStatic) 14.dp else 22.dp,
+        animationSpec = if (aodStatic) snap() else expressiveSpatialSpring(),
         label = "m3eTransportCorner"
     )
     Box(
@@ -350,28 +374,29 @@ internal fun MaterialExpressiveBottomButton(
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val aodStatic = LocalStaticAod.current
     val pressed by interactionSource.collectIsPressedAsState()
     val unselectedBg = colors.surfaceContainerHigh.copy(alpha = if (colors.dark) .82f else .94f)
     val selectedBg = if (useTertiary) colors.tertiaryContainer else colors.secondaryContainer
     val selectedFg = if (useTertiary) colors.onTertiaryContainer else colors.onSecondaryContainer
     val containerColor by animateColorAsState(
         targetValue = if (selected) selectedBg else unselectedBg,
-        animationSpec = expressiveEffectsSpring(),
+        animationSpec = if (aodStatic) snap() else expressiveEffectsSpring(),
         label = "m3eBottomBg"
     )
     val contentColor by animateColorAsState(
         targetValue = if (selected) selectedFg else colors.iconInk,
-        animationSpec = expressiveEffectsSpring(),
+        animationSpec = if (aodStatic) snap() else expressiveEffectsSpring(),
         label = "m3eBottomFg"
     )
     val width by animateDpAsState(
         targetValue = if (selected) touchSize + 10.dp else touchSize,
-        animationSpec = expressiveSpatialSpring(),
+        animationSpec = if (aodStatic) snap() else expressiveSpatialSpring(),
         label = "m3eBottomW"
     )
     val corner by animateDpAsState(
-        targetValue = if (pressed) 12.dp else if (selected) 15.dp else touchSize / 2f,
-        animationSpec = expressiveSpatialSpring(),
+        targetValue = if (pressed && !aodStatic) 12.dp else if (selected) 15.dp else touchSize / 2f,
+        animationSpec = if (aodStatic) snap() else expressiveSpatialSpring(),
         label = "m3eBottomCorner"
     )
     Box(
@@ -404,15 +429,16 @@ internal fun MaterialExpressiveMoreButton(
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val aodStatic = LocalStaticAod.current
     val pressed by interactionSource.collectIsPressedAsState()
     val corner by animateDpAsState(
-        targetValue = if (pressed) 11.dp else buttonSize / 2f,
-        animationSpec = expressiveSpatialSpring(),
+        targetValue = if (pressed && !aodStatic) 11.dp else buttonSize / 2f,
+        animationSpec = if (aodStatic) snap() else expressiveSpatialSpring(),
         label = "m3eMoreCorner"
     )
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.9f else 1f,
-        animationSpec = expressiveSpatialSpring(),
+        targetValue = if (pressed && !aodStatic) 0.9f else 1f,
+        animationSpec = if (aodStatic) snap() else expressiveSpatialSpring(),
         label = "m3eMoreScale"
     )
 
@@ -451,24 +477,19 @@ internal fun MaterialExpressiveVolumeSlider(
     val usbStatus by effects.usbStatus.collectAsState()
     val effectsState by effects.state.collectAsState()
     val usbActive = usbStatus is btm.m.auraplayer.audio.usb.UsbExclusiveStatus.Active
-    val manager = remember(context) { context.getSystemService(AudioManager::class.java) }
-    val max = remember(manager) { manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
-    var value by remember {
-        mutableFloatStateOf(manager.getStreamVolume(AudioManager.STREAM_MUSIC) / max.toFloat())
-    }
+    val volumeController = rememberMediaVolumeController()
+    var dragValue by remember { mutableFloatStateOf(volumeController.systemFraction) }
     var dragging by remember { mutableStateOf(false) }
-
-    LaunchedEffect(manager, usbActive) {
-        while (true) {
-            if (!dragging && !usbActive) value = manager.getStreamVolume(AudioManager.STREAM_MUSIC) / max.toFloat()
-            delay(300)
-        }
+    val displayedValue = when {
+        usbActive -> if (dragging) dragValue else effectsState.usbVolume
+        dragging -> dragValue
+        else -> volumeController.systemFraction
     }
-    val displayedValue = if (usbActive) (if (dragging) value else effectsState.usbVolume) else value
-    val sliderEnabled = usbActive || !manager.isVolumeFixed
+    val sliderEnabled = usbActive || !volumeController.isVolumeFixed
     val volumeDownInteraction = remember { MutableInteractionSource() }
     val volumeUpInteraction = remember { MutableInteractionSource() }
 
+    val aodStatic = LocalStaticAod.current
     val badgeBg = colors.surfaceContainerHigh.copy(alpha = if (colors.dark) .80f else .92f)
     val trackBg = colors.surfaceContainerHighest.copy(alpha = if (colors.dark) .55f else .85f)
 
@@ -485,8 +506,8 @@ internal fun MaterialExpressiveVolumeSlider(
                     enabled = sliderEnabled,
                     role = Role.Button,
                 ) {
-                    value = if (usbActive) effects.stepUsbVolume(increase = false, showHud = false)
-                    else stepMediaVolume(manager, max, increase = false)
+                    dragValue = if (usbActive) effects.stepUsbVolume(increase = false, showHud = false)
+                    else volumeController.step(increase = false)
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -508,19 +529,22 @@ internal fun MaterialExpressiveVolumeSlider(
                 modifier = Modifier.fillMaxSize(),
                 onChange = { next ->
                     dragging = true
-                    value = next
+                    dragValue = next
                     if (usbActive) {
                         effects.setUsbVolume(next, showHud = false)
                     } else {
-                        manager.setStreamVolume(AudioManager.STREAM_MUSIC, (next * max).roundToInt(), 0)
+                        volumeController.set(next)
                     }
                 },
-                onFinished = { dragging = false },
+                onFinished = {
+                    dragging = false
+                    if (!usbActive) volumeController.refresh()
+                },
                 enabled = sliderEnabled
             )
             HyperGlowDragOverlay(
                 fraction = displayedValue,
-                active = dragging && sliderEnabled,
+                active = dragging && sliderEnabled && !aodStatic,
                 accentColor = colors.primary,
                 isLightSurface = !colors.dark,
                 modifier = Modifier.matchParentSize(),
@@ -539,8 +563,8 @@ internal fun MaterialExpressiveVolumeSlider(
                     enabled = sliderEnabled,
                     role = Role.Button,
                 ) {
-                    value = if (usbActive) effects.stepUsbVolume(increase = true, showHud = false)
-                    else stepMediaVolume(manager, max, increase = true)
+                    dragValue = if (usbActive) effects.stepUsbVolume(increase = true, showHud = false)
+                    else volumeController.step(increase = true)
                 },
             contentAlignment = Alignment.Center
         ) {

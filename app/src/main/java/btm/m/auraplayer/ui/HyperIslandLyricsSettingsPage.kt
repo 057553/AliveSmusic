@@ -170,7 +170,7 @@ fun HyperIslandLyricsSettingsPage(padding: PaddingValues) {
         else -> tr("island_lyrics_shizuku_not_running", "未检测到 Shizuku（非必需，不授权也会直接尝试投放超级岛歌词）")
     }
 
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),

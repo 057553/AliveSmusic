@@ -13,7 +13,7 @@ enum class GlowProgressStyle { OFF, HYPER, ONE }
 enum class MaterialPlayerBackground { MATERIAL, BLUR, AURORA, AURORA_BLUR }
 enum class PlayerWeather { NONE, SNOW, RAIN }
 enum class CoverAnimation { DEFAULT, CARD, BLUR, COVER, PAGE, STACK, VERTICAL_FLIP, HORIZONTAL_FLIP }
-enum class CoverTheme { SQUARE, COVERFLOW, TILED }
+enum class CoverTheme { SQUARE, COVERFLOW, TILED, VINYL }
 enum class StatusBarHideMode { NEVER, ALWAYS, NOW_PLAYING_ONLY, LANDSCAPE_ONLY }
 enum class LyricCopyMode {
     ASK_EVERY_TIME,
@@ -62,6 +62,11 @@ internal const val PARALLAX_SENSITIVITY_DEFAULT = 1.0f
 internal const val LYRIC_SCALE_MIN_PERCENT = -100f
 internal const val LYRIC_SCALE_MAX_PERCENT = 200f
 internal const val LYRIC_SCALE_DEFAULT_PERCENT = 0f
+internal val IMMERSIVE_REFRESH_RATE_OPTIONS = listOf(120, 90, 60, 40)
+internal const val IMMERSIVE_REFRESH_RATE_DEFAULT_HZ = 60
+
+internal fun clampImmersiveRefreshRate(value: Int): Int =
+    value.takeIf { it in IMMERSIVE_REFRESH_RATE_OPTIONS } ?: IMMERSIVE_REFRESH_RATE_DEFAULT_HZ
 
 internal fun clampParallaxSensitivity(value: Float): Float {
     if (!value.isFinite()) return PARALLAX_SENSITIVITY_DEFAULT
@@ -123,10 +128,20 @@ data class NowPlayingConfig(
     val singleTapPlaysOnlySong: Boolean = false,
     val immersiveLyrics: Boolean = false,
     val immersiveSeconds: Int = 5,
+    /** 歌词双击跳转：关闭时单击歌词直接跳转；开启后需双击歌词才跳转。 */
+    val lyricDoubleTapSeek: Boolean = false,
+    /** 沉浸歌词低功耗：30Hz、降亮度、关闭歌词模糊/发光/逐字与背景模糊、暂停封面/背景动效。关闭后恢复完整动效并使用沉浸歌词刷新率档位。 */
+    val immersiveLowPower: Boolean = true,
+    /** 沉浸歌词完整动效时的刷新率上限，可选 120/90/60/40Hz；低功耗（30Hz）与模拟 AOD（10Hz）不受此项影响。 */
+    val immersiveRefreshRateHz: Int = IMMERSIVE_REFRESH_RATE_DEFAULT_HZ,
+    /** 模拟 AOD：歌词/封面/列表模式静置 15 秒后进入纯黑低亮显示，降低刷新的目标档位，触摸立即退出。 */
+    val simulatedAod: Boolean = false,
     val fullscreenGlass: Boolean = true,
     val materialBackground: MaterialPlayerBackground = MaterialPlayerBackground.MATERIAL,
     val materialColorMix: Int = 50,
     val glowProgress: GlowProgressStyle = GlowProgressStyle.OFF,
+    /** 进度条缓冲段：在播放进度条上叠加半透明色显示已缓存区间。 */
+    val showBufferedProgress: Boolean = true,
     val lyricTheme: LyricTheme = LyricTheme.BLUR,
     val tokyoSceneTime: TokyoSceneTime = TokyoSceneTime.FOLLOW_SYSTEM,
     val tokyoSceneLandmark: TokyoSceneLandmark = TokyoSceneLandmark.CITY_WALK,
@@ -147,10 +162,14 @@ data class NowPlayingConfig(
     val lyricCopyMode: LyricCopyMode = LyricCopyMode.ASK_EVERY_TIME,
     val colorThemes: Map<PlayerTheme, PlayerColorTheme> = emptyMap(),
     val lyricSizeInMoreSheet: Boolean = false,
+    /** 将歌词翻译选项与 Aura Sing 伴奏分离收进「更多」面板，隐藏播放页上的两个悬浮按钮。 */
+    val singAndTranslationInMoreSheet: Boolean = false,
     val preferEmbeddedLyrics: Boolean = true,
     val preferLyricLibrary: Boolean = true,
     /** 蓝牙歌词：把当前歌词行写入媒体会话 TITLE，让蓝牙耳机/车机显示歌词。 */
     val bluetoothLyrics: Boolean = false,
+    /** ColorOS 锁屏逐字歌词：把完整歌词时间轴发布到平台 MediaSession 的 lyricInfo 字段。 */
+    val colorOsLyrics: Boolean = false,
 ) {
     val usesArtworkBackground: Boolean
         get() = theme == PlayerTheme.AURORA_BLUR ||
@@ -204,6 +223,7 @@ class NowPlayingSettings(context: Context) {
             it.copy(
                 blur = it.blur.coerceIn(-64, 96),
                 immersiveSeconds = it.immersiveSeconds.coerceIn(0, 30),
+                immersiveRefreshRateHz = clampImmersiveRefreshRate(it.immersiveRefreshRateHz),
                 materialColorMix = it.materialColorMix.coerceIn(0, 100),
                 tiledSwitchDwellSeconds = ((it.tiledSwitchDwellSeconds.coerceIn(0.1f, 5.0f) * 10f).roundToInt() / 10f),
                 coverflowParallaxSensitivity = clampParallaxSensitivity(it.coverflowParallaxSensitivity),
@@ -234,8 +254,13 @@ internal object NowPlayingCodec {
         put("showAudioInfo", c.showAudioInfo); put("swipeTracks", c.swipeTracks)
         put("singleTapPlaysOnlySong", c.singleTapPlaysOnlySong)
         put("immersiveLyrics", c.immersiveLyrics); put("immersiveSeconds", c.immersiveSeconds)
+        put("lyricDoubleTapSeek", c.lyricDoubleTapSeek)
+        put("immersiveLowPower", c.immersiveLowPower)
+        put("immersiveRefreshRateHz", c.immersiveRefreshRateHz)
+        put("simulatedAod", c.simulatedAod)
         put("fullscreenGlass", c.fullscreenGlass); put("materialBackground", c.materialBackground.name)
         put("materialColorMix", c.materialColorMix); put("glowProgress", c.glowProgress.name)
+        put("showBufferedProgress", c.showBufferedProgress)
         put("lyricTheme", c.lyricTheme.name)
         put("tokyoSceneTime", c.tokyoSceneTime.name)
         put("tokyoSceneLandmark", c.tokyoSceneLandmark.name)
@@ -268,9 +293,11 @@ internal object NowPlayingCodec {
         put("statusBarHideMode", c.statusBarHideMode.name)
         put("lyricCopyMode", c.lyricCopyMode.name)
         put("lyricSizeInMoreSheet", c.lyricSizeInMoreSheet)
+        put("singAndTranslationInMoreSheet", c.singAndTranslationInMoreSheet)
         put("preferEmbeddedLyrics", c.preferEmbeddedLyrics)
         put("preferLyricLibrary", c.preferLyricLibrary)
         put("bluetoothLyrics", c.bluetoothLyrics)
+        put("colorOsLyrics", c.colorOsLyrics)
     }.toString()
     fun decode(raw: String): NowPlayingConfig = runCatching {
         val j = JSONObject(raw); val defaults = NowPlayingConfig()
@@ -299,10 +326,15 @@ internal object NowPlayingCodec {
             singleTapPlaysOnlySong = j.optBoolean("singleTapPlaysOnlySong", defaults.singleTapPlaysOnlySong),
             immersiveLyrics = j.optBoolean("immersiveLyrics", defaults.immersiveLyrics),
             immersiveSeconds = j.optInt("immersiveSeconds", defaults.immersiveSeconds).coerceIn(0, 30),
+            lyricDoubleTapSeek = j.optBoolean("lyricDoubleTapSeek", defaults.lyricDoubleTapSeek),
+            immersiveLowPower = j.optBoolean("immersiveLowPower", defaults.immersiveLowPower),
+            immersiveRefreshRateHz = clampImmersiveRefreshRate(j.optInt("immersiveRefreshRateHz", defaults.immersiveRefreshRateHz)),
+            simulatedAod = j.optBoolean("simulatedAod", j.optBoolean("simulatedAodInImmersive", defaults.simulatedAod)),
             fullscreenGlass = j.optBoolean("fullscreenGlass", defaults.fullscreenGlass),
             materialBackground = MaterialPlayerBackground.entries.firstOrNull { it.name == j.optString("materialBackground") } ?: defaults.materialBackground,
             materialColorMix = j.optInt("materialColorMix", defaults.materialColorMix).coerceIn(0, 100),
             glowProgress = GlowProgressStyle.entries.firstOrNull { it.name == j.optString("glowProgress") } ?: defaults.glowProgress,
+            showBufferedProgress = j.optBoolean("showBufferedProgress", defaults.showBufferedProgress),
             lyricTheme = LyricTheme.entries.firstOrNull { it.name == j.optString("lyricTheme") } ?: defaults.lyricTheme,
             tokyoSceneTime = TokyoSceneTime.entries.firstOrNull { it.name == j.optString("tokyoSceneTime") } ?: defaults.tokyoSceneTime,
             tokyoSceneLandmark = TokyoSceneLandmark.entries.firstOrNull { it.name == j.optString("tokyoSceneLandmark") } ?: defaults.tokyoSceneLandmark,
@@ -329,7 +361,11 @@ internal object NowPlayingCodec {
             appleMusicArtistArtwork = j.optBoolean("appleMusicArtistArtwork", defaults.appleMusicArtistArtwork),
             artistAnimatedCover = j.optBoolean("artistAnimatedCover", defaults.artistAnimatedCover),
             artistWordmarkLogo = j.optBoolean("artistWordmarkLogo", defaults.artistWordmarkLogo),
-            coverTheme = CoverTheme.entries.firstOrNull { it.name == j.optString("coverTheme") } ?: defaults.coverTheme,
+            coverTheme = run {
+                val parsed = CoverTheme.entries.firstOrNull { it.name == j.optString("coverTheme") } ?: defaults.coverTheme
+                // 旧版独立「黑胶封面旋转」开关迁移为封面主题里的「黑胶」选项。
+                if (j.optBoolean("vinylSpin", false) && parsed == CoverTheme.SQUARE) CoverTheme.VINYL else parsed
+            },
             tiledSwitchDwellSeconds = ((j.optDouble("tiledSwitchDwellSeconds", defaults.tiledSwitchDwellSeconds.toDouble()).toFloat().coerceIn(0.1f, 5.0f) * 10f).roundToInt() / 10f),
             coverflowParallax = j.optBoolean("coverflowParallax", defaults.coverflowParallax),
             coverflowParallaxSensitivity = j.optDouble(
@@ -355,9 +391,11 @@ internal object NowPlayingCodec {
             lyricCopyMode = LyricCopyMode.entries.firstOrNull { it.name == j.optString("lyricCopyMode") }
                 ?: defaults.lyricCopyMode,
             lyricSizeInMoreSheet = j.optBoolean("lyricSizeInMoreSheet", defaults.lyricSizeInMoreSheet),
+            singAndTranslationInMoreSheet = j.optBoolean("singAndTranslationInMoreSheet", defaults.singAndTranslationInMoreSheet),
             preferEmbeddedLyrics = j.optBoolean("preferEmbeddedLyrics", defaults.preferEmbeddedLyrics),
             preferLyricLibrary = j.optBoolean("preferLyricLibrary", defaults.preferLyricLibrary),
             bluetoothLyrics = j.optBoolean("bluetoothLyrics", defaults.bluetoothLyrics),
+            colorOsLyrics = j.optBoolean("colorOsLyrics", defaults.colorOsLyrics),
         )
     }.getOrDefault(NowPlayingConfig())
 }

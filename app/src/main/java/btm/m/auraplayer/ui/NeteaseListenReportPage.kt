@@ -170,7 +170,7 @@ internal fun NeteaseListenReportPage(
     }
 
     if (user == null) {
-        LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             item("login_prompt") {
                 SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
                     Preference(
@@ -236,7 +236,7 @@ internal fun NeteaseListenReportPage(
                     }
                 }
 
-                LazyColumn(
+                WheelLazyColumn(
                     modifier = pageContentModifier(),
                     contentPadding = padding,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -251,7 +251,7 @@ internal fun NeteaseListenReportPage(
                                 subtitle = tr("listening_report_loading", "正在汇总网易云官方与 AliveSmusic 收听记录"),
                             )
                         }
-                        return@LazyColumn
+                        return@WheelLazyColumn
                     }
                     if (report == null || report.isEmpty) {
                         item("empty") {
@@ -270,7 +270,7 @@ internal fun NeteaseListenReportPage(
                                 auraSyncedCount = report?.auraSyncedCount ?: 0,
                             )
                         }
-                        return@LazyColumn
+                        return@WheelLazyColumn
                     }
 
                     item("hero") {

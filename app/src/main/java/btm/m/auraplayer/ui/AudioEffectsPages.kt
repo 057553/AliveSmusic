@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import btm.m.auraplayer.AuraApplication
 import btm.m.auraplayer.AuraViewModel
+import btm.m.auraplayer.auramix.AuraMixDiag
 import btm.m.auraplayer.audio.*
 import btm.m.auraplayer.audio.usb.UsbAudioDevice
 import btm.m.auraplayer.audio.usb.UsbExclusiveStatus
@@ -210,7 +211,7 @@ internal fun presetSummary(p: DspPreset): String = when (p.id) {
         })
 }
 
-@Composable fun AudioEffectsPage(padding: PaddingValues, isActive: Boolean, open: (String) -> Unit) {
+@Composable fun AudioEffectsPage(model: AuraViewModel, padding: PaddingValues, isActive: Boolean, open: (String) -> Unit) {
     val context = LocalContext.current
     val store = (context.applicationContext as AuraApplication).effects
     val state by store.state.collectAsState()
@@ -240,35 +241,35 @@ internal fun presetSummary(p: DspPreset): String = when (p.id) {
         refreshTexts = listOf(tr("pull_to_refresh", "下拉刷新"), tr("release_to_refresh", "松开刷新"),
             tr("refreshing", "正在刷新…"), tr("refresh_completed", "刷新完成")),
     ) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    WheelLazyColumn(Modifier.fillMaxSize(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             EffectsCard { AudioOutputPreview(store.outputWaveform, isActive) }
         }
         item {
+            val song = model.current
+            val matchedPresetName = if (state.autoGenreEq && !state.draftDirty && song != null) {
+                GenreEqPreset.match(song.title, song.artist)?.let { id -> state.presets.firstOrNull { it.id == id }?.let(::presetName) }
+            } else null
+            val autoGenreSummary = when {
+                !state.autoGenreEq -> tr("audio_auto_genre_eq_summary", "切歌时按歌名/歌手关键词识别曲风，自动切换到对应预设；手动选预设或编辑自定义会退出自动匹配")
+                state.draftDirty -> tr("audio_auto_genre_eq_on_draft", "已开启 · 有未保存的自定义草稿，保存或放弃后切歌才会自动匹配")
+                song == null -> tr("audio_auto_genre_eq_on_idle", "已开启 · 播放歌曲时自动匹配曲风")
+                matchedPresetName != null -> tr("audio_auto_genre_eq_on_hit", "已开启 · 当前匹配「%s」，切歌时自动切换").format(matchedPresetName)
+                else -> tr("audio_auto_genre_eq_on_miss", "已开启 · 当前曲目未命中关键词，沿用当前预设")
+            }
             Group(tr("effect_presets", "音效预设")) {
+                SwitchPreference(
+                    title = tr("audio_auto_genre_eq", "曲风自动匹配"),
+                    summary = autoGenreSummary,
+                    checked = state.autoGenreEq,
+                ) { enabled ->
+                    store.audio(autoGenreEq = enabled)
+                    if (enabled) model.current?.let { current -> store.applyAutoGenrePreset(current.title, current.artist) }
+                }
                 featuredIds.mapNotNull { id -> state.presets.firstOrNull { it.id == id } }.forEach { p ->
                     key(p.id) { PresetRow(p, state.selected == p.id) { store.select(p.id) } }
                 }
-                Preference(tr("preset_library", "预设库")) { open("effect_library") }
-            }
-        }
-        item {
-            Group(tr("sound_style", "声音风格")) {
-                val isSmart = state.selected == BuiltInPresets.SMART_ID
-                Preference(tr("custom", "自定义"), if (isSmart) tr("smart_custom_disabled", "智能调音模式下已禁用自定义参数") else tr("preset_custom_summary", "实时调整均衡、动态与空间参数")) { open("effect_custom") }
-                GlassDropdownPreference(tr("overall_sound_style", "声音整体风格"),
-                    listOf(tr("style_classic", "经典"), tr("style_balanced", "均衡"), tr("style_original", "原声")), state.style.ordinal,
-                    backdrop = LocalToolbarBackdrop.current) { store.style(SoundStyle.entries[it]) }
-                Preference(tr("system_equalizer", "系统均衡器"), tr("system_equalizer_summary", "打开系统提供的音频效果面板")) {
-                    val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL)
-                        .putExtra(AudioEffect.EXTRA_AUDIO_SESSION, store.audioSessionId)
-                        .putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
-                        .putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
-                    val message = if (store.audioSessionId <= 0) tr("equalizer_play_first", "请先播放一首歌曲") else {
-                        if (runCatching { context.startActivity(intent) }.isSuccess) null else tr("equalizer_unavailable", "此设备未提供系统均衡器")
-                    }
-                    if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                }
+                Preference(tr("preset_library", "预设库与调音")) { open("effect_library") }
             }
         }
         item { Text(tr("effects_hint", "预设是声音风格建议，并非音乐类型的固定频响。原声本真不受整体风格影响；其他预设会自动预留增益余量。"), style = MiuixTheme.textStyles.body2, modifier = Modifier.padding(horizontal = 12.dp)) }
@@ -277,7 +278,8 @@ internal fun presetSummary(p: DspPreset): String = when (p.id) {
 }
 
 @Composable fun PresetLibraryPage(padding: PaddingValues, selectedTab: Int, open: (String) -> Unit) {
-    val store = (LocalContext.current.applicationContext as AuraApplication).effects
+    val context = LocalContext.current
+    val store = (context.applicationContext as AuraApplication).effects
     val state by store.state.collectAsState()
     var transfer by remember { mutableStateOf("") }
     var actionPreset by remember { mutableStateOf<DspPreset?>(null) }
@@ -286,7 +288,7 @@ internal fun presetSummary(p: DspPreset): String = when (p.id) {
     var deleting by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf(false) }
     var resetting by remember { mutableStateOf(false) }
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             val canExportCurrent = state.current.id != BuiltInPresets.SMART_ID
             EffectsCard {
@@ -315,6 +317,25 @@ internal fun presetSummary(p: DspPreset): String = when (p.id) {
         }
         if (selectedTab == 1 && state.draftDirty) item {
             EffectsCard { Preference(tr("unsaved_preset", "未保存的预设")) { draft = true } }
+        }
+        item {
+            Group(tr("sound_tuning", "调音")) {
+                val isSmart = state.selected == BuiltInPresets.SMART_ID
+                Preference(tr("custom", "自定义"), if (isSmart) tr("smart_custom_disabled", "智能调音模式下已禁用自定义参数") else tr("preset_custom_summary", "实时调整均衡、动态与空间参数")) { open("effect_custom") }
+                GlassDropdownPreference(tr("overall_sound_style", "声音整体风格"),
+                    listOf(tr("style_classic", "经典"), tr("style_balanced", "均衡"), tr("style_original", "原声")), state.style.ordinal,
+                    backdrop = LocalToolbarBackdrop.current) { store.style(SoundStyle.entries[it]) }
+                Preference(tr("system_equalizer", "系统均衡器"), tr("system_equalizer_summary", "打开系统提供的音频效果面板")) {
+                    val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL)
+                        .putExtra(AudioEffect.EXTRA_AUDIO_SESSION, store.audioSessionId)
+                        .putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+                        .putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                    val message = if (store.audioSessionId <= 0) tr("equalizer_play_first", "请先播放一首歌曲") else {
+                        if (runCatching { context.startActivity(intent) }.isSuccess) null else tr("equalizer_unavailable", "此设备未提供系统均衡器")
+                    }
+                    if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
     val selectedAction = actionPreset
@@ -483,7 +504,7 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
     val headroom = remember(c) { DspResponseMath.headroomBreakdown(c) }
     var saving by remember { mutableStateOf(false) }
     fun change(block: (DspConfig) -> DspConfig) { if (customEnabled) store.custom(block(store.state.value.editableConfig)) }
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             EffectsCard {
                 Preference(
@@ -557,9 +578,6 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
         context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
-    LaunchedEffect(state.fade) {
-        app.auraMix.update { current -> current.copy(enabled = state.fade, mode = if (current.autoCalculate) btm.m.auraplayer.auramix.AuraMixMode.SMART else btm.m.auraplayer.auramix.AuraMixMode.TRADITIONAL) }
-    }
     val transition = updateTransition(state.fade, label = "audio-fade-setting")
     val blur by transition.animateFloat(transitionSpec = { tween(220) }, label = "blur") { if (it) 0f else 8f }
     val usbTransition = updateTransition(state.usbExclusive, label = "audio-usb-exclusive-setting")
@@ -589,7 +607,7 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
             else -> null
         }
     }
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         state = listState,
         contentPadding = padding,
@@ -598,22 +616,146 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
         item { EffectsCard {
             SwitchPreference(tr("audio_fade", "音频淡入淡出"), tr("audio_fade_summary", "播放与暂停时平滑调整音量"), state.fade) {
                 store.audio(fade = it)
-                app.auraMix.update { current -> current.copy(enabled = it, mode = if (current.autoCalculate) btm.m.auraplayer.auramix.AuraMixMode.SMART else btm.m.auraplayer.auramix.AuraMixMode.TRADITIONAL) }
             }
             transition.AnimatedVisibility(visible = { it }, enter = fadeIn(tween(220)) + expandVertically(tween(220)), exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
-                Column {
-                    SwitchPreference(tr("aura_mix_auto", "自动计算衔接时长"), tr("aura_mix_auto_summary", "根据歌曲开头、结尾和音量包络自动决定淡化方式"), auraMix.autoCalculate) {
-                        app.auraMix.update { current -> current.copy(enabled = state.fade, autoCalculate = it, mode = if (it) btm.m.auraplayer.auramix.AuraMixMode.SMART else btm.m.auraplayer.auramix.AuraMixMode.TRADITIONAL) }
+                Box(Modifier.blur(blur.dp)) {
+                    SliderPreference(tr("audio_fade_duration", "播放/暂停淡入淡出时长"), state.fadeMs.toFloat(), 100f..3000f, "${state.fadeMs} ms", steps = 28, defaultValue = 600f) { value ->
+                        store.audio(ms = value.roundToInt())
                     }
-                    AnimatedVisibility(visible = !auraMix.autoCalculate, enter = fadeIn(tween(220)) + expandVertically(tween(220)), exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
-                        Box(Modifier.blur(blur.dp)) {
-                            SliderPreference(tr("audio_fade_duration", "音频淡入淡出时长"), state.fadeMs.toFloat(), 100f..3000f, "${state.fadeMs} ms", steps = 28, defaultValue = 600f) { value ->
-                                store.audio(ms = value.roundToInt())
-                                app.auraMix.update { current -> current.copy(durationMs = value.toLong(), enabled = state.fade) }
+                }
+            }
+            SwitchPreference(
+                tr("aura_mix_transition", "歌曲自然衔接"),
+                tr("aura_mix_transition_summary", "切歌时尾部淡出、下一首淡入；本地曲目自动避开静音并按节拍对齐"),
+                auraMix.enabled,
+            ) {
+                app.auraMix.update { current -> current.copy(enabled = it) }
+            }
+            AnimatedVisibility(visible = auraMix.enabled, enter = fadeIn(tween(220)) + expandVertically(tween(220)), exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
+                Column {
+                    SwitchPreference(
+                        tr("aura_mix_auto", "自动计算衔接时长"),
+                        tr("aura_mix_auto_summary", "根据歌曲开头、结尾、静音边界和节拍自动决定衔接；重叠混音选“自适应”时优先识别人声收尾，用尾奏与下一首前奏编排一段随节拍推进的过渡桥段"),
+                        auraMix.autoCalculate,
+                    ) {
+                        app.auraMix.update { current ->
+                            current.copy(
+                                autoCalculate = it,
+                                mode = if (it) btm.m.auraplayer.auramix.AuraMixMode.SMART else btm.m.auraplayer.auramix.AuraMixMode.TRADITIONAL,
+                            )
+                        }
+                    }
+                    AnimatedVisibility(visible = !auraMix.autoCalculate && !auraMix.overlapMix, enter = fadeIn(tween(220)) + expandVertically(tween(220)), exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
+                        SliderPreference(
+                            tr("aura_mix_duration", "固定衔接淡化时长"),
+                            auraMix.durationMs.toFloat(),
+                            120f..3000f,
+                            "${auraMix.durationMs} ms",
+                            steps = 28,
+                            defaultValue = 600f,
+                        ) { value ->
+                            app.auraMix.update { current -> current.copy(durationMs = value.toLong()) }
+                        }
+                    }
+                    SwitchPreference(
+                        tr("aura_mix_overlap", "重叠混音过渡"),
+                        tr("aura_mix_overlap_summary", "“自适应”会等人声收尾后先让上一首尾奏自然走一小段，再用尾奏与下一首人声前的前奏按节拍编排一段过渡（滤波交接 + 节拍律动），在下一首第一句人声前留出呼吸余量并无缝交给预对齐的播放器；可按紧凑/标准/舒展选择过渡长度，未检出明确人声边界时自动回退尾声/节拍自适应"),
+                        auraMix.overlapMix,
+                    ) {
+                        app.auraMix.update { current -> current.copy(overlapMix = it) }
+                    }
+                    AnimatedVisibility(visible = auraMix.overlapMix, enter = fadeIn(tween(220)) + expandVertically(tween(220)), exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
+                        Column {
+                            val overlapPresets = listOf(4_000L, 5_000L, 8_000L, 12_000L)
+                            val overlapIsPreset = auraMix.overlapDurationMs in overlapPresets
+                            var overlapCustomMode by remember { mutableStateOf(!overlapIsPreset) }
+                            val overlapOptions = listOf(
+                                tr("aura_mix_overlap_adaptive", "自适应（人声编曲）"),
+                                tr("aura_mix_overlap_4s", "4 秒 · 轻快"),
+                                tr("aura_mix_overlap_5s", "5 秒 · 标准（推荐）"),
+                                tr("aura_mix_overlap_8s", "8 秒 · 舒缓"),
+                                tr("aura_mix_overlap_12s", "12 秒 · 沉浸"),
+                                tr("aura_mix_overlap_custom", "自定义…"),
+                            )
+                            val selectedOverlapIndex = when {
+                                auraMix.adaptiveDuration -> 0
+                                overlapCustomMode || !overlapIsPreset -> overlapPresets.size + 1
+                                else -> 1 + overlapPresets.indexOf(auraMix.overlapDurationMs)
+                            }
+                            GlassDropdownPreference(
+                                title = tr("aura_mix_overlap_duration", "过渡时长"),
+                                items = overlapOptions,
+                                selectedIndex = selectedOverlapIndex,
+                                backdrop = LocalToolbarBackdrop.current,
+                            ) { index ->
+                                when {
+                                    index == 0 -> {
+                                        overlapCustomMode = false
+                                        app.auraMix.update { current -> current.copy(adaptiveDuration = true) }
+                                    }
+                                    index <= overlapPresets.size -> {
+                                        overlapCustomMode = false
+                                        app.auraMix.update { current ->
+                                            current.copy(adaptiveDuration = false, overlapDurationMs = overlapPresets[index - 1])
+                                        }
+                                    }
+                                    else -> {
+                                        overlapCustomMode = true
+                                        app.auraMix.update { current -> current.copy(adaptiveDuration = false) }
+                                    }
+                                }
+                            }
+                            AnimatedVisibility(
+                                visible = auraMix.adaptiveDuration,
+                                enter = fadeIn(tween(220)) + expandVertically(tween(220)),
+                                exit = fadeOut(tween(220)) + shrinkVertically(tween(220)),
+                            ) {
+                                val tierOptions = listOf(
+                                    tr("aura_mix_tier_compact", "紧凑 · 约 5–10 秒"),
+                                    tr("aura_mix_tier_balanced", "标准 · 约 7–14 秒"),
+                                    tr("aura_mix_tier_long", "舒展 · 约 10–18 秒（推荐）"),
+                                )
+                                GlassDropdownPreference(
+                                    title = tr("aura_mix_adaptive_tier", "自适应档位"),
+                                    items = tierOptions,
+                                    selectedIndex = when (auraMix.adaptiveTier) {
+                                        btm.m.auraplayer.auramix.AuraMixAdaptiveTier.COMPACT -> 0
+                                        btm.m.auraplayer.auramix.AuraMixAdaptiveTier.BALANCED -> 1
+                                        btm.m.auraplayer.auramix.AuraMixAdaptiveTier.LONG -> 2
+                                    },
+                                    backdrop = LocalToolbarBackdrop.current,
+                                ) { index ->
+                                    val tier = when (index) {
+                                        0 -> btm.m.auraplayer.auramix.AuraMixAdaptiveTier.COMPACT
+                                        1 -> btm.m.auraplayer.auramix.AuraMixAdaptiveTier.BALANCED
+                                        else -> btm.m.auraplayer.auramix.AuraMixAdaptiveTier.LONG
+                                    }
+                                    app.auraMix.update { current -> current.copy(adaptiveTier = tier) }
+                                }
+                            }
+                            AnimatedVisibility(visible = !auraMix.adaptiveDuration && (overlapCustomMode || !overlapIsPreset), enter = fadeIn(tween(220)) + expandVertically(tween(220)), exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
+                                SliderPreference(
+                                    tr("aura_mix_overlap_custom_duration", "自定义衔接时长"),
+                                    auraMix.overlapDurationMs / 1000f,
+                                    3f..12f,
+                                    String.format(Locale.US, "%.1f 秒", auraMix.overlapDurationMs / 1000f),
+                                    steps = 17,
+                                    defaultValue = 5f,
+                                ) { value ->
+                                    val roundedMs = (value * 2f).roundToInt() * 500L
+                                    app.auraMix.update { current -> current.copy(overlapDurationMs = roundedMs) }
+                                }
                             }
                         }
                     }
                 }
+            }
+            SwitchPreference(
+                tr("aura_mix_loudness", "歌曲响度统一"),
+                tr("aura_mix_loudness_summary", "自动平衡不同歌曲的响度，避免切歌时音量忽大忽小；不改变系统音量"),
+                auraMix.loudnessMatch,
+            ) {
+                app.auraMix.update { current -> current.copy(loudnessMatch = it) }
             }
             SwitchPreference(tr("audio_always_play", "始终播放"), tr("audio_always_play_summary", "当有其他内容播放时，在后台保持播放"), state.alwaysPlay) { store.audio(always = it) }
             SwitchPreference(
@@ -656,11 +798,6 @@ private fun decimal(v: Double) = String.format(Locale.ROOT, "%.1f", v)
                     }
                 }
             }
-            SwitchPreference(
-                title = tr("audio_native_previous", "原生上一首逻辑"),
-                summary = tr("audio_native_previous_summary", "播放超过 3 秒时点击上一首回到歌曲开头，否则切换至上一首"),
-                checked = state.nativePreviousBehavior,
-            ) { store.audio(nativePrevious = it) }
             SettingsHighlightItem("audio_usb_exclusive") {
                 SwitchPreference(
                     title = tr("audio_usb_exclusive", "USB 独占输出"),

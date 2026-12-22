@@ -70,40 +70,45 @@ internal fun Modifier.aliveOptics(
         press.animateTo(if (pressed) 1f else 0f, aliveSpring(0.18f, 0.20f))
     }
 
+    val glowPaint = remember(glowWidthPx) {
+        android.graphics.Paint().apply {
+            color = android.graphics.Color.WHITE
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = glowWidthPx * 2f
+            isAntiAlias = true
+            maskFilter = BlurMaskFilter(glowWidthPx * 0.7f, BlurMaskFilter.Blur.NORMAL)
+        }
+    }
+    val opticsPath = remember { Path() }
+
     return this
         .pointerInput(rubberBand, maxStretchPx) {
-            if (!rubberBand) return@pointerInput
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val anchor = down.position.x
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    if (!change.pressed) break
-                    stretch = ((change.position.x - anchor) * 0.45f).coerceIn(-maxStretchPx, maxStretchPx)
-                }
-                // 松手回弹：bounce 0.24 会轻微过冲，就是橡皮筋的手感。
-                scope.launch {
-                    animate(
-                        initialValue = stretch,
-                        targetValue = 0f,
-                        animationSpec = aliveSpring(0.46f, 0.24f),
-                    ) { value, _ -> stretch = value }
-                }
-            }
-        }
-        .pointerInput(Unit) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 pressPosition = down.position
                 pressed = true
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     pressPosition = change.position
+                    if (rubberBand) {
+                        stretch = ((change.position.x - anchor) * 0.45f)
+                            .coerceIn(-maxStretchPx, maxStretchPx)
+                    }
                     if (!change.pressed) break
                 }
                 pressed = false
+                if (rubberBand) {
+                    // 松手回弹：bounce 0.24 会轻微过冲，就是橡皮筋的手感。
+                    scope.launch {
+                        animate(
+                            initialValue = stretch,
+                            targetValue = 0f,
+                            animationSpec = aliveSpring(0.46f, 0.24f),
+                        ) { value, _ -> stretch = value }
+                    }
+                }
             }
         }
         .graphicsLayer {
@@ -117,22 +122,16 @@ internal fun Modifier.aliveOptics(
         .drawWithContent {
             drawContent()
             val corner = CornerRadius(radiusPx, radiusPx)
-            val path = Path().apply { addRoundRect(RoundRect(0f, 0f, size.width, size.height, corner)) }
-            clipPath(path) {
+            opticsPath.rewind()
+            opticsPath.addRoundRect(RoundRect(0f, 0f, size.width, size.height, corner))
+            clipPath(opticsPath) {
                 val pressedAmount = press.value
                 val base = material.glowAlpha +
                     (material.glowPressedAlpha - material.glowAlpha) * pressedAmount
                 // 浅色玻璃本身就是白的，白内晕要更高的比例才读得出来。
                 val glowAlpha = (base * if (dark) 1.2f else 1.6f).coerceIn(0f, 0.55f)
+                glowPaint.alpha = (glowAlpha * 255f).toInt().coerceIn(0, 255)
                 drawIntoCanvas { canvas ->
-                    val paint = android.graphics.Paint().apply {
-                        color = android.graphics.Color.WHITE
-                        alpha = (glowAlpha * 255f).toInt().coerceIn(0, 255)
-                        style = android.graphics.Paint.Style.STROKE
-                        strokeWidth = glowWidthPx * 2f
-                        isAntiAlias = true
-                        maskFilter = BlurMaskFilter(glowWidthPx * 0.7f, BlurMaskFilter.Blur.NORMAL)
-                    }
                     canvas.nativeCanvas.drawRoundRect(
                         0f,
                         0f,
@@ -140,7 +139,7 @@ internal fun Modifier.aliveOptics(
                         size.height,
                         radiusPx,
                         radiusPx,
-                        paint,
+                        glowPaint,
                     )
                 }
                 // 内缘高光：一根贴边的细白线，把材质边界定住。

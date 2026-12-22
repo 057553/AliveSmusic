@@ -34,7 +34,7 @@ data class RearScreenConfig(
     val theme: PlayerTheme = PlayerTheme.AURORA,
     val colorMode: RearColorMode = RearColorMode.SYSTEM,
     val amoledBlack: Boolean = false,
-    val restartSubscreenBeforeCast: Boolean = true,
+    val restartSubscreenBeforeCast: Boolean = false,
     val showVolume: Boolean = true,
     val swipeTracks: Boolean = true,
     val keepLyricsAwake: Boolean = false,

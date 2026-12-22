@@ -22,7 +22,8 @@ class SearchAppearanceSettingsTest {
                 fullScreenDarkenPercent = 47,
             )
 
-            assertEquals(config, AuraSettings.decodeSearchSettingsConfig(AuraSettings.encodeSearchSettingsConfig(config)))
+            val expected = config.copy(material = SearchMaterial.FOLLOW_GLOBAL).normalized()
+            assertEquals(expected, AuraSettings.decodeSearchSettingsConfig(AuraSettings.encodeSearchSettingsConfig(config)))
         }
     }
 

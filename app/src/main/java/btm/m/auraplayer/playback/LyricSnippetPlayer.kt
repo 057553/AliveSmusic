@@ -78,6 +78,14 @@ internal class LyricSnippetPlayer(
                     ?: PlaybackPreferences(appContext).defaultQualityFor(isQq = true).level
                 val resolvedUrl = app.qq.resolveBlocking(mid, level)
                 spec.withUri(Uri.parse(resolvedUrl))
+            } else if (spec.uri.scheme == "aura" && spec.uri.host == "kugou") {
+                val hash = spec.uri.lastPathSegment ?: throw java.io.IOException("INVALID_SONG")
+                val albumAudioId = spec.uri.getQueryParameter("albumAudioId").orEmpty()
+                val level = spec.uri.getQueryParameter("quality")
+                    ?: PlaybackPreferences(appContext).defaultQualityForProvider(btm.m.auraplayer.data.PROVIDER_KUGOU).level
+                val stream = app.kugou.songUrlBlocking(hash, albumAudioId, level)
+                    ?: throw java.io.IOException("KUGOU_NO_URL")
+                spec.withUri(Uri.parse(stream.url))
             } else spec
         }
         val cacheSource = CacheDataSource.Factory()
@@ -89,20 +97,33 @@ internal class LyricSnippetPlayer(
             if (uri.scheme == "aura") {
                 val host = uri.host.orEmpty()
                 val trackId = uri.lastPathSegment
-                if (trackId != null && (host == "netease" || host == "qqmusic")) {
+                if (trackId != null && (host == "netease" || host == "qqmusic" || host == "kugou")) {
                     val prefs = PlaybackPreferences(appContext)
-                    val requestedLevel = uri.getQueryParameter("quality")
-                        ?: prefs.defaultQualityFor(host == "qqmusic").level
+                    val requestedLevel = uri.getQueryParameter("quality") ?: prefs.defaultQualityForProvider(
+                        when (host) {
+                            "qqmusic" -> btm.m.auraplayer.data.PROVIDER_QQ
+                            "kugou" -> btm.m.auraplayer.data.PROVIDER_KUGOU
+                            else -> ""
+                        },
+                    ).level
                     val requestedQuality = StreamQuality.entries.firstOrNull { it.level == requestedLevel }
                         ?: StreamQuality.STANDARD
                     val metered = NetworkTrafficPolicy.isMetered(appContext)
                     val targetQuality = prefs.effectiveQuality(requestedQuality, metered)
-                    val scope = if (host == "netease") app.neteaseAudioCacheScope() else app.qqAudioCacheScope()
+                    val scope = when (host) {
+                        "netease" -> app.neteaseAudioCacheScope()
+                        "qqmusic" -> app.qqAudioCacheScope()
+                        else -> app.kugouAudioCacheScope()
+                    }
                     val effectiveLevel = targetQuality.level
                     val key = playbackAudioCacheKey(host, trackId, effectiveLevel, scope)
-                    val effectiveUri = uri.buildUpon().clearQuery()
-                        .appendQueryParameter("quality", effectiveLevel)
-                        .build()
+                    val uriBuilder = uri.buildUpon().clearQuery().appendQueryParameter("quality", effectiveLevel)
+                    if (host == "kugou") {
+                        uri.getQueryParameter("albumAudioId")?.takeIf(String::isNotBlank)?.let {
+                            uriBuilder.appendQueryParameter("albumAudioId", it)
+                        }
+                    }
+                    val effectiveUri = uriBuilder.build()
                     if (key != null) {
                         spec.buildUpon().setUri(effectiveUri).setKey(key)
                             .setFlags(playbackAudioCacheFlags(spec.flags)).build()
@@ -179,6 +200,8 @@ internal class LyricSnippetPlayer(
             it.removeListener(listener)
             it.release()
         }
+        // 与主播放器共用 media3 静态待释放计数：片段播放器释放后同样要复位，否则它也会毒化主播放器。
+        btm.m.auraplayer.audio.Media3SinkReleaseGuard.heal()
         player = null
         activeBookmarkId = null
         isPlaying = false

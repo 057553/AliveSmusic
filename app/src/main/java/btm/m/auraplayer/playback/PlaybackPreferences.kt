@@ -73,6 +73,14 @@ class PlaybackPreferences(context: Context) {
     var autoSkipToast: Boolean
         get() = prefs.getBoolean("auto_skip_toast", true)
         set(value) { prefs.edit().putBoolean("auto_skip_toast", value).apply() }
+    /** 「上一首」在播放超过 3 秒时先回到当前曲开头；关闭后始终切到上一首。 */
+    var previousRestartsCurrent: Boolean
+        get() = prefs.getBoolean("previous_restarts_current", true)
+        set(value) { prefs.edit().putBoolean("previous_restarts_current", value).apply() }
+    /** 智能换源：云端曲目播放失败并重试仍失败时，自动搜索其他音源并原位切换。 */
+    var smartSourceSwitch: Boolean
+        get() = prefs.getBoolean("smart_source_switch", true)
+        set(value) { prefs.edit().putBoolean("smart_source_switch", value).apply() }
     /** 长音频（>=10 分钟）切走后再回来时恢复上次进度；短歌不受影响。 */
     var resumeLongTracks: Boolean
         get() = prefs.getBoolean("resume_long_tracks", true)

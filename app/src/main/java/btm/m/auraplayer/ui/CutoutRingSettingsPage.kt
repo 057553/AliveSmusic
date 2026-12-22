@@ -108,7 +108,7 @@ fun CutoutRingSettingsPage(padding: PaddingValues) {
         tr("cutout_ring_direction_ccw", "逆时针"),
     )
 
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),

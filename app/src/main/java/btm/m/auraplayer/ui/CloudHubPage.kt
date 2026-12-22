@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -90,6 +91,7 @@ internal fun CloudHubPage(
     openKugouPurchased: () -> Unit,
     openKugouCharts: () -> Unit,
     openLyricBookmarks: () -> Unit,
+    openPage: (String) -> Unit = {},
     favoritesOnly: Boolean = false,
 ) {
     val user = model.account
@@ -106,6 +108,8 @@ internal fun CloudHubPage(
     val showQq = !settings.kugouOnly && source != "netease" && source != "kugou"
     val showKugou = settings.kugouOnly || (source != "netease" && source != "qq")
     val pullToRefreshState = rememberPullToRefreshState()
+    val favoritesListState = rememberLazyListState()
+    val favoritesScrolling = remember { { favoritesListState.isScrollInProgress } }
     var isRefreshing by remember { mutableStateOf(false) }
 
     LaunchedEffect(isRefreshing) {
@@ -204,7 +208,7 @@ internal fun CloudHubPage(
             tr("refresh_completed", "刷新完成"),
         ),
     ) {
-        LazyColumn(pageContentModifier(), contentPadding = verticalPadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        WheelLazyColumn(pageContentModifier(), state = favoritesListState, contentPadding = verticalPadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             if (favoritesOnly) {
                 item("unified_favorites") {
                     UnifiedFavoritesContent(
@@ -212,6 +216,8 @@ internal fun CloudHubPage(
                         source = source,
                         settings = settings,
                         pageMargin = pageMargin,
+                        scrolling = favoritesScrolling,
+                        openPage = openPage,
                         loginNetease = login,
                         loginQq = loginQq,
                         loginKugou = loginKugou,
@@ -384,6 +390,7 @@ private data class FavoriteGridEntry(
     val artwork: String,
     val onClick: () -> Unit,
     val onLongClick: (() -> Unit)? = null,
+    val seamless: Boolean = false,
 )
 
 /**
@@ -400,6 +407,8 @@ private fun UnifiedFavoritesContent(
     source: String,
     settings: Appearance,
     pageMargin: androidx.compose.ui.unit.Dp,
+    scrolling: () -> Boolean,
+    openPage: (String) -> Unit,
     loginNetease: () -> Unit,
     loginQq: () -> Unit,
     loginKugou: () -> Unit,
@@ -461,7 +470,10 @@ private fun UnifiedFavoritesContent(
         }
     }
     val albums = when {
-        isKugou -> model.kugouSubscribedAlbums
+        isKugou -> {
+            val local = model.localFavoriteAlbums.filter { it.provider == "kugou" }
+            (model.kugouSubscribedAlbums + local).distinctBy { it.remoteId.ifBlank { it.id.toString() } }
+        }
         isQq -> model.qqSubscribedAlbums
         else -> model.subscribedAlbums
     }
@@ -525,8 +537,14 @@ private fun UnifiedFavoritesContent(
         title = playlist.name,
         subtitle = if (playlist.count > 0) "${playlist.count} ${tr("songs", "首")}" else tr("songs", "首"),
         artwork = playlist.artwork,
-        onClick = { model.openCloudPlaylist(playlist) },
+        onClick = {
+            val before = model.activeCollectionId
+            model.openCloudPlaylist(playlist)
+            val opened = model.activeCollectionId
+            if (opened != before) openPage("collection:$opened")
+        },
         onLongClick = if (isKugou) ({ menuTarget = playlist }) else null,
+        seamless = true,
     )
 
     var tab by rememberSaveable(source) { mutableIntStateOf(0) }
@@ -546,15 +564,25 @@ private fun UnifiedFavoritesContent(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // 第一张：放大的「我喜欢的音乐」，网易云的大封面样式。
+        val hubContext = LocalContext.current
+        val likedSource = rememberSeamlessCardSource(
+            cornerRadius = cardRadius,
+            containerColor = heroFill,
+            // 按下就预取封面主色，展开落地时直接命中缓存。
+            onPress = { prefetchHomeBannerTheme(hubContext, liked?.artwork.orEmpty()) },
+            )
         Box(
             Modifier
                 .fillMaxWidth()
+                .then(likedSource?.modifier ?: Modifier)
                 .heroHighlightSurface(cardShape, cardRadius, heroBrush)
                 .clickable {
-                    when {
-                        !loggedIn -> login()
-                        liked != null -> model.openCloudPlaylist(liked)
-                        else -> onRefresh()
+                    likedSource.runClick {
+                        when {
+                            !loggedIn -> login()
+                            liked != null -> model.openCloudPlaylist(liked)
+                            else -> onRefresh()
+                        }
                     }
                 }
                 .padding(16.dp),
@@ -564,6 +592,7 @@ private fun UnifiedFavoritesContent(
                     liked?.artwork.orEmpty(),
                     Modifier.size(112.dp).shadow(9.dp, RoundedCornerShape(22.dp), clip = false),
                     cornerRadius = 22.dp,
+                    requestSize = 384,
                 )
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -661,6 +690,7 @@ private fun UnifiedFavoritesContent(
                             subtitle = album.artist,
                             artwork = album.artwork,
                             onClick = { model.openCatalogAlbum(album) },
+                            seamless = true,
                         )
                     }
                 }
@@ -684,7 +714,7 @@ private fun UnifiedFavoritesContent(
                                     cardShape, container, showBorder, borderColor, navigationStyle, onClick = {},
                                 )
                             } else {
-                                FavoriteGrid(entries, gridShape, container, showBorder, borderColor, navigationStyle)
+                                FavoriteGrid(entries, gridShape, gridRadius, container, showBorder, borderColor, navigationStyle, scrolling)
                             }
                         }
                         if (tab < 2 && ((!isKugou && !isQq && model.cloudPlaylistsHasMore) || (isQq && false))) {
@@ -789,7 +819,7 @@ private fun UnifiedFavoritesContent(
  * 「我喜欢的音乐」专用材质：磨砂底 + 顶部高光边缘 + 内侧白色/主题色晕光。
  * 只做静态绘制，不采样页面背景，避免之前 Backdrop 玻璃导致的闪退。
  */
-private fun Modifier.heroHighlightSurface(
+internal fun Modifier.heroHighlightSurface(
     shape: RoundedCornerShape,
     radius: androidx.compose.ui.unit.Dp,
     base: Brush,
@@ -942,12 +972,18 @@ private fun FavoriteStateCard(
 private fun FavoriteGrid(
     entries: List<FavoriteGridEntry>,
     shape: Shape,
+    cornerRadius: androidx.compose.ui.unit.Dp,
     container: Color,
     showBorder: Boolean,
     borderColor: Color,
     navigationStyle: String,
+    scrolling: () -> Boolean = { false },
 ) {
-    val dark = MiuixTheme.colorScheme.surface.luminance() < .5f
+    val opaqueSurface = lerp(
+        MiuixTheme.colorScheme.surface,
+        MiuixTheme.colorScheme.surfaceContainer,
+        container.alpha.coerceIn(0f, 1f),
+    )
     val columns = if (LocalAuraLayout.current.tablet) 3 else 2
     // Grid cards are many and recycled while scrolling; the static material
     // keeps the same sheen without a per-tile backdrop shader.
@@ -955,53 +991,104 @@ private fun FavoriteGrid(
         entries.chunked(columns).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 row.forEach { entry ->
-                    Column(
-                        Modifier.weight(1f).clip(shape)
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        container.copy(alpha = if (dark) .56f else .76f),
-                                        container.copy(alpha = if (dark) .48f else .66f),
-                                    ),
-                                ),
-                            )
-                            .then(if (showBorder) Modifier.border(0.8.dp, borderColor, shape) else Modifier)
-                            .combinedClickable(
-                                onClick = entry.onClick,
-                                onLongClick = { entry.onLongClick?.invoke() },
-                            )
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Artwork(
-                            entry.artwork,
-                            Modifier.fillMaxWidth().aspectRatio(1f),
-                            cornerRadius = 16.dp,
-                        )
-                        Text(
-                            entry.title,
-                            modifier = Modifier.fillMaxWidth(),
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                        )
-                        Text(
-                            entry.subtitle,
-                            modifier = Modifier.fillMaxWidth(),
-                            fontSize = 11.5.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
+                    val tileModifier = Modifier.weight(1f)
+                    key(entry.key) {
+                        FavoriteGridTile(
+                            entry = entry,
+                            shape = shape,
+                            cornerRadius = cornerRadius,
+                            surfaceColor = opaqueSurface,
+                            container = container,
+                            showBorder = showBorder,
+                            borderColor = borderColor,
+                            modifier = tileModifier,
+                            scrolling = scrolling,
                         )
                     }
                 }
                 repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FavoriteGridTile(
+    entry: FavoriteGridEntry,
+    shape: Shape,
+    cornerRadius: androidx.compose.ui.unit.Dp,
+    surfaceColor: Color,
+    container: Color,
+    showBorder: Boolean,
+    borderColor: Color,
+    modifier: Modifier = Modifier,
+    scrolling: () -> Boolean = { false },
+) {
+    val dark = MiuixTheme.colorScheme.surface.luminance() < .5f
+    val cardContext = LocalContext.current
+    val source = rememberSeamlessCardSource(
+        cornerRadius = cornerRadius,
+        containerColor = surfaceColor,
+        enabled = entry.seamless,
+        // 按下就预取封面主色，展开落地时直接命中缓存。
+        onPress = { prefetchHomeBannerTheme(cardContext, entry.artwork) },
+    )
+    Column(
+        modifier = modifier
+            .then(source?.modifier ?: Modifier)
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        container.copy(alpha = if (dark) .56f else .76f),
+                        container.copy(alpha = if (dark) .48f else .66f),
+                    ),
+                ),
+            )
+            .then(if (showBorder) Modifier.border(0.8.dp, borderColor, shape) else Modifier)
+            .combinedClickable(
+                onClick = {
+                    if (source != null) {
+                        source.arm()
+                        // The playlist route is opened synchronously inside onClick now, so the
+                        // pending card source is consumed on this exact event frame. Clearing in
+                        // finally avoids a timeout timer racing with a later tap.
+                        try { entry.onClick() } finally { source.clearIfPending() }
+                    } else {
+                        entry.onClick()
+                    }
+                },
+                onLongClick = { entry.onLongClick?.invoke() },
+            )
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Artwork(
+            entry.artwork,
+            Modifier.fillMaxWidth().aspectRatio(1f),
+            cornerRadius = 16.dp,
+            requestSize = 384,
+        )
+        Text(
+            entry.title,
+            modifier = Modifier.fillMaxWidth(),
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            entry.subtitle,
+            modifier = Modifier.fillMaxWidth(),
+            fontSize = 11.5.sp,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -1449,7 +1536,7 @@ internal fun CloudFollowsPage(model: AuraViewModel, padding: PaddingValues) {
         }
         wasEmpty = follows.isEmpty()
     }
-    LazyColumn(pageContentModifier(), state = listState, contentPadding = padding, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    WheelLazyColumn(pageContentModifier(), state = listState, contentPadding = padding, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items(follows, key = { it.userId }) { follow ->
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Artwork(follow.avatar, Modifier.size(46.dp), circular = true)

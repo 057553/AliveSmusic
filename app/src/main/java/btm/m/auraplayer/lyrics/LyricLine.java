@@ -30,6 +30,8 @@ public final class LyricLine {
     final int[] sylStart;
     final int[] sylEnd;
     final int[] charEnd;
+    /** True only when the source file carried real word/syllable timing, not synthesized per-character timing. */
+    final boolean wordTimed;
 
     /**
      * The background vocal sung over this line, if the file has one - drawn smaller underneath,
@@ -44,6 +46,16 @@ public final class LyricLine {
 
     public LyricLine(String text, String translation, String roma, int start, int end,
                      boolean opposite, int[] sylStart, int[] sylEnd, int[] charEnd) {
+        this(text, translation, roma, start, end, opposite, sylStart, sylEnd, charEnd, true);
+    }
+
+    /**
+     * @param realWordTiming false when copying a line whose syllable timing was synthesized from line timing;
+     *                       true for a new line or a copy preserving the source's original word timing.
+     */
+    public LyricLine(String text, String translation, String roma, int start, int end,
+                     boolean opposite, int[] sylStart, int[] sylEnd, int[] charEnd,
+                     boolean realWordTiming) {
         this.text = text;
         this.translation = translation == null || translation.trim().isEmpty()
                 ? null : translation.trim();
@@ -56,6 +68,7 @@ public final class LyricLine {
         boolean words = sylStart != null && sylStart.length > 0
                 && sylEnd != null && sylEnd.length == sylStart.length
                 && charEnd != null && charEnd.length == sylStart.length;
+        boolean providedWords = words;
         // Line-timed lyrics (plain LRC) get synthesized per-character timing so the
         // karaoke fill and syllable lift still animate instead of appearing all at once.
         if (!words) {
@@ -80,6 +93,7 @@ public final class LyricLine {
         this.sylStart = words ? sylStart : null;
         this.sylEnd = words ? sylEnd : null;
         this.charEnd = words ? charEnd : null;
+        this.wordTimed = providedWords && realWordTiming;
         // A word-timed line is not over while its last word is still being sung, whatever end
         // the file reported. Most word-timed files give a line no end of its own - enhanced LRC
         // is a timestamp per word and nothing else - and lyrics-core reads the line's end off
@@ -127,6 +141,7 @@ public final class LyricLine {
     public int[] getSyllableEnds() { return sylEnd == null ? null : sylEnd.clone(); }
     public int[] getCharacterEnds() { return charEnd == null ? null : charEnd.clone(); }
     public boolean hasWordTiming() { return sylStart != null; }
+    public boolean hasRealWordTiming() { return wordTimed && sylStart != null; }
     public float sungCharProgress(int ms) { return sungChars(ms); }
 
     /**

@@ -104,7 +104,7 @@ internal fun LazyListScope.kugouCloudItems(model: AuraViewModel, open: (String) 
         item(key = "kugou_login_panel") {
             SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(20.dp)) {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    KugouQrImage(model.kugouQrImage, model.kugouQrUrl)
+                    LoginQrImage(model.kugouQrImage, model.kugouQrUrl)
                     Text(model.kugouLoginMessage, modifier = Modifier.padding(top = 12.dp))
                     if (model.kugouQrImage.isNotBlank() || model.kugouQrUrl.isNotBlank()) {
                         GlassDialogButton(
@@ -254,7 +254,7 @@ private fun KugouPhoneLoginPanel(model: AuraViewModel) {
 
 /** 二维码：优先 base64 位图；没有位图时把二维码内容 URL 用 ZXing 编码成位图。 */
 @Composable
-private fun KugouQrImage(base64: String, url: String) {
+internal fun LoginQrImage(base64: String, url: String) {
     if (base64.isBlank() && url.isBlank()) return
     val bitmap = remember(base64, url) {
         runCatching {

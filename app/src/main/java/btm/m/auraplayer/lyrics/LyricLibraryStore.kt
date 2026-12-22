@@ -183,52 +183,59 @@ class LyricLibraryStore(private val context: Context) {
     }
 
     /** Matches a song against the user-managed lyric library (ported from HyperChanger's HostLyricLibrary). */
-    fun lookup(title: String, artist: String): List<LyricLine> = runCatching {
+    fun lookup(title: String, artist: String, durationMs: Long = 0L): List<LyricLine> = runCatching {
         val wantedTitle = normalize(title)
-        val wantedArtist = normalize(artist)
-        if (wantedTitle.isEmpty() || wantedArtist.isEmpty()) return@runCatching emptyList()
+        val wantedArtists = artistTokens(artist)
+        if (wantedTitle.isEmpty() || wantedArtists.isEmpty()) return@runCatching emptyList()
 
         data class Candidate(val id: String, val score: Int)
-        var exactCandidate: Candidate? = null
-        var fallbackCandidate: Candidate? = null
+        var best: Candidate? = null
 
         for (entry in _entries.value) {
-            val candidateArtist = normalize(entry.artist)
-            if (candidateArtist.isEmpty()) continue
-            val artistMatch = artistMatchLength(candidateArtist, wantedArtist)
-            if (artistMatch < requiredArtistMatchLength(candidateArtist, wantedArtist)) continue
-
-            val candidateTitle = normalize(entry.title)
-            var titleExact = candidateTitle == wantedTitle
-            var titleMatch = titleSimilarity(candidateTitle, wantedTitle)
-            if (entry.aliases.isNotBlank()) {
-                for (alias in entry.aliases.split(Regex("[,，]"))) {
-                    val normalizedAlias = normalize(alias)
-                    if (normalizedAlias.isEmpty()) continue
-                    if (normalizedAlias == wantedTitle) titleExact = true
-                    titleMatch = max(titleMatch, titleSimilarity(normalizedAlias, wantedTitle))
+            // Exact title (or alias) and full artist token only. The old 0.70 edit-distance title
+            // and 2-character artist overlap matched different songs of similar names - covers,
+            // fan fills and same-artist titles - and then outranked the exact online lyric.
+            if (artistTokens(entry.artist).none { it in wantedArtists }) continue
+            val candidateTitles = buildList {
+                add(normalize(entry.title))
+                if (entry.aliases.isNotBlank()) {
+                    entry.aliases.split(Regex("[,，、/]")).forEach { add(normalize(it)) }
                 }
-            }
-            if (titleMatch < 0.70) continue
+            }.filter { it.isNotEmpty() }
+            if (wantedTitle !in candidateTitles) continue
 
-            val score = (titleMatch * 100.0).roundToInt() +
-                if (candidateArtist == wantedArtist) 50 else 20 + min(artistMatch, 20)
+            val score = 100 + if (normalize(entry.artist) == normalize(artist)) 50 else 20
             val candidate = Candidate(entry.id, score)
-            if (titleExact) {
-                if (exactCandidate == null || candidate.score > exactCandidate.score) {
-                    exactCandidate = candidate
-                }
-            } else if (fallbackCandidate == null || candidate.score > fallbackCandidate.score) {
-                fallbackCandidate = candidate
-            }
+            if (best == null || candidate.score > best.score) best = candidate
         }
 
-        val selected = exactCandidate ?: fallbackCandidate ?: return@runCatching emptyList()
+        val selected = best ?: return@runCatching emptyList()
         val file = lyricFile(selected.id)
         if (!file.isFile) return@runCatching emptyList()
-        val raw = file.readText(StandardCharsets.UTF_8)
-        LyricParse.splitInlineTranslations(LyricParse.parse(raw))
+        val raw = LyricText.read(file)
+        if (!LyricText.titleTagMatches(raw, title)) return@runCatching emptyList()
+        val parsed = LyricParse.splitInlineTranslations(LyricParse.parse(raw))
+        if (parsed.isEmpty()) return@runCatching emptyList()
+        // A lyric timed well past the recording is another version/another song.
+        if (durationMs > 0L && parsed.maxOf { maxOf(it.start, it.end) } > durationMs + DURATION_SLACK_MS) {
+            return@runCatching emptyList()
+        }
+        parsed
     }.getOrDefault(emptyList())
+
+    private fun artistTokens(value: String): Set<String> = buildSet {
+        val full = normalize(value)
+        if (full.isNotEmpty()) add(full)
+        value.split(Regex("[/,，、&;；]")).forEach { token ->
+            val normalized = normalize(token)
+            if (normalized.isNotEmpty()) add(normalized)
+        }
+    }
+
+    private companion object {
+        /** A lyric may outlast its recording's metadata slightly (fade-out / trailing marker). */
+        const val DURATION_SLACK_MS = 20_000L
+    }
 
     private fun readZipEntry(zip: ZipInputStream, limit: Long): ByteArray {
         val output = ByteArrayOutputStream()

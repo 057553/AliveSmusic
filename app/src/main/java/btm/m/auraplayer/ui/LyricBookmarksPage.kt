@@ -640,7 +640,7 @@ internal fun LyricBookmarksPage(
             bottom = padding.calculateBottomPadding() +
                 (chromeSpace + model.settings.value.navigationOffsetDp.coerceAtLeast(0) + if (selectionMode) 74 else 0).dp,
         )
-        LazyColumn(
+        WheelLazyColumn(
             modifier = pageContentModifier(),
             contentPadding = contentPadding,
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -768,7 +768,7 @@ internal fun LyricBookmarksPage(
                             onPlay = { playFromBookmark(item) },
                             onCopy = { copyBookmark(item, withAttribution = false) },
                             onCopyWithSong = { copyBookmark(item, withAttribution = true) },
-                            onShareImage = { shareImageFromBookmark(item) },
+                            onShareImage = { source -> source.runClick { shareImageFromBookmark(item) } },
                             onTogglePin = {
                                 val nextPinned = model.lyricBookmarks.togglePinned(item.id)
                                 if (nextPinned != null) {
@@ -1560,7 +1560,7 @@ private fun LyricBookmarkCard(
     onPlay: () -> Unit,
     onCopy: () -> Unit,
     onCopyWithSong: () -> Unit,
-    onShareImage: () -> Unit,
+    onShareImage: (SeamlessCardSource?) -> Unit,
     onTogglePin: () -> Unit,
     onEditNote: () -> Unit,
     onToggleFolder: (LyricBookmarkFolder) -> Unit,
@@ -1581,6 +1581,10 @@ private fun LyricBookmarkCard(
         LyricBookmarkStyle.MAGAZINE -> 18.dp
         else -> 22.5.dp
     }
+    val seamlessSource = rememberSeamlessCardSource(
+        cornerRadius = cornerRadius,
+        containerColor = MiuixTheme.colorScheme.surfaceContainer,
+    )
     val cardShape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     val miuixHighlight = remember(isDark) {
         if (isDark) GlassEdgeStrokes.MiddleDark else EdgeStrokes.Default
@@ -1595,6 +1599,7 @@ private fun LyricBookmarkCard(
     SeamlessCard(
         modifier = Modifier
             .fillMaxWidth()
+            .then(seamlessSource?.modifier ?: Modifier)
             .drawWithContent {
                 drawContent()
                 drawEdgeStroke(cardShape, miuixHighlight, alpha = highlightAlpha)
@@ -1789,7 +1794,7 @@ private fun LyricBookmarkCard(
                                     icon = MiuixIcons.Symbol.ImageSymbol.toImageVector(),
                                     contentDescription = tr("lyric_toolbar_generate_image", "生成图片"),
                                     tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    onClick = onShareImage,
+                                    onClick = { onShareImage(seamlessSource) },
                                 )
                                 Box {
                                     BookmarkCardIconAction(

@@ -29,6 +29,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import btm.m.auraplayer.data.kugouArtworkAt
 import btm.m.auraplayer.playback.*
 import coil3.compose.AsyncImage
 import coil3.SingletonImageLoader
@@ -40,10 +41,13 @@ import coil3.toBitmap
 import com.materialkolor.palettes.CorePalettes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlin.math.*
 import kotlin.random.Random
+
+private const val AMBIENT_FRAME_INTERVAL_MS = 33L
 
 private const val BACKDROP_DITHER_AGSL = """
 uniform shader content;
@@ -102,6 +106,7 @@ internal fun PlayerThemeBackground(
     config: NowPlayingConfig,
     compactProgress: Float,
     animate: Boolean,
+    playing: Boolean = true,
     queueBlend: Float = 0f,
     spatialTilt: Offset = Offset.Zero,
     expressive: PlayerExpressiveColors? = null,
@@ -113,6 +118,9 @@ internal fun PlayerThemeBackground(
     useOklab: Boolean = false,
     oklabPaletteIndex: Int = 0,
     seed: Int? = null,
+    ambientFps: Int = PLAYER_FRAME_30_FPS,
+    lowPower: Boolean = false,
+    blackout: Boolean = false,
 ) {
     val advancedMaterial = btm.m.auraplayer.ui.LocalAdvancedMaterialEnabled.current
     // Keep decoded pixels outside the theme Crossfade and outside Coil's loading state. A new
@@ -126,7 +134,16 @@ internal fun PlayerThemeBackground(
     val visibility = rememberUpdatedState(visible)
     val backgroundVisible by visibility
     val canLoadFullArtwork by rememberUpdatedState(visible || prepare)
-    LaunchedEffect(artwork, usesArtwork, context) {
+    // 背景只用于铺满并被模糊/裁切，不需要 1024px：重模糊用 256px、清晰或全屏模式用 512px，
+    // 降低解码内存、Coil 缓存占用与每帧上传纹理的带宽。
+    val backgroundDecodePx = remember(config.theme, config.materialBackground, config.blur, lowPower) {
+        when {
+            config.theme == PlayerTheme.FULLSCREEN -> 512
+            config.blur < -16 -> 512
+            else -> 256
+        }
+    }
+    LaunchedEffect(artwork, usesArtwork, context, backgroundDecodePx) {
         artworkBlend.snapTo(1f)
         previousBackground = null
         if (!backgroundVisible && loadedArtwork != artwork) {
@@ -141,7 +158,7 @@ internal fun PlayerThemeBackground(
             findCachedArtworkMemoryEntry(SingletonImageLoader.get(context), artwork)?.let { entry ->
                 val bitmap = runCatching { entry.image.toBitmap().asImageBitmap() }.getOrNull()
                     ?: return@let null
-                val largeEnough = entry.exactUriMatch && minOf(entry.image.width, entry.image.height) >= 512
+                val largeEnough = entry.exactUriMatch && minOf(entry.image.width, entry.image.height) >= backgroundDecodePx
                 bitmap to largeEnough
             }
         }
@@ -164,7 +181,10 @@ internal fun PlayerThemeBackground(
             withContext(Dispatchers.IO) {
                 val imageLoader = SingletonImageLoader.get(context)
                 (imageLoader.execute(
-                    ImageRequest.Builder(context).data(artwork).size(1024).allowHardware(false).build()
+                    ImageRequest.Builder(context).data(artwork)
+                        .size(backgroundDecodePx)
+                        .allowHardware(false)
+                        .build()
                 ) as? SuccessResult)?.image?.toBitmap()?.asImageBitmap()
             }
         } catch (cancelled: CancellationException) {
@@ -186,6 +206,11 @@ internal fun PlayerThemeBackground(
         }
     }
     if (!visible && !prepare) return
+    if (blackout) {
+        // 模拟 AOD：不组合极光/封面/天气/模糊等背景层，仅保留纯黑底，降低 GPU 合成负担。
+        Box(modifier.fillMaxSize().background(Color.Black))
+        return
+    }
     val usesFlowingArt = advancedMaterial && (config.theme == PlayerTheme.AURORA_BLUR ||
         (config.theme == PlayerTheme.MATERIAL && config.materialBackground == MaterialPlayerBackground.AURORA_BLUR))
     val usesMaterialWash = advancedMaterial && config.theme == PlayerTheme.MATERIAL && config.materialBackground == MaterialPlayerBackground.MATERIAL
@@ -194,18 +219,23 @@ internal fun PlayerThemeBackground(
     } else {
         (compactProgress * (1f - queueBlend)).coerceIn(0f, 1f)
     }
+    val continuousMotion = animate && playing && !rememberPlayerReducedMotion() && !lowPower
+    val ambientMotionEnabled = visible && continuousMotion &&
+        (usesFlowingArt || usesMaterialWash || config.weather != PlayerWeather.NONE)
     var phase by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(visible, animate, usesFlowingArt, usesMaterialWash, config.weather) {
+    var phaseFrameAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(visible, ambientMotionEnabled) {
         if (!visible) {
             phase = 0f
-            return@LaunchedEffect
+            phaseFrameAt = 0L
         }
-        if (!animate || (!usesFlowingArt && !usesMaterialWash && config.weather == PlayerWeather.NONE)) return@LaunchedEffect
-        var last = withFrameNanos { it }
-        while (true) {
-            val now = withFrameNanos { it }
-            phase = (phase + ((now - last) / 1e9f).coerceAtMost(.05f)) % 120f
-            last = now
+    }
+    PlayerFrameEffect(enabled = ambientMotionEnabled, fps = ambientFps) { nowMs ->
+        val last = phaseFrameAt
+        phaseFrameAt = nowMs
+        if (last != 0L) {
+            val dt = ((nowMs - last) / 1000f).coerceAtMost(.05f)
+            phase = (phase + dt) % 120f
         }
     }
     val effectiveSeed = seed ?: rememberPlayerArtworkColorSeed(artwork, useOklab)
@@ -269,7 +299,7 @@ internal fun PlayerThemeBackground(
                     PlayerAmbientBackground(
                         palette = palette,
                         modifier = Modifier.fillMaxSize(),
-                        animate = animate,
+                        animate = continuousMotion,
                         visible = visible,
                         isDark = isDark,
                         oklabAmbient = oklabAmbient,
@@ -279,7 +309,8 @@ internal fun PlayerThemeBackground(
                     val flowing = theme == PlayerTheme.AURORA_BLUR ||
                         (materialMode && materialBg == MaterialPlayerBackground.AURORA_BLUR)
                     val full = theme == PlayerTheme.FULLSCREEN
-                    val radius = if (full) 40f * compactProgress else blur
+                    // 低功耗模式关闭全屏 40dp 背景模糊，避免每帧大半径离屏模糊合成。
+                    val radius = if (lowPower) 0f else if (full) 40f * compactProgress else blur
                     Box(Modifier.fillMaxSize().graphicsLayer {
                         if (flowing) {
                             val maxTxFrac = 0.07f
@@ -340,9 +371,10 @@ internal fun PlayerThemeBackground(
             AnimatedPlayerLyricBackdrop(
                 config = config,
                 blend = lyricOverlayBlend,
-                animate = animate,
+                animate = continuousMotion,
                 palette = palette,
                 spatialTilt = if (config.spatialLyrics) spatialTilt else Offset.Zero,
+                ambientFps = ambientFps,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -369,16 +401,22 @@ private fun AnimatedPlayerLyricBackdrop(
     animate: Boolean,
     palette: CorePalettes,
     spatialTilt: Offset,
+    ambientFps: Int = PLAYER_FRAME_30_FPS,
     modifier: Modifier,
 ) {
+    val reducedMotion = rememberPlayerReducedMotion()
+    val lyricBackdropMotion = animate && !reducedMotion && config.lyricTheme != LyricTheme.BLUR && blend > 0.005f
     var phase by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(animate, config.lyricTheme, blend > 0.005f) {
-        if (!animate || config.lyricTheme == LyricTheme.BLUR || blend <= 0.005f) return@LaunchedEffect
-        var last = withFrameNanos { it }
-        while (true) {
-            val now = withFrameNanos { it }
-            phase = (phase + ((now - last) / 1e9f).coerceAtMost(.05f)) % 600f
-            last = now
+    var phaseFrameAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(lyricBackdropMotion) {
+        if (!lyricBackdropMotion) phaseFrameAt = 0L
+    }
+    PlayerFrameEffect(enabled = lyricBackdropMotion, fps = ambientFps) { nowMs ->
+        val last = phaseFrameAt
+        phaseFrameAt = nowMs
+        if (last != 0L) {
+            val dt = ((nowMs - last) / 1000f).coerceAtMost(.05f)
+            phase = (phase + dt) % 600f
         }
     }
     PlayerLyricThemeBackdrop(
@@ -502,6 +540,7 @@ internal fun AnimatedPlayerArtwork(
     animation: CoverAnimation,
     enabled: Boolean,
     shape: Shape = RectangleShape,
+    shapeProvider: (() -> Shape)? = null,
     placeholderBackgroundColor: Color = Color.Transparent,
     slideDistancePx: Float? = null,
     onAspectRatioResolved: ((Float) -> Unit)? = null,
@@ -529,7 +568,7 @@ internal fun AnimatedPlayerArtwork(
             val at = if (incoming) 1f - t else t
             val slideWidth = maxOf(size.width, slideDistancePx ?: size.width)
             cameraDistance = 14f * density
-            this.shape = shape
+            this.shape = shapeProvider?.invoke() ?: shape
             clip = true
             when (animation) {
                 CoverAnimation.DEFAULT -> alpha = if (incoming) t else 1f - t
@@ -569,11 +608,15 @@ internal fun AnimatedPlayerArtwork(
             .then(if (blurDp > 0.01f) Modifier.blur(blurDp.dp, BlurredEdgeTreatment(shape)) else Modifier)
     }
     val context = LocalContext.current
+    // 酷狗封面原始地址只有 400 档，播放页按 1600 请求会放大发虚；取图时升到 1024 档。
+    // 内存缓存里若已有原来的 400 图，先拿它当占位，避免大图下载期间播放页闪白。
+    val previousDisplay = previous?.let { it.kugouArtworkAt(1024) }
+    val currentDisplay = current.kugouArtworkAt(1024)
     val previousRequest = remember(previous, context) {
         previous?.let {
             val placeholderKey = findCachedArtworkMemoryEntry(SingletonImageLoader.get(context), it)?.key
             ImageRequest.Builder(context)
-                .data(it)
+                .data(previousDisplay ?: it)
                 .size(1600)
                 .precision(Precision.INEXACT)
                 .apply { if (placeholderKey != null) placeholderMemoryCacheKey(placeholderKey) }
@@ -582,8 +625,9 @@ internal fun AnimatedPlayerArtwork(
     }
     val currentRequest = remember(current, context) {
         val placeholderKey = findCachedArtworkMemoryEntry(SingletonImageLoader.get(context), current)?.key
+            ?: if (currentDisplay != current) findCachedArtworkMemoryEntry(SingletonImageLoader.get(context), currentDisplay)?.key else null
         ImageRequest.Builder(context)
-            .data(current)
+            .data(currentDisplay)
             .size(1600)
             .precision(Precision.INEXACT)
             .apply { if (placeholderKey != null) placeholderMemoryCacheKey(placeholderKey) }

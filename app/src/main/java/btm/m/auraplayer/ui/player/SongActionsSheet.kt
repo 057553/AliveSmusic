@@ -1,5 +1,7 @@
 package btm.m.auraplayer.ui.player
 
+import btm.m.auraplayer.ui.AuraMotion
+
 import androidx.compose.foundation.Image
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -76,7 +78,7 @@ internal fun SongActionsSheet(model: AuraViewModel, request: SongActionRequest, 
     val favorite = model.isFavorite(song)
     val favScale by animateFloatAsState(
         targetValue = if (favorite) 1f else 0.9f,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = 280f),
+        animationSpec = AuraMotion.standard(),
         label = "favoriteScale",
     )
     val isOneUi = expressive == null && LocalAppUiStyle.current == AppUiStyle.ONE
@@ -181,7 +183,10 @@ internal fun SongActionsSheet(model: AuraViewModel, request: SongActionRequest, 
                         icon = { Artwork(artist.artwork, it.size(30.dp), circular = true) },
                         onClick = { model.openSongArtist(song, artist); dismiss() }) }), expressive = expressive, position = artistPosition)
                 else action(MiuixIcons.Symbol.ContactsCircle.toImageVector(), tr("artist", "艺术家"), song.artist, song.artistId > 0 || !song.cloud,
-                    position = artistPosition) { model.openSongArtist(song); dismiss() }
+                    position = artistPosition) {
+                    artists.firstOrNull()?.let { artist -> model.openSongArtist(song, artist) } ?: model.openSongArtist(song)
+                    dismiss()
+                }
                 if (song.cloud) {
                     action(
                         MiuixIcons.Symbol.Merge.toImageVector(),
@@ -270,11 +275,13 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
     var name by remember { mutableStateOf("") }
     var createOpen by remember { mutableStateOf(false) }
     val currentSource = model.settings.value.cloudSource
+    // 先看歌曲自己的音源：全局默认音源（如仍是酷狗）不能把 QQ/网易云的歌带进酷狗歌单分支，
+    // 否则会提示「请先登录酷狗概念版」并拒绝添加。
     val targetSource = when {
-        currentSource == "kugou" || currentSource == "qq" || currentSource == "netease" -> currentSource
         song.isKugou -> "kugou"
         song.isQq -> "qq"
         song.netease -> "netease"
+        currentSource == "kugou" || currentSource == "qq" || currentSource == "netease" -> currentSource
         else -> "local"
     }
     val kugouOwn = model.kugouPlaylists.filter { it.specialType != 5 && model.isKugouOwnPlaylist(it) }
@@ -297,7 +304,7 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
                     BasicComponent(title = tr("new_playlist", "新建歌单"), onClick = { createOpen = true })
                 }
                 targetSource == "kugou" -> {
-                    if (model.kugouAccount == null) {
+                    if (!model.kugouLoggedIn) {
                         Text(tr("kugou_login_required", "请先登录酷狗概念版"), Modifier.padding(20.dp), color = foreground)
                     }
                     if (!song.isKugou) {
@@ -318,7 +325,7 @@ internal fun SongPlaylistPicker(model: AuraViewModel, song: Song, show: Boolean,
                                 }
                             })
                     }
-                    if (model.kugouAccount != null && kugouOwn.isEmpty() && !model.kugouLoading) {
+                    if (model.kugouLoggedIn && kugouOwn.isEmpty() && !model.kugouLoading) {
                         Text(tr("no_playlists", "暂无可用歌单"), Modifier.padding(20.dp), color = foreground.copy(alpha = .68f))
                     }
                     BasicComponent(title = tr("new_playlist", "新建歌单"), enabled = song.isKugou, onClick = { createOpen = true })

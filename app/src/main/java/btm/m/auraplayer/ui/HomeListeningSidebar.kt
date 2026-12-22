@@ -59,11 +59,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import com.kyant.backdrop.shadow.Shadow
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
@@ -103,6 +106,7 @@ import coil3.compose.AsyncImage
 import com.kyant.backdrop.Backdrop
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -173,7 +177,7 @@ private val SidebarPlayIcon: ImageVector by lazy {
 internal fun HomeListeningSidebarOverlay(
     model: AuraViewModel,
     open: Boolean,
-    dragProgress: Float? = null,
+    dragProgress: (() -> Float?)? = null,
     miuixBackdrop: MiuixBackdrop?,
     backdrop: Backdrop? = null,
     onDismiss: () -> Unit,
@@ -192,36 +196,43 @@ internal fun HomeListeningSidebarOverlay(
         if (!open) posterSheetOpen = false
     }
 
-    LaunchedEffect(dragProgress) {
-        if (dragProgress != null) {
-            mounted = true
-            progress.snapTo(dragProgress.coerceIn(0f, 1f))
-        }
+    val currentOpen = rememberUpdatedState(open)
+    val currentDragProgress = rememberUpdatedState(dragProgress)
+    val currentOnProgress = rememberUpdatedState(onProgress)
+    // 进度只在绘制/布局阶段读取，抽屉内容不会在拖拽或开合动画的每一帧重组。
+    val effectiveProgress: () -> Float = {
+        (currentDragProgress.value?.invoke() ?: progress.value).coerceIn(0f, 1f)
     }
-
-    LaunchedEffect(open, dragProgress == null) {
-        if (dragProgress != null) return@LaunchedEffect
-        if (open) {
-            mounted = true
-            progress.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.88f,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-            )
-        } else if (mounted) {
-            progress.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(280, easing = FastOutSlowInEasing),
-            )
-            mounted = false
-        }
+    LaunchedEffect(Unit) {
+        snapshotFlow { currentOpen.value to currentDragProgress.value?.invoke() }
+            .collectLatest { (isOpen, drag) ->
+                when {
+                    drag != null -> {
+                        mounted = true
+                        progress.snapTo(drag.coerceIn(0f, 1f))
+                    }
+                    isOpen -> {
+                        mounted = true
+                        progress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = spring(
+                                dampingRatio = 0.88f,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        )
+                    }
+                    mounted -> {
+                        progress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(280, easing = FastOutSlowInEasing),
+                        )
+                        mounted = false
+                    }
+                }
+            }
     }
-
-    val effectiveProgress = (dragProgress ?: progress.value).coerceIn(0f, 1f)
-    LaunchedEffect(effectiveProgress) {
-        onProgress(effectiveProgress)
+    LaunchedEffect(Unit) {
+        snapshotFlow { effectiveProgress() }.collect { currentOnProgress.value(it) }
     }
 
     PredictiveBackHandler(enabled = open && !posterSheetOpen && settings.predictive) { events ->
@@ -249,7 +260,7 @@ internal fun HomeListeningSidebarOverlay(
     }
     BackHandler(enabled = open && !posterSheetOpen && !settings.predictive) { onDismiss() }
 
-    if (!mounted && !open && dragProgress == null) return
+    if (!mounted && !open && dragProgress?.invoke() == null) return
 
     val scheme = MiuixTheme.colorScheme
     val isDark = scheme.surface.luminance() < 0.5f
@@ -322,13 +333,15 @@ internal fun HomeListeningSidebarOverlay(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val drawerWidthDp = (maxWidth * (config.widthPercent / 100f)).coerceIn(272.dp, 420.dp)
         val drawerWidthPx = with(density) { drawerWidthDp.toPx() }.coerceAtLeast(1f)
-        val p = effectiveProgress
+        val scrimBaseAlpha = if (isDark) 0.42f else 0.22f
 
         // Peeking right-side scrim
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = (if (isDark) 0.42f else 0.22f) * p))
+                .drawBehind {
+                    drawRect(Color.Black.copy(alpha = scrimBaseAlpha * effectiveProgress()))
+                }
                 .pointerInput(open) {
                     detectTapGestures(onTap = { onDismiss() })
                 },
@@ -458,6 +471,7 @@ internal fun HomeListeningSidebarOverlay(
                 .width(drawerWidthDp)
                 .fillMaxHeight()
                 .graphicsLayer {
+                    val p = effectiveProgress()
                     translationX = if (rightAligned) drawerWidthPx * (1f - p) else -drawerWidthPx * (1f - p)
                 }
                 .clip(drawerShape)
@@ -469,12 +483,12 @@ internal fun HomeListeningSidebarOverlay(
                         onHorizontalDrag = { change, amount ->
                             change.consume()
                             dragDelta += amount
-                            val next = (progress.value + amount / drawerWidthPx).coerceIn(0f, 1f)
+                            val next = (effectiveProgress() + amount / drawerWidthPx).coerceIn(0f, 1f)
                             scope.launch { progress.snapTo(next) }
                         },
                         onDragEnd = {
                             val closeByDrag = if (rightAligned) dragDelta > drawerWidthPx * 0.22f else dragDelta < -drawerWidthPx * 0.22f
-                            if (progress.value < 0.72f || closeByDrag) {
+                            if (effectiveProgress() < 0.72f || closeByDrag) {
                                 onDismiss()
                             } else {
                                 scope.launch {
@@ -583,7 +597,7 @@ internal fun HomeListeningSidebarOverlay(
                 )
                 val itemPlacementSpring = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.86f, stiffness = 280f)
                 val itemFadeSpring = spring<Float>(dampingRatio = 0.86f, stiffness = 280f)
-                LazyColumn(
+                WheelLazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
@@ -998,7 +1012,7 @@ private fun SidebarDurationCard(
             .clip(RoundedCornerShape(20.dp))
             .background(cardBg)
             .border(1.dp, cardBorder, RoundedCornerShape(20.dp))
-            .animateContentSize(spring(dampingRatio = 0.86f, stiffness = 280f))
+            .animateContentSize(AuraMotion.standard())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1016,7 +1030,7 @@ private fun SidebarDurationCard(
             AnimatedContent(
                 targetState = snapshot.dateLabel,
                 transitionSpec = {
-                    (fadeIn(tween(220)) + slideInVertically(spring(dampingRatio = 0.86f, stiffness = 280f)) { it / 3 }) togetherWith
+                    (fadeIn(tween(220)) + slideInVertically(AuraMotion.standard()) { it / 3 }) togetherWith
                         (fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 3 })
                 },
                 label = "sidebarDateLabel",
@@ -1035,7 +1049,7 @@ private fun SidebarDurationCard(
         }
 
         Row(
-            modifier = Modifier.animateContentSize(spring(dampingRatio = 0.86f, stiffness = 280f)),
+            modifier = Modifier.animateContentSize(AuraMotion.standard()),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -1102,7 +1116,7 @@ private fun SidebarDurationCard(
                 AnimatedContent(
                     targetState = timeSlotLabel(snapshot.peakTimeSlot),
                     transitionSpec = {
-                        (fadeIn(tween(220)) + slideInVertically(spring(dampingRatio = 0.86f, stiffness = 280f)) { it / 3 }) togetherWith
+                        (fadeIn(tween(220)) + slideInVertically(AuraMotion.standard()) { it / 3 }) togetherWith
                             (fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 3 })
                     },
                     label = "sidebarPeakSlot",
@@ -1322,21 +1336,21 @@ private fun SidebarTopSongsCard(
             .clip(RoundedCornerShape(20.dp))
             .background(cardBg)
             .border(1.dp, cardBorder, RoundedCornerShape(20.dp))
-            .animateContentSize(spring(dampingRatio = 0.86f, stiffness = 280f)),
+            .animateContentSize(AuraMotion.standard()),
     ) {
         songs.forEachIndexed { index, stat ->
             AnimatedContent(
                 targetState = stat,
                 contentKey = { it.song.key },
                 transitionSpec = {
-                    (fadeIn(tween(240)) + scaleIn(spring(dampingRatio = 0.86f, stiffness = 280f), initialScale = 0.96f)) togetherWith
+                    (fadeIn(tween(240)) + scaleIn(AuraMotion.standard(), initialScale = 0.96f)) togetherWith
                         (fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.96f))
                 },
                 label = "sidebarTopSongRow_$index",
             ) { currentStat ->
                 val animatedCount by animateIntAsState(
                     targetValue = currentStat.playCount,
-                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 280f),
+                    animationSpec = AuraMotion.standard(),
                     label = "sidebarSongPlayCount_$index",
                 )
                 Row(
@@ -1437,7 +1451,7 @@ private fun SidebarTopAlbumCard(
         targetState = stat,
         contentKey = { it.key },
         transitionSpec = {
-            (fadeIn(tween(240)) + scaleIn(spring(dampingRatio = 0.86f, stiffness = 280f), initialScale = 0.96f)) togetherWith
+            (fadeIn(tween(240)) + scaleIn(AuraMotion.standard(), initialScale = 0.96f)) togetherWith
                 (fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.96f))
         },
         modifier = modifier,
@@ -1445,7 +1459,7 @@ private fun SidebarTopAlbumCard(
     ) { currentStat ->
         val animatedCount by animateIntAsState(
             targetValue = currentStat.playCount,
-            animationSpec = spring(dampingRatio = 0.86f, stiffness = 280f),
+            animationSpec = AuraMotion.standard(),
             label = "sidebarAlbumPlayCount",
         )
         Column(

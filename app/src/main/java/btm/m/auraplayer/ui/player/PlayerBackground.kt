@@ -2,6 +2,7 @@
 // Monet extraction and ambient orbit adapted from HyperChanger ContributorsGallery.kt.
 package btm.m.auraplayer.ui.player
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.RuntimeShader
@@ -35,11 +36,18 @@ import com.materialkolor.quantize.QuantizerCelebi
 import com.materialkolor.scheme.SchemeExpressive
 import com.materialkolor.score.Score
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.*
 
 private const val DEFAULT_ARTWORK_SEED = 0xFF6750A4.toInt()
 private const val ARTWORK_SEED_CACHE_LIMIT = 512
+private const val ARTWORK_SEED_PERSIST_LIMIT = 400
+private const val ARTWORK_SEED_PERSIST_PREFS = "aura_artwork_seed_cache"
+private const val ARTWORK_SEED_DEBOUNCE_MS = 120L
+private val artworkSeedExtractionMutex = Mutex()
 private const val ALBUM_SEED_CACHE_LIMIT = 256
 private val artworkSeedCache = LinkedHashMap<String, Int>(64, 0.75f, true)
 private val albumArtSeedCache = LinkedHashMap<String, Int>(64, 0.75f, true)
@@ -59,34 +67,43 @@ internal fun findCachedArtworkMemoryEntry(
 ): CachedArtworkMemoryEntry? {
     if (artwork.isBlank()) return null
     val cache = imageLoader.memoryCache ?: return null
-    val targetAlbumArt = LocalAudioArtwork.parse(artwork)?.albumArtUri?.takeIf { it.isNotBlank() }
+    // 第一遍只比原始字符串：命中就返回，不必对每个缓存 key 做一次 URI 解析。
     var bestExact: CachedArtworkMemoryEntry? = null
     var bestExactArea = -1
-    var bestAlbum: CachedArtworkMemoryEntry? = null
-    var bestAlbumArea = -1
     for (key in cache.keys) {
-        val keyUri = key.key
-        val exact = keyUri == artwork
-        val albumMatch = !exact && targetAlbumArt != null &&
-            LocalAudioArtwork.parse(keyUri)?.albumArtUri == targetAlbumArt
-        if (!exact && !albumMatch) continue
+        if (key.key != artwork) continue
         val image = cache[key]?.image ?: continue
         if (requireSoftwareBitmap) {
             val bitmap = runCatching { image.toBitmap() }.getOrNull() ?: continue
             if (bitmap.config == Bitmap.Config.HARDWARE) continue
         }
         val area = image.width * image.height
-        if (exact) {
-            if (area > bestExactArea) {
-                bestExactArea = area
-                bestExact = CachedArtworkMemoryEntry(key, image, exactUriMatch = true)
-            }
-        } else if (area > bestAlbumArea) {
+        if (area > bestExactArea) {
+            bestExactArea = area
+            bestExact = CachedArtworkMemoryEntry(key, image, exactUriMatch = true)
+        }
+    }
+    if (bestExact != null) return bestExact
+    // 第二遍才做专辑封面匹配，这条路径需要对每个 key 解析 URI。
+    val targetAlbumArt = LocalAudioArtwork.parse(artwork)?.albumArtUri?.takeIf { it.isNotBlank() } ?: return null
+    var bestAlbum: CachedArtworkMemoryEntry? = null
+    var bestAlbumArea = -1
+    for (key in cache.keys) {
+        val keyUri = key.key
+        if (keyUri == artwork) continue
+        if (LocalAudioArtwork.parse(keyUri)?.albumArtUri != targetAlbumArt) continue
+        val image = cache[key]?.image ?: continue
+        if (requireSoftwareBitmap) {
+            val bitmap = runCatching { image.toBitmap() }.getOrNull() ?: continue
+            if (bitmap.config == Bitmap.Config.HARDWARE) continue
+        }
+        val area = image.width * image.height
+        if (area > bestAlbumArea) {
             bestAlbumArea = area
             bestAlbum = CachedArtworkMemoryEntry(key, image, exactUriMatch = false)
         }
     }
-    return bestExact ?: bestAlbum
+    return bestAlbum
 }
 
 private fun cachedInitialArtworkSeed(artwork: String, useOklab: Boolean = false): Int? {
@@ -122,6 +139,32 @@ private fun recordArtworkSeed(artwork: String, seed: Int, useOklab: Boolean = fa
     }
 }
 
+private fun seedPrefKey(artwork: String, useOklab: Boolean): String =
+    (if (useOklab) "o:" else "m:") + artwork
+
+private fun readPersistedArtworkSeed(context: Context, artwork: String, useOklab: Boolean): Int? {
+    if (artwork.isBlank()) return null
+    return runCatching {
+        val prefs = context.getSharedPreferences(ARTWORK_SEED_PERSIST_PREFS, Context.MODE_PRIVATE)
+        prefs.getInt(seedPrefKey(artwork, useOklab), Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
+    }.getOrNull()
+}
+
+private fun writePersistedArtworkSeed(context: Context, artwork: String, seed: Int, useOklab: Boolean) {
+    if (artwork.isBlank()) return
+    runCatching {
+        val prefs = context.getSharedPreferences(ARTWORK_SEED_PERSIST_PREFS, Context.MODE_PRIVATE)
+        val key = seedPrefKey(artwork, useOklab)
+        val editor = prefs.edit().putInt(key, seed)
+        val all = prefs.all
+        if (all.size >= ARTWORK_SEED_PERSIST_LIMIT) {
+            all.keys.asSequence().filter { it != key }.take((all.size - ARTWORK_SEED_PERSIST_LIMIT + 32).coerceAtLeast(1))
+                .forEach { editor.remove(it) }
+        }
+        editor.apply()
+    }
+}
+
 private fun coverMonetSeed(bitmap: Bitmap?): Int {
     val fallback = DEFAULT_ARTWORK_SEED
     if (bitmap == null) return fallback
@@ -141,45 +184,64 @@ internal fun rememberPlayerArtworkSeed(artwork: String): Int =
 @Composable
 internal fun rememberPlayerArtworkColorSeed(artwork: String, useOklab: Boolean): Int {
     val context = LocalContext.current
-    val initialSeed = remember(artwork, useOklab) { cachedInitialArtworkSeed(artwork, useOklab) }
-    val seed by produceState(initialSeed ?: DEFAULT_ARTWORK_SEED, artwork, useOklab) {
+    val initialSeed = remember(artwork, useOklab) {
+        cachedInitialArtworkSeed(artwork, useOklab) ?: readPersistedArtworkSeed(context.applicationContext, artwork, useOklab)
+    }
+    // 切歌时沿用上一首已解析的 seed，直到新封面取色完成，避免先闪回默认紫色再跳色。
+    var seed by remember { mutableIntStateOf(initialSeed ?: DEFAULT_ARTWORK_SEED) }
+    LaunchedEffect(artwork, useOklab) {
         if (artwork.isBlank()) {
-            value = DEFAULT_ARTWORK_SEED
-            return@produceState
+            seed = DEFAULT_ARTWORK_SEED
+            return@LaunchedEffect
         }
-        val primaryCache = if (useOklab) oklabArtworkSeedCache else artworkSeedCache
-        synchronized(primaryCache) { primaryCache[artwork] }?.let {
-            value = it
-            return@produceState
+        cachedInitialArtworkSeed(artwork, useOklab)?.let {
+            seed = it
+            return@LaunchedEffect
         }
-        val imageLoader = SingletonImageLoader.get(context)
-        val cachedSoftware = findCachedArtworkMemoryEntry(
-            imageLoader = imageLoader,
-            artwork = artwork,
-            requireSoftwareBitmap = true,
-        )
+        readPersistedArtworkSeed(context.applicationContext, artwork, useOklab)?.let {
+            recordArtworkSeed(artwork, it, useOklab)
+            seed = it
+            return@LaunchedEffect
+        }
+        // 防抖：快速连切多首时只给最终停留的封面做解码/取色。
+        delay(ARTWORK_SEED_DEBOUNCE_MS)
+        val appContext = context.applicationContext
+        val imageLoader = SingletonImageLoader.get(appContext)
         val computed = withContext(Dispatchers.IO) {
-            val bitmap = if (cachedSoftware != null && cachedSoftware.exactUriMatch) {
-                runCatching { cachedSoftware.image.toBitmap() }.getOrNull()
-            } else {
-                runCatching {
-                    (imageLoader.execute(
-                        ImageRequest.Builder(context)
-                            .data(artwork)
-                            .size(128)
-                            .allowHardware(false)
-                            .build(),
-                    ) as? SuccessResult)?.image?.toBitmap()
-                }.getOrNull()
-            }
-            if (useOklab) {
-                btm.m.auraplayer.ui.OklabThemeEngine.extractOklabSeed(bitmap, DEFAULT_ARTWORK_SEED)
-            } else {
-                coverMonetSeed(bitmap)
+            artworkSeedExtractionMutex.withLock {
+                cachedInitialArtworkSeed(artwork, useOklab)?.let { return@withLock it }
+                readPersistedArtworkSeed(appContext, artwork, useOklab)?.let {
+                    recordArtworkSeed(artwork, it, useOklab)
+                    return@withLock it
+                }
+                val cachedSoftware = findCachedArtworkMemoryEntry(
+                    imageLoader = imageLoader,
+                    artwork = artwork,
+                    requireSoftwareBitmap = true,
+                )
+                val bitmap = if (cachedSoftware != null && cachedSoftware.exactUriMatch) {
+                    runCatching { cachedSoftware.image.toBitmap() }.getOrNull()
+                } else {
+                    runCatching {
+                        (imageLoader.execute(
+                            ImageRequest.Builder(appContext)
+                                .data(artwork)
+                                .size(128)
+                                .allowHardware(false)
+                                .build(),
+                        ) as? SuccessResult)?.image?.toBitmap()
+                    }.getOrNull()
+                }
+                if (useOklab) {
+                    btm.m.auraplayer.ui.OklabThemeEngine.extractOklabSeed(bitmap, DEFAULT_ARTWORK_SEED)
+                } else {
+                    coverMonetSeed(bitmap)
+                }
             }
         }
         recordArtworkSeed(artwork, computed, useOklab)
-        value = computed
+        withContext(Dispatchers.IO) { writePersistedArtworkSeed(appContext, artwork, computed, useOklab) }
+        seed = computed
     }
     return seed
 }
@@ -195,62 +257,10 @@ internal fun rememberSmoothArtworkColorSeed(
     useOklab: Boolean,
     fallbackSeed: Int,
 ): Int {
-    val context = LocalContext.current
-    var seed by remember {
-        mutableIntStateOf(
-            if (artwork.isBlank()) {
-                fallbackSeed
-            } else {
-                cachedInitialArtworkSeed(artwork, useOklab) ?: fallbackSeed
-            },
-        )
-    }
-    LaunchedEffect(artwork, useOklab, fallbackSeed) {
-        if (artwork.isBlank()) {
-            seed = fallbackSeed
-            return@LaunchedEffect
-        }
-        val primaryCache = if (useOklab) oklabArtworkSeedCache else artworkSeedCache
-        synchronized(primaryCache) { primaryCache[artwork] }?.let {
-            seed = it
-            return@LaunchedEffect
-        }
-        val imageLoader = SingletonImageLoader.get(context)
-        val cachedSoftware = findCachedArtworkMemoryEntry(
-            imageLoader = imageLoader,
-            artwork = artwork,
-            requireSoftwareBitmap = true,
-        )
-        val computed = withContext(Dispatchers.IO) {
-            val bitmap = if (cachedSoftware != null && cachedSoftware.exactUriMatch) {
-                runCatching { cachedSoftware.image.toBitmap() }.getOrNull()
-            } else {
-                runCatching {
-                    (imageLoader.execute(
-                        ImageRequest.Builder(context)
-                            .data(artwork)
-                            .size(128)
-                            .allowHardware(false)
-                            .build(),
-                    ) as? SuccessResult)?.image?.toBitmap()
-                }.getOrNull()
-            }
-            if (bitmap == null) {
-                null
-            } else if (useOklab) {
-                btm.m.auraplayer.ui.OklabThemeEngine.extractOklabSeed(bitmap, fallbackSeed)
-            } else {
-                coverMonetSeed(bitmap)
-            }
-        }
-        if (computed != null) {
-            recordArtworkSeed(artwork, computed, useOklab)
-            seed = computed
-        } else {
-            seed = fallbackSeed
-        }
-    }
-    return seed
+    if (artwork.isBlank()) return fallbackSeed
+    // 和播放页共用同一份防抖/持久缓存取色逻辑，切歌与主题取色不会各自重复解码。
+    val seed = rememberPlayerArtworkColorSeed(artwork, useOklab)
+    return if (seed == DEFAULT_ARTWORK_SEED) fallbackSeed else seed
 }
 
 @Composable
@@ -458,16 +468,21 @@ private class AmbientAuroraShaderRenderer {
     ): Boolean {
         val activeShader = shader ?: return false
         val activePaint = paint ?: return false
-        activeShader.setFloatUniform("uResolution", scope.size.width.coerceAtLeast(1f), scope.size.height.coerceAtLeast(1f))
-        activeShader.setFloatUniform("uBase", base.red, base.green, base.blue, base.alpha)
-        activeShader.setFloatUniform("uOrb0", orb0.red, orb0.green, orb0.blue, orb0.alpha)
-        activeShader.setFloatUniform("uOrb1", orb1.red, orb1.green, orb1.blue, orb1.alpha)
-        activeShader.setFloatUniform("uOrb2", orb2.red, orb2.green, orb2.blue, orb2.alpha)
-        activeShader.setFloatUniform("uPhase", phase)
-        scope.drawIntoCanvas { canvas ->
-            canvas.nativeCanvas.drawRect(0f, 0f, scope.size.width, scope.size.height, activePaint)
-        }
-        return true
+        // 注意：RuntimeShader 只能在硬件加速 Canvas 上绘制；不能先画进软件 Bitmap 再放大，
+        // 否则 Android 会直接抛 “Software rendering doesn't support RuntimeShader”。
+        // 功耗控制交给共享 30fps 帧驱动（相位更新降频）。
+        return runCatching {
+            activeShader.setFloatUniform("uResolution", scope.size.width.coerceAtLeast(1f), scope.size.height.coerceAtLeast(1f))
+            activeShader.setFloatUniform("uBase", base.red, base.green, base.blue, base.alpha)
+            activeShader.setFloatUniform("uOrb0", orb0.red, orb0.green, orb0.blue, orb0.alpha)
+            activeShader.setFloatUniform("uOrb1", orb1.red, orb1.green, orb1.blue, orb1.alpha)
+            activeShader.setFloatUniform("uOrb2", orb2.red, orb2.green, orb2.blue, orb2.alpha)
+            activeShader.setFloatUniform("uPhase", phase)
+            scope.drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.drawRect(0f, 0f, scope.size.width, scope.size.height, activePaint)
+            }
+            true
+        }.getOrDefault(false)
     }
 }
 
@@ -490,18 +505,21 @@ internal fun PlayerAmbientBackground(
     val tertiary by animateColorAsState(targetTertiary, colorSpec, label = "ambientMonetTertiary")
     val base by animateColorAsState(targetBase, colorSpec, label = "ambientMonetBase")
     var phase by remember { mutableFloatStateOf(0f) }
+    var lastFrameAt by remember { mutableLongStateOf(0L) }
     val shaderRenderer = remember { AmbientAuroraShaderRenderer() }
-    LaunchedEffect(animate, visible) {
+    LaunchedEffect(visible) {
         if (!visible) {
             phase = 0f
-            return@LaunchedEffect
+            lastFrameAt = 0L
         }
-        if (!animate) return@LaunchedEffect
-        var last = withFrameNanos { it }
-        while (true) {
-            val now = withFrameNanos { it }
-            phase = (phase + ((now - last) / 1e9f).coerceAtMost(.05f) * (2 * PI / 12).toFloat()) % (2 * PI).toFloat()
-            last = now
+    }
+    // 极光/迷雾是慢变量，接入共享 30fps 帧驱动，避免高刷屏上逐 vsync 或错峰定时重绘。
+    PlayerFrameEffect(enabled = animate && visible, fps = PLAYER_FRAME_30_FPS) { now ->
+        val last = lastFrameAt
+        lastFrameAt = now
+        if (last != 0L) {
+            val dt = ((now - last) / 1000f).coerceAtMost(.05f)
+            phase = (phase + dt * (2 * PI / 12).toFloat()) % (2 * PI).toFloat()
         }
     }
     Canvas(modifier) {

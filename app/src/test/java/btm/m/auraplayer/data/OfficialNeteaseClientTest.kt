@@ -23,7 +23,20 @@ class OfficialNeteaseClientTest {
     private fun withServer(block: (MockWebServer, OfficialNeteaseClient) -> Unit) {
         val server = MockWebServer().apply { start(InetAddress.getByName("127.0.0.1"), 0) }
         val base = "http://127.0.0.1:${server.port}"
-        try { block(server, OfficialNeteaseClient({ "MUSIC_U=test-session; __csrf=csrf" }, OkHttpClient(), base, base)) }
+        try {
+            block(
+                server,
+                OfficialNeteaseClient(
+                    { "MUSIC_U=test-session; __csrf=csrf" },
+                    OkHttpClient(),
+                    webOrigin = base,
+                    streamOrigin = base,
+                    eapiOrigin = base,
+                    clientlogOrigin = base,
+                    clientlog3Origin = base,
+                ),
+            )
+        }
         finally { server.shutdown() }
     }
     @Test fun requestsPlaybackAtOfficialEapiWithoutPuttingSessionInUrl() = withServer { server, client ->

@@ -487,19 +487,49 @@ object AuraSingSeparator {
         onTempCreated: (File) -> Unit,
     ): Uri {
         val parsed = Uri.parse(uriString)
-        if (parsed.scheme == "aura" && parsed.host == "netease") {
-            val id = parsed.lastPathSegment?.toLongOrNull() ?: error("无效的歌曲 ID")
-            val qualityName = parsed.getQueryParameter("quality") ?: PlaybackPreferences(app).quality.level
-            val tmp = File.createTempFile("sing_src_", ".audio", workDir)
-            onTempCreated(tmp)
-            if (PlaybackAudioCache.copyIfFullyCached(app, PlaybackAudioCache.key(app, id, qualityName), tmp)) {
-                return Uri.fromFile(tmp)
+        if (parsed.scheme == "aura") {
+            val host = parsed.host.orEmpty()
+            val prefs = PlaybackPreferences(app)
+            val resolvedUrl: String
+            val referer: String
+            var reusableTemp: File? = null
+            when (host) {
+                "netease" -> {
+                    val id = parsed.lastPathSegment?.toLongOrNull() ?: error("无效的歌曲 ID")
+                    val qualityName = parsed.getQueryParameter("quality") ?: prefs.quality.level
+                    val tmp = File.createTempFile("sing_src_", ".audio", workDir)
+                    onTempCreated(tmp)
+                    if (PlaybackAudioCache.copyIfFullyCached(app, PlaybackAudioCache.key(app, id, qualityName), tmp)) {
+                        return Uri.fromFile(tmp)
+                    }
+                    reusableTemp = tmp
+                    resolvedUrl = app.api.resolveBlocking(id, qualityName)
+                    referer = "https://music.163.com/"
+                }
+                "qqmusic" -> {
+                    val mid = parsed.lastPathSegment ?: error("无效的歌曲 ID")
+                    val qualityName = parsed.getQueryParameter("quality")
+                        ?: prefs.defaultQualityForProvider(btm.m.auraplayer.data.PROVIDER_QQ).level
+                    resolvedUrl = app.qq.resolveBlocking(mid, qualityName)
+                    referer = "https://y.qq.com/"
+                }
+                "kugou" -> {
+                    val hash = parsed.lastPathSegment ?: error("无效的歌曲 ID")
+                    val albumAudioId = parsed.getQueryParameter("albumAudioId").orEmpty()
+                    val qualityName = parsed.getQueryParameter("quality")
+                        ?: prefs.defaultQualityForProvider(btm.m.auraplayer.data.PROVIDER_KUGOU).level
+                    val stream = app.kugou.songUrlBlocking(hash, albumAudioId, qualityName)
+                        ?: error("无法获取歌曲播放地址")
+                    resolvedUrl = stream.url
+                    referer = "https://www.kugou.com/"
+                }
+                else -> return parsed
             }
-            val resolvedUrl = app.api.resolveBlocking(id, qualityName)
             if (resolvedUrl.isBlank()) error("无法获取歌曲播放地址")
+            val tmp = reusableTemp ?: File.createTempFile("sing_src_", ".audio", workDir).also(onTempCreated)
             val request = Request.Builder()
                 .url(resolvedUrl)
-                .header("Referer", "https://music.163.com/")
+                .header("Referer", referer)
                 .build()
             httpClient.newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) error("音频下载失败 (HTTP ${resp.code})")

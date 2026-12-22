@@ -7,7 +7,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -19,6 +21,9 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.foundation.shape.CircleShape
+
+/** 封面模拟 AOD：关闭所有按压/发光类动效。 */
+val LocalStaticAod = compositionLocalOf { false }
 
 /**
  * 与搜索页关闭按钮一致的按压反馈：放大到 [scaleUp] 再回弹 + 内部白色光晕。
@@ -32,18 +37,19 @@ internal fun Modifier.pressBloom(
     glowAlpha: Float = 0.30f,
     scaleUp: Float = 1.10f,
 ): Modifier {
+    val staticAod = LocalStaticAod.current
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) scaleUp else 1f,
-        animationSpec = spring(
+        targetValue = if (pressed && !staticAod) scaleUp else 1f,
+        animationSpec = if (staticAod) snap() else spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow,
         ),
         label = "pressBloomScale",
     )
     val glow by animateFloatAsState(
-        targetValue = if (pressed) 1f else 0f,
-        animationSpec = tween(140),
+        targetValue = if (pressed && !staticAod) 1f else 0f,
+        animationSpec = if (staticAod) snap() else tween(140),
         label = "pressBloomGlow",
     )
     return this
@@ -54,7 +60,7 @@ internal fun Modifier.pressBloom(
         .clip(shape)
         .drawWithContent {
             drawContent()
-            if (glow > 0.01f) {
+            if (!staticAod && glow > 0.01f) {
                 drawRect(
                     Brush.radialGradient(
                         colors = listOf(
@@ -131,17 +137,18 @@ internal fun Modifier.pressGlow(
     glowColor: Color = Color.White,
     glowAlpha: Float = 0.26f,
 ): Modifier {
+    val staticAod = LocalStaticAod.current
     val pressed by interactionSource.collectIsPressedAsState()
     val glow by animateFloatAsState(
-        targetValue = if (pressed) 1f else 0f,
-        animationSpec = tween(140),
+        targetValue = if (pressed && !staticAod) 1f else 0f,
+        animationSpec = if (staticAod) snap() else tween(140),
         label = "pressGlow",
     )
     return this
         .clip(shape)
         .drawWithContent {
             drawContent()
-            if (glow > 0.01f) {
+            if (!staticAod && glow > 0.01f) {
                 drawRect(
                     Brush.radialGradient(
                         colors = listOf(

@@ -178,7 +178,7 @@ internal fun TagEditorPage(model: AuraViewModel, song: Song, back: () -> Unit, i
         }) { padding, _ ->
         val pagePadding = PaddingValues(start = LocalAuraLayout.current.pageMargin, end = LocalAuraLayout.current.pageMargin,
             top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 100.dp)
-        LazyColumn(pageContentModifier(), contentPadding = pagePadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        WheelLazyColumn(pageContentModifier(), contentPadding = pagePadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 TagCoverPreview(draft?.cover, song.artwork, Modifier.fillMaxWidth().clickable(enabled = !loading && !busy) {
                     coverDraft = draft?.cover; coverOpen = true

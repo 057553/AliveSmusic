@@ -269,7 +269,7 @@ internal fun DesktopWidgetSettingsPage(
         tr("widget_tap_open_app", "打开应用首页"),
     )
 
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),

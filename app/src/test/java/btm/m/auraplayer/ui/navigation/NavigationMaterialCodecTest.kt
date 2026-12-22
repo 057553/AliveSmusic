@@ -11,9 +11,7 @@ class NavigationMaterialCodecTest {
         for (raw in listOf("", "broken", "[]", "{}", "null")) {
             assertEquals(defaults, NavigationMaterialCodec.decode(raw))
         }
-        assertEquals(244, defaults.getValue(NavigationStyle.HYPER_OS_FLOATING).blur)
-        assertEquals(42, defaults.getValue(NavigationStyle.HYPER_OS_FLOATING).opacity)
-        assertEquals(160, defaults.getValue(NavigationStyle.HARMONY_OS_FLOATING).blur)
+        assertEquals(169, defaults.getValue(NavigationStyle.HYPER_OS).selectionOpacity)
         assertEquals(null, defaults.getValue(NavigationStyle.LIQUID_GLASS).dispersion)
     }
 
@@ -27,17 +25,16 @@ class NavigationMaterialCodecTest {
     }
 
     @Test fun partialRecipeKeepsMissingFieldsAndOtherStylesAtDefaults() {
-        val decoded = NavigationMaterialCodec.decode("""{"harmony_os_floating":{"blur":25}}""")
-        assertEquals(defaults.getValue(NavigationStyle.HARMONY_OS_FLOATING).copy(blur = 25), decoded[NavigationStyle.HARMONY_OS_FLOATING])
-        assertEquals(defaults[NavigationStyle.HYPER_OS_FLOATING], decoded[NavigationStyle.HYPER_OS_FLOATING])
-        assertEquals(defaults[NavigationStyle.LIQUID_GLASS], decoded[NavigationStyle.LIQUID_GLASS])
+        val decoded = NavigationMaterialCodec.decode("""{"liquid_glass":{"blur":25}}""")
+        assertEquals(defaults.getValue(NavigationStyle.LIQUID_GLASS).copy(blur = 25), decoded[NavigationStyle.LIQUID_GLASS])
+        assertEquals(defaults[NavigationStyle.HYPER_OS], decoded[NavigationStyle.HYPER_OS])
     }
 
     @Test fun existingFloatingRecipeDoesNotSetNewNavigationStyles() {
-        val decoded = NavigationMaterialCodec.decode("""{"hyper_os_floating":{"blur":17,"selectionOpacity":9}}""")
-        assertEquals(17, decoded.getValue(NavigationStyle.HYPER_OS_FLOATING).blur)
-        assertEquals(NavigationMaterial(), decoded.getValue(NavigationStyle.HYPER_OS))
-        assertEquals(NavigationMaterial(selectionOpacity = 169), decoded.getValue(NavigationStyle.SOFT_GLASS))
+        val decoded = NavigationMaterialCodec.decode("""{"hyper_os":{"blur":17,"selectionOpacity":9}}""")
+        assertEquals(17, decoded.getValue(NavigationStyle.HYPER_OS).blur)
+        assertEquals(9, decoded.getValue(NavigationStyle.HYPER_OS).selectionOpacity)
+        assertEquals(NavigationMaterial(), decoded.getValue(NavigationStyle.LIQUID_GLASS))
     }
 
     @Test fun untrustedImportedValuesStayWithinRendererBounds() {
@@ -49,10 +46,9 @@ class NavigationMaterialCodecTest {
     @Test fun defaultRoundTripRetainsNullableDispersionAndResetIsolation() {
         assertEquals(defaults, NavigationMaterialCodec.decode(NavigationMaterialCodec.encode(defaults)))
         val custom = defaults.mapValues { (_, value) -> value.copy(blur = 0) }
-        val reset = custom + (NavigationStyle.HYPER_OS_FLOATING to NavigationMaterialSettings.defaults(NavigationStyle.HYPER_OS_FLOATING))
+        val reset = custom + (NavigationStyle.HYPER_OS to NavigationMaterialSettings.defaults(NavigationStyle.HYPER_OS))
         val decoded = NavigationMaterialCodec.decode(NavigationMaterialCodec.encode(reset))
-        assertEquals(defaults[NavigationStyle.HYPER_OS_FLOATING], decoded[NavigationStyle.HYPER_OS_FLOATING])
-        assertEquals(0, decoded.getValue(NavigationStyle.HARMONY_OS_FLOATING).blur)
+        assertEquals(defaults[NavigationStyle.HYPER_OS], decoded[NavigationStyle.HYPER_OS])
         assertEquals(0, decoded.getValue(NavigationStyle.LIQUID_GLASS).blur)
     }
 }

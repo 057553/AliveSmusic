@@ -83,7 +83,7 @@ fun SwitchUserPage(model: AuraViewModel, padding: PaddingValues, isQq: Boolean =
     var cookiesDialogAccount by remember { mutableStateOf<StoredCloudAccount?>(null) }
     cookiesAccount?.let { cookiesDialogAccount = it }
 
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (accounts.isNotEmpty()) {
             item {
                 SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {

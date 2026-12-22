@@ -122,7 +122,7 @@ internal fun BlockedSongsPage(model: AuraViewModel, padding: PaddingValues) {
         onDispose { stopAudition() }
     }
 
-    LazyColumn(
+    WheelLazyColumn(
         modifier = pageContentModifier(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),

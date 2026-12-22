@@ -32,7 +32,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -147,7 +146,7 @@ internal fun IosUsbVolumeHud(
 
     val collapseProgress by animateFloatAsState(
         targetValue = if (collapsed && state.usbVolumeCollapseOnRepeat) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+        animationSpec = AuraMotion.sheet(),
         label = "usbVolumeCollapse",
     )
     val animatedFill by animateFloatAsState(
@@ -171,6 +170,7 @@ internal fun IosUsbVolumeHud(
         NavigationStyle.HYPER_OS_FLOATING, NavigationStyle.SOFT_GLASS, NavigationStyle.COUI,
         NavigationStyle.ALIVE -> if (isDarkTheme) Color.Black.copy(alpha = 0.30f) else Color(0xFFF5F5F5).copy(alpha = 0.42f)
         NavigationStyle.HARMONY_OS_FLOATING -> if (isDarkTheme) Color.Black.copy(alpha = 0.36f) else Color(0xFFF5F5F5).copy(alpha = 0.48f)
+        NavigationStyle.SMOOTH -> if (isDarkTheme) Color(0xFF1E1E1E).copy(alpha = 0.84f) else Color(0xFFF7F7F7).copy(alpha = 0.88f)
         NavigationStyle.HYPER_OS -> if (isDarkTheme) Color(0xFF242424).copy(alpha = 0.88f) else Color(0xFFF5F5F5).copy(alpha = 0.82f)
         NavigationStyle.MATERIAL -> if (isDarkTheme) Color(0xFF282430) else Color(0xFFECE6F0)
         NavigationStyle.ONE -> if (isDarkTheme) Color(0xFF1B1B1B) else Color(0xFFFFFFFF)
@@ -196,7 +196,7 @@ internal fun IosUsbVolumeHud(
 
         val appear = appearAnim.value.coerceIn(0f, 1f)
         val appearScale = lerp(0.24f, 1f, appear)
-        val appearBlurDp = (1f - appear) * 14f
+        // 入场只做透明度/缩放/位移；逐帧变化的 Modifier.blur 会在玻璃背板模糊之外再重建一层 RenderEffect。
         val appearSlideX = with(density) {
             val slide = (1f - appear) * 22.dp.toPx()
             if (isLeft) -slide else slide
@@ -279,7 +279,6 @@ internal fun IosUsbVolumeHud(
                     translationY = -stretch * 4.dp.toPx()
                     transformOrigin = TransformOrigin(0.5f, if (stretch >= 0f) 1f else 0f)
                 }
-                .then(if (appearBlurDp > 0.1f) Modifier.blur(appearBlurDp.dp) else Modifier)
                 .clip(CircleShape)
                 .then(backdropModifier)
                 .pointerInput(pillHeightPx) {

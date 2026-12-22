@@ -284,7 +284,7 @@ internal fun HomeSearchOverlay(
             ) { snapshot ->
                 val listState = rememberLazyListState()
                 val resultColumns = if (LocalAuraLayout.current.tablet || landscapeLayout) 2 else 1
-                LazyColumn(
+                WheelLazyColumn(
                     Modifier.fillMaxSize().imePadding(),
                     state = listState,
                     userScrollEnabled = expanded && contentAlpha > .98f,
@@ -440,7 +440,7 @@ internal fun HomeSearchOverlay(
         // Draw the elevation at the overlay root, above the field and below the button.
         // The glass button records its own layer and can swallow a child shadow; a
         // sibling canvas keeps the falloff on screen exactly like the navigation bar.
-        SearchButtonShadow(buttonLeft, buttonTop, buttonSize, dark)
+        if (navigationStyle != NavigationStyle.SMOOTH.preferenceValue) SearchButtonShadow(buttonLeft, buttonTop, buttonSize, dark)
         SearchRoundButton(
             backdrop = foregroundBackdrop, size = buttonSize, primary = primaryButton, navigationStyle = navigationStyle,
             miuixBackdrop = if (navigationStyle == NavigationStyle.HYPER_OS.preferenceValue && config.material == SearchMaterial.FOLLOW_GLOBAL) {
@@ -768,6 +768,51 @@ internal fun SearchRoundButton(
     drawShadow: Boolean = true,
     onClick: () -> Unit,
 ) {
+    if (!forceSoftSurface && !useSearchMaterial && navigationStyle == NavigationStyle.SMOOTH.preferenceValue) {
+        // 流畅材质：纯色半透明圆钮，不做实时模糊采样、不做阴影/内晕光/图标模糊。
+        val scheme = MiuixTheme.colorScheme
+        val branchDark = scheme.surface.luminance() < .5f
+        val fill = when {
+            primary -> scheme.primary.copy(alpha = .88f)
+            branchDark -> Color(0xFF1E1E1E).copy(alpha = .86f)
+            else -> Color(0xFFF7F7F7).copy(alpha = .90f)
+        }
+        val ink = if (primary) scheme.onPrimary else scheme.onSurface
+        Box(
+            modifier
+                .requiredSize(size)
+                .graphicsLayer { alpha = motionAlpha }
+                .clip(CircleShape)
+                .background(fill, CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = enabled,
+                    onClick = onClick,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (iconRes != null) {
+                androidx.compose.foundation.Image(
+                    painterResource(iconRes), tr("next_track", "下一曲"),
+                    Modifier.size(24.dp).graphicsLayer { alpha = 1f - closeProgress },
+                    colorFilter = ColorFilter.tint(ink),
+                )
+            } else {
+                Icon(
+                    icon ?: MiuixIcons.Symbol.Search.toImageVector(),
+                    if (closeProgress < .5f) tr("category_search_open", "搜索音乐") else null,
+                    Modifier.size(24.dp).graphicsLayer { alpha = 1f - closeProgress }, tint = ink,
+                )
+            }
+            Icon(
+                MiuixIcons.Symbol.Close1.toImageVector(),
+                if (closeProgress >= .5f) tr("category_search_close", "关闭搜索") else null,
+                Modifier.size(24.dp).graphicsLayer { alpha = closeProgress }, tint = ink,
+            )
+        }
+        return
+    }
     if (!forceSoftSurface && !useSearchMaterial && navigationStyle == NavigationStyle.HYPER_OS.preferenceValue) {
         val hostDark = MiuixTheme.colorScheme.surface.luminance() < .5f
         SearchActionShadowHost(size, hostDark, modifier, drawShadow) { buttonModifier ->
@@ -956,6 +1001,10 @@ private fun Modifier.searchGlass(
     colorStyle: Boolean,
     shadow: (() -> Shadow?)? = { SearchMaterialTokens.shadow(SearchMaterialTokens.Card, dark) },
 ): Modifier {
+    // 流畅材质：纯色半透明表面，无实时模糊采样、无阴影/内晕光。
+    if (navigationStyle == NavigationStyle.SMOOTH.preferenceValue) {
+        return background(surfaceColor.copy(alpha = if (dark) .86f else .90f), shape)
+    }
     if (LocalAdvancedMaterialEnabled.current && isRuntimeShaderSupported()) {
         return softGlassSurface(
             backdrop = backdrop,
@@ -1008,15 +1057,16 @@ private fun SearchGlassCard(
     plain: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val smoothCard = navigationStyle == NavigationStyle.SMOOTH.preferenceValue
     if (plain) {
         val shape = RoundedCornerShape(18.dp)
         Card(
             modifier = Modifier.fillMaxWidth()
-                .materialSurfaceShadow(
+                .then(if (smoothCard) Modifier else Modifier.materialSurfaceShadow(
                     shape,
                     SearchMaterialTokens.shadow(SearchMaterialTokens.Card, dark),
                     material.shadowScale(),
-                )
+                ))
                 .border(0.8.dp, MiuixTheme.colorScheme.outline.copy(alpha = .12f), shape),
             cornerRadius = 18.dp,
             colors = CardDefaults.defaultColors(
@@ -1033,11 +1083,11 @@ private fun SearchGlassCard(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .materialSurfaceShadow(
+                .then(if (smoothCard) Modifier else Modifier.materialSurfaceShadow(
                     oneShape,
                     SearchMaterialTokens.shadow(SearchMaterialTokens.Card, dark),
                     material.shadowScale(),
-                )
+                ))
                 .border(BorderStroke(0.75.dp, Color(palette.divider)), oneShape),
             cornerRadius = OneUiCardRadius,
             colors = CardDefaults.defaultColors(color = Color(palette.card)),
@@ -1051,11 +1101,11 @@ private fun SearchGlassCard(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .materialSurfaceShadow(
+                .then(if (smoothCard) Modifier else Modifier.materialSurfaceShadow(
                     m3Shape,
                     SearchMaterialTokens.shadow(SearchMaterialTokens.Card, dark),
                     material.shadowScale(),
-                )
+                ))
                 .border(BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = .28f)), m3Shape),
             cornerRadius = 24.dp,
             colors = CardDefaults.defaultColors(color = scheme.surfaceContainerLow),
@@ -1070,11 +1120,11 @@ private fun SearchGlassCard(
     } }
     val surface = MiuixTheme.colorScheme.surfaceContainer
     Card(modifier = Modifier.fillMaxWidth()
-        .materialSurfaceShadow(
+        .then(if (smoothCard) Modifier else Modifier.materialSurfaceShadow(
             shape,
             SearchMaterialTokens.shadow(SearchMaterialTokens.Card, dark),
             material.shadowScale(),
-        )
+        ))
         .searchGlass(backdrop, shape, surface, navigationStyle, material, dark, colorStyle, shadow = null)
         .clip(shape).then(highlight.gestureModifier).then(highlight.modifier),
         cornerRadius = 22.5.dp, colors = CardDefaults.defaultColors(color = Color.Transparent), content = content)

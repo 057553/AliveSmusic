@@ -429,25 +429,12 @@ internal fun AlbumInfoBackground(collection: MusicCollection, modifier: Modifier
         Box(modifier.background(base))
         return
     }
-    val bgRequest = remember(collection.artwork, context) {
-        if (collection.artwork.isBlank()) null
-        else {
-            val placeholderKey = findCachedArtworkMemoryEntry(SingletonImageLoader.get(context), collection.artwork)?.key
-            ImageRequest.Builder(context)
-                .data(collection.artwork)
-                .size(512)
-                .precision(Precision.INEXACT)
-                .apply { if (placeholderKey != null) placeholderMemoryCacheKey(placeholderKey) }
-                .build()
-        }
-    }
+    val blurredBackdrop = rememberBlurredAlbumBackdrop(collection.artwork)
     Box(modifier.clipToBounds().background(base)) {
-        if (bgRequest != null) AsyncImage(
-            model = bgRequest,
+        if (blurredBackdrop != null) Image(
+            bitmap = blurredBackdrop,
             contentDescription = null,
-            modifier = Modifier.matchParentSize()
-                .graphicsLayer { scaleX = 1.15f; scaleY = 1.15f }
-                .blur(48.dp),
+            modifier = Modifier.matchParentSize(),
             contentScale = ContentScale.Crop,
         )
         Box(Modifier.matchParentSize().background(base.copy(alpha = .72f)))
@@ -595,6 +582,8 @@ internal fun CatalogDetailPage(
     val accent = tokens.accent
     val onAccent = tokens.onAccent
     val heroCardFill = tokens.cardFill
+    val infoArtworkSource = rememberSeamlessCardSource(cornerRadius = 16.dp, containerColor = tokens.surface)
+    val heroArtworkSource = rememberSeamlessCardSource(cornerRadius = 0.dp, containerColor = tokens.surface)
     val layout = LocalAuraLayout.current
     val margin = if (hasImmersiveHero) layout.pageMargin else (layout.width * .058f * 1.15f).dp
     val related = info?.albums ?: model.songs.filter { song -> tracks.any { it.artistId == song.artistId } }
@@ -610,13 +599,17 @@ internal fun CatalogDetailPage(
     val isQqAlbum = remember(collection.key, cloud?.playlist?.provider, tracks) {
         cloud?.playlist?.provider == "qq" || collection.key.startsWith("cloud:album:qq:") || tracks.any { it.isQq }
     }
+    // 酷狗专辑/歌手没有与网易云互通的收藏/关注接口；误走网易云会拿到 401。
+    val isKugouAlbum = remember(collection.key, cloud?.playlist?.provider, tracks) {
+        cloud?.playlist?.provider == "kugou" || collection.key.contains(":kugou:") || tracks.any { it.isKugou }
+    }
     val isCloudArtist = remember(collection.key) { collection.key.startsWith("cloud:artist:") }
-    val canSyncArtistFollow = artist && isCloudArtist && !isQqAlbum && artistId > 0L && model.cloudEnabled && model.account != null
-    val canSyncAlbumFavorite = !artist && !isQqAlbum && (cloud != null || collection.key.startsWith("cloud:album:")) &&
+    val canSyncArtistFollow = artist && isCloudArtist && !isQqAlbum && !isKugouAlbum && artistId > 0L && model.cloudEnabled && model.account != null
+    val canSyncAlbumFavorite = !artist && !isQqAlbum && !isKugouAlbum && (cloud != null || collection.key.startsWith("cloud:album:")) &&
         albumId > 0L && model.cloudEnabled && model.account != null
     LaunchedEffect(canSyncAlbumFavorite, collection.key, albumId, model.account?.userId) {
         if (canSyncAlbumFavorite) {
-            model.refreshAlbumFavorite(collection.key, albumId, isQqAlbum)
+            model.refreshAlbumFavorite(collection.key, albumId, isQqAlbum, isKugouAlbum)
         }
     }
     val remoteFollowed = if (canSyncArtistFollow) model.isArtistFollowed(artistId) else null
@@ -638,11 +631,11 @@ internal fun CatalogDetailPage(
         }
     }
     fun openAlbum(album: CatalogAlbum) { model.openCatalogAlbum(album, cloud = collection.key.startsWith("cloud:")) }
-    LazyColumn(pageContentModifier(), contentPadding = PaddingValues(bottom = padding.calculateBottomPadding()),
+    WheelLazyColumn(pageContentModifier(), contentPadding = PaddingValues(bottom = padding.calculateBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(0.dp)) {
         if (artist) item("hero") {
             val heroHeight = (LocalAuraLayout.current.width.dp / .95f).coerceIn(360.dp, 500.dp) * ArtistHeroHeightScale
-            Box(Modifier.fillMaxWidth().height(heroHeight)) {
+            Box(Modifier.fillMaxWidth().height(heroHeight).then(heroArtworkSource?.modifier ?: Modifier)) {
                 val heroBackdrop = rememberMiuixLayerBackdrop { drawContent() }
                 Box(
                     Modifier
@@ -679,7 +672,7 @@ internal fun CatalogDetailPage(
                             .progressiveTextureBlur(
                                 backdrop = heroBackdrop,
                                 shape = RectangleShape,
-                                blurRadius = 3.8f,
+                                blurRadius = 2.2f,
                                 gradient = ProgressiveBlur.Bottom,
                             ).drawWithContent {
                                 drawContent()
@@ -733,7 +726,7 @@ internal fun CatalogDetailPage(
                     }
                     Row(Modifier.padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                         IconButton(
-                            onClick = { if (destinationId > 0) open("artistInfo:$destinationId") },
+                            onClick = { heroArtworkSource.runClick { if (destinationId > 0) open("artistInfo:$destinationId") } },
                             modifier = Modifier.size(42.dp).background(heroCardFill, CircleShape),
                             enabled = destinationId > 0,
                         ) {
@@ -772,7 +765,7 @@ internal fun CatalogDetailPage(
             }
         } else if (immersiveAlbum && motionVideoPath != null) item("album_immersive_hero") {
             val heroHeight = (LocalAuraLayout.current.width.dp * 1.12f).coerceIn(360.dp, 540.dp)
-            Box(Modifier.fillMaxWidth().height(heroHeight)) {
+            Box(Modifier.fillMaxWidth().height(heroHeight).then(heroArtworkSource?.modifier ?: Modifier)) {
                 val heroBackdrop = rememberMiuixLayerBackdrop { drawContent() }
                 Box(
                     Modifier
@@ -806,7 +799,7 @@ internal fun CatalogDetailPage(
                             .progressiveTextureBlur(
                                 backdrop = heroBackdrop,
                                 shape = RectangleShape,
-                                blurRadius = 3.8f,
+                                blurRadius = 2.2f,
                                 gradient = ProgressiveBlur.Bottom,
                             ).drawWithContent {
                                 drawContent()
@@ -847,13 +840,13 @@ internal fun CatalogDetailPage(
                     AlbumHeroActions(
                         tracks = tracks,
                         destinationId = destinationId,
-                        isFavorite = model.isAlbumFavorite(collection.key, albumId, isQqAlbum),
+                        isFavorite = model.isAlbumFavorite(collection.key, albumId, isQqAlbum, isKugouAlbum),
                         iconButtonFill = heroCardFill,
                         foreground = foreground,
                         accent = accent,
                         onAccent = onAccent,
-                        onInfo = { open("albumInfo:$destinationId") },
-                        onFavorite = { model.toggleAlbumFavorite(collection, albumId, isQqAlbum, tracks) },
+                        onInfo = { heroArtworkSource.runClick { open("albumInfo:$destinationId") } },
+                        onFavorite = { model.toggleAlbumFavorite(collection, albumId, isQqAlbum, tracks, isKugou = isKugouAlbum) },
                         onPlay = { model.playCollection(tracks, content = cloud) },
                         onShuffle = { model.playCollection(tracks, content = cloud, shuffle = true) },
                     )
@@ -867,7 +860,9 @@ internal fun CatalogDetailPage(
                 } else {
                     Modifier.widthIn(max = 420.dp).fillMaxWidth().aspectRatio(1f)
                 }
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Artwork(collection.artwork, headerArtModifier) }
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Artwork(collection.artwork, headerArtModifier.then(infoArtworkSource?.modifier ?: Modifier))
+                }
                 Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
                         Text(collection.title, style = MiuixTheme.textStyles.title3, fontWeight = FontWeight.Bold, color = foreground, maxLines = 2)
@@ -877,13 +872,13 @@ internal fun CatalogDetailPage(
                     AlbumHeroActions(
                         tracks = tracks,
                         destinationId = destinationId,
-                        isFavorite = model.isAlbumFavorite(collection.key, albumId, isQqAlbum),
+                        isFavorite = model.isAlbumFavorite(collection.key, albumId, isQqAlbum, isKugouAlbum),
                         iconButtonFill = foreground.copy(alpha = .12f),
                         foreground = foreground,
                         accent = accent,
                         onAccent = onAccent,
-                        onInfo = { open("albumInfo:$destinationId") },
-                        onFavorite = { model.toggleAlbumFavorite(collection, albumId, isQqAlbum, tracks) },
+                        onInfo = { infoArtworkSource.runClick { open("albumInfo:$destinationId") } },
+                        onFavorite = { model.toggleAlbumFavorite(collection, albumId, isQqAlbum, tracks, isKugou = isKugouAlbum) },
                         onPlay = { model.playCollection(tracks, content = cloud) },
                         onShuffle = { model.playCollection(tracks, content = cloud, shuffle = true) },
                     )
@@ -1230,7 +1225,7 @@ internal fun AlbumInfoPage(
     var confirmDownload by remember(collection.key) { mutableStateOf(false) }
     val title = collection.title
     val artist = info?.artist?.ifBlank { collection.subtitle } ?: tracks.firstOrNull()?.artist.orEmpty()
-    LazyColumn(pageContentModifier(), contentPadding = PaddingValues(bottom = padding.calculateBottomPadding(), start = 28.dp, end = 28.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = PaddingValues(bottom = padding.calculateBottomPadding(), start = 28.dp, end = 28.dp)) {
         item {
             CatalogInfoArtworkCard(
                 artwork = collection.artwork,
@@ -1304,7 +1299,7 @@ internal fun ArtistInfoPage(
         collection.artwork.startsWith("https://") ||
         !motionVideoPath.isNullOrBlank()
     val description = info?.description?.trim().orEmpty()
-    LazyColumn(pageContentModifier(), contentPadding = PaddingValues(bottom = padding.calculateBottomPadding(), start = 28.dp, end = 28.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = PaddingValues(bottom = padding.calculateBottomPadding(), start = 28.dp, end = 28.dp)) {
         item {
             CatalogInfoArtworkCard(
                 artwork = collection.artwork,
@@ -1414,7 +1409,7 @@ internal fun ArtistContentsPage(
             }
             wasEmpty = tracks.isEmpty()
         }
-        LazyColumn(pageContentModifier(), state = listState, contentPadding = padding) {
+        WheelLazyColumn(pageContentModifier(), state = listState, contentPadding = padding) {
             itemsIndexed(tracks, key = { _, it -> it.key }) { index, song -> SongRow(song, model, { model.playCollectionFromTap(tracks, index, cloud) }) }
             if (cloud != null && (cloud.loading || cloud.failed || cloud.hasMore)) {
                 item(if (tracks.isEmpty()) "initial_more" else "more") {
@@ -1448,7 +1443,7 @@ internal fun ArtistContentsPage(
             }
             wasEmpty = rows.isEmpty()
         }
-        LazyColumn(pageContentModifier(), state = listState, contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        WheelLazyColumn(pageContentModifier(), state = listState, contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             items(rows.chunked(2), key = { it.first().id }) { pair ->
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     pair.forEach { album ->

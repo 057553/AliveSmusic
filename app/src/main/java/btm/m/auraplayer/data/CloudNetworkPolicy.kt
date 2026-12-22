@@ -40,26 +40,46 @@ object CloudHttpClient {
     val media: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectionPool(pool)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
-            // 酷狗图片 CDN 对空 Referer 的请求会返回 403，封面全部加载失败
+            // CDN 对 Referer/UA 做防盗链校验：三平台各自使用对应来源，避免把网易云
+            // Referer 发给 QQ/酷狗 CDN 后被 403 拒绝（表现为无法播放或反复重试）。
             .addInterceptor { chain ->
                 val request = chain.request()
                 val host = request.url.host.lowercase()
-                // 概念版的音频 CDN 会落到 kuwo 域，播放请求又是全局带网易云 Referer 发出去的，
-                // 这类地址不改请求头就会被 CDN 拒掉，表现为「部分歌曲播放失败」。
                 val kugouFamily = host.contains("kugou.com") || host.contains("kugou.net") ||
                     host.contains("kuwo.cn") || host.contains("kugou.cn")
-                if (kugouFamily) {
-                    chain.proceed(
-                        request.newBuilder()
-                            .header("Referer", if (host.contains("kuwo")) "https://www.kuwo.cn/" else "https://www.kugou.com/")
-                            .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
-                            .build(),
-                    )
-                } else {
-                    chain.proceed(request)
+                val qqFamily = host.contains("qq.com") || host.contains("qqmusic")
+                val neteaseFamily = host.contains("126.net") || host.contains("163.com") ||
+                    host.contains("music.163.com") || host.contains("nosdn.127.net")
+                when {
+                    kugouFamily -> {
+                        chain.proceed(
+                            request.newBuilder()
+                                .header("Referer", if (host.contains("kuwo")) "https://www.kuwo.cn/" else "https://www.kugou.com/")
+                                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
+                                .build(),
+                        )
+                    }
+                    qqFamily -> {
+                        chain.proceed(
+                            request.newBuilder()
+                                .header("Referer", "https://y.qq.com/")
+                                .header("Origin", "https://y.qq.com")
+                                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
+                                .build(),
+                        )
+                    }
+                    neteaseFamily -> {
+                        chain.proceed(
+                            request.newBuilder()
+                                .header("Referer", "https://music.163.com/")
+                                .build(),
+                        )
+                    }
+                    else -> chain.proceed(request)
                 }
             }
             .build()

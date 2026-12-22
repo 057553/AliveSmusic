@@ -72,6 +72,38 @@ class BluetoothLyricPlayer(private val inner: Player) : ForwardingPlayer(inner) 
             runCatching { listener.onMediaMetadataChanged(metadata) }
         }
     }
+
+    /**
+     * 必须主线程调用：双播放器交接、重建或智能换源后，代理底层已经换成了新 ExoPlayer，
+     * 但 MediaSession 只按增量回调维护 PlayerInfo，换目标前就存在的曲目/时长/播放态不会
+     * 再触发一次事件，导致系统媒体通知停留在上一首或旧时长。这里按新底层当前状态补发一轮
+     * 完整回调，让 MediaSession 重建 PlayerInfo 并同步给通知栏、SystemUI 与蓝牙媒体控件。
+     */
+    fun announceCurrentState(
+        transitionReason: Int = Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED,
+    ) {
+        val metadata = rewrite(inner.mediaMetadata)
+        val item = inner.currentMediaItem?.buildUpon()?.setMediaMetadata(metadata)?.build()
+        val timeline = inner.currentTimeline
+        val tracks = inner.currentTracks
+        val playbackState = inner.playbackState
+        val isPlaying = inner.isPlaying
+        val playWhenReady = inner.playWhenReady
+        lastSignature = "${metadata.title}\u0000${metadata.artist}"
+        for (listener in listeners) {
+            runCatching {
+                listener.onTimelineChanged(timeline, Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED)
+            }
+            runCatching { listener.onMediaItemTransition(item, transitionReason) }
+            runCatching { listener.onMediaMetadataChanged(metadata) }
+            runCatching { listener.onTracksChanged(tracks) }
+            runCatching { listener.onPlaybackStateChanged(playbackState) }
+            runCatching { listener.onIsPlayingChanged(isPlaying) }
+            runCatching {
+                listener.onPlayWhenReadyChanged(playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE)
+            }
+        }
+    }
 }
 
 /** 当前歌曲的歌词时间轴（startMs → 歌词行），由 ViewModel 写入、PlaybackService 读取。 */
@@ -88,6 +120,25 @@ object BluetoothLyricsBridge {
     fun clear() {
         songKey = ""
         lines = emptyList()
+    }
+
+    /** 返回严格晚于 positionMs 的下一条歌词时间戳；没有则返回 null。 */
+    fun nextLineStartAfter(positionMs: Long): Long? {
+        val list = lines
+        if (list.isEmpty()) return null
+        var lo = 0
+        var hi = list.size - 1
+        var answer = list.size
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (list[mid].first > positionMs) {
+                answer = mid
+                hi = mid - 1
+            } else {
+                lo = mid + 1
+            }
+        }
+        return if (answer < list.size) list[answer].first else null
     }
 
     /** 返回 positionMs 时正在唱（或最近一句）的非空歌词；没有则返回空串。 */

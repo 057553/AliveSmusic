@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.media.AudioDeviceInfo
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.view.Choreographer
+import android.view.FrameMetrics
+import android.view.Window
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -45,6 +52,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,6 +60,7 @@ import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.audio.AudioDecoderMode
 import btm.m.auraplayer.audio.SoundStyle
 import btm.m.auraplayer.data.DiskCacheSnapshot
+import btm.m.auraplayer.data.JankRecorder
 import btm.m.auraplayer.data.PerformanceMonitorCollector
 import btm.m.auraplayer.data.PerformanceSnapshot
 import btm.m.auraplayer.data.PrivilegedPerformanceSnapshot
@@ -65,7 +74,46 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private class FrameMetricsAccumulator {
+    private var frames = 0
+    private var totalDrawNs = 0L
+    private var droppedFrames = 0
+
+    @Synchronized
+    fun record(drawNs: Long, dropped: Int) {
+        if (drawNs <= 0L || drawNs > 2_000_000_000L) return
+        frames++
+        totalDrawNs += drawNs
+        droppedFrames += dropped.coerceAtLeast(0)
+    }
+
+    @Synchronized
+    fun consume(): Pair<Float, Int> {
+        if (frames <= 0) return 0f to 0
+        val avgMs = (totalDrawNs.toFloat() / frames) / 1_000_000f
+        val dropped = droppedFrames
+        frames = 0
+        totalDrawNs = 0L
+        droppedFrames = 0
+        return avgMs to dropped
+    }
+
+    @Synchronized
+    fun reset() {
+        frames = 0
+        totalDrawNs = 0L
+        droppedFrames = 0
+    }
+}
+
+private tailrec fun Context.findMonitorActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findMonitorActivity()
+    else -> null
+}
 
 private const val HISTORY_CAPACITY = 30
 private const val INTERVAL_FAST_MS = 500L
@@ -79,6 +127,8 @@ fun PerformanceMonitorPage(
     padding: PaddingValues,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val activity = remember(context) { context.findMonitorActivity() }
     val app = model.app
     val scope = rememberCoroutineScope()
     val backdrop = LocalToolbarBackdrop.current
@@ -97,6 +147,8 @@ fun PerformanceMonitorPage(
     var privilegedEnabled by remember {
         mutableStateOf(PerformanceMonitorCollector.loadPrivilegedEnabled(context))
     }
+    var globalJank by remember { mutableStateOf(JankRecorder.summary()) }
+    var jankMonitoringEnabled by remember { mutableStateOf(JankRecorder.isMonitoringEnabled()) }
 
     val cpuSampler = remember { ProcessCpuSampler() }
     val fpsHistory = remember { mutableStateListOf<Float>() }
@@ -106,9 +158,14 @@ fun PerformanceMonitorPage(
     var liveFrameTimeMs by remember { mutableFloatStateOf(0f) }
     var jankFrames by remember { mutableIntStateOf(0) }
     var totalFrames by remember { mutableIntStateOf(0) }
+    val frameMetricsAccumulator = remember { FrameMetricsAccumulator() }
 
-    val displayRefreshRateHz = remember(context) {
-        runCatching { context.display?.refreshRate ?: 60f }.getOrDefault(60f).coerceIn(30f, 240f)
+    // 实时读取当前窗口实际生效的显示模式刷新率，随模拟 AOD/沉浸限帧动态变化。
+    var displayRefreshRateHz by remember {
+        mutableFloatStateOf(
+            runCatching { view.display?.refreshRate ?: context.display?.refreshRate ?: 60f }
+                .getOrDefault(60f).coerceIn(10f, 240f),
+        )
     }
 
     var snapshot by remember {
@@ -165,8 +222,11 @@ fun PerformanceMonitorPage(
                 lastFrameNs = frameTimeNanos
                 val elapsedWindowNs = frameTimeNanos - windowStartNs
                 if (elapsedWindowNs >= 450_000_000L && windowFrames > 0) {
+                    val currentHz = runCatching { view.display?.refreshRate ?: displayRefreshRateHz }
+                        .getOrDefault(displayRefreshRateHz).coerceIn(10f, 240f)
+                    if (abs(currentHz - displayRefreshRateHz) >= 0.5f) displayRefreshRateHz = currentHz
                     val fps = (windowFrames * 1_000_000_000.0 / elapsedWindowNs).toFloat()
-                        .coerceIn(0f, displayRefreshRateHz + 2f)
+                        .coerceIn(0f, currentHz + 2f)
                     val avgMs = (windowDurationNs.toFloat() / windowFrames) / 1_000_000f
                     liveFps = fps
                     liveFrameTimeMs = avgMs
@@ -184,11 +244,38 @@ fun PerformanceMonitorPage(
         }
     }
 
+    // Window FrameMetrics: real draw duration and dropped frames (API 24+).
+    DisposableEffect(activity, refreshIntervalMs) {
+        val window = activity?.window
+        if (window == null || refreshIntervalMs == INTERVAL_PAUSED_MS) {
+            return@DisposableEffect onDispose {}
+        }
+        val listener = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
+            if (metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 0L) {
+                val drawNs = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
+                val budgetNs = (1_000_000_000.0 / displayRefreshRateHz.coerceAtLeast(10f)).toLong()
+                val deadlineNs = metrics.getMetric(FrameMetrics.DEADLINE)
+                val dropped = if (deadlineNs > 0L) {
+                    if (drawNs > deadlineNs) 1 else 0
+                } else {
+                    if (drawNs > budgetNs) 1 else 0
+                }
+                frameMetricsAccumulator.record(drawNs, dropped)
+            }
+        }
+        window.addOnFrameMetricsAvailableListener(listener, Handler(Looper.getMainLooper()))
+        onDispose {
+            runCatching { window.removeOnFrameMetricsAvailableListener(listener) }
+            frameMetricsAccumulator.reset()
+        }
+    }
+
     // Periodic standard telemetry sampling.
     LaunchedEffect(refreshIntervalMs) {
         if (refreshIntervalMs == INTERVAL_PAUSED_MS) return@LaunchedEffect
         cpuSampler.reset()
         while (true) {
+            val (drawMs, dropped) = frameMetricsAccumulator.consume()
             val next = withContext(Dispatchers.Default) {
                 PerformanceMonitorCollector.collectStandard(
                     context = context,
@@ -198,9 +285,12 @@ fun PerformanceMonitorPage(
                     jankFrames = jankFrames,
                     totalFrames = totalFrames,
                     cpuSampler = cpuSampler,
+                    frameDrawMs = drawMs,
+                    droppedFrames = dropped,
                 )
             }
             snapshot = next
+            globalJank = JankRecorder.summary()
             if (next.fps > 0f) {
                 fpsHistory.add(next.fps)
                 while (fpsHistory.size > HISTORY_CAPACITY) fpsHistory.removeAt(0)
@@ -356,7 +446,7 @@ fun PerformanceMonitorPage(
         tr("perf_interval_paused", "已暂停"),
     )
 
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -439,7 +529,7 @@ fun PerformanceMonitorPage(
                 val fpsValueText = if (snapshot.fps > 0f) {
                     String.format(
                         Locale.US,
-                        "%.1f FPS / %.0f Hz · %.1f ms",
+                        "%.1f FPS / %.0f Hz · 间隔 %.1f ms",
                         snapshot.fps,
                         snapshot.refreshRateHz,
                         snapshot.frameTimeMs,
@@ -448,8 +538,23 @@ fun PerformanceMonitorPage(
                     tr("perf_collecting", "采集中…")
                 }
                 PerformanceInfoRow(
-                    title = tr("perf_render_fps", "实时帧率与帧耗时"),
+                    title = tr("perf_render_fps", "实时帧率与刷新率"),
                     summary = fpsValueText,
+                )
+                PerformanceInfoRow(
+                    title = tr("perf_render_draw_time", "实际绘制耗时与掉帧"),
+                    summary = String.format(
+                        Locale.US,
+                        "绘制 %.2f ms · 掉帧 %d",
+                        snapshot.frameDrawMs,
+                        snapshot.droppedFrames,
+                    ),
+                )
+                PerformanceInfoRow(
+                    title = tr("perf_audio_underrun", "音频 Underrun 与输出链路"),
+                    summary = "${snapshot.audioUnderrunCount} ${tr("perf_times_unit", "次")} · " +
+                        if (snapshot.audioOffloadActive) tr("perf_audio_offload", "硬件 Offload")
+                        else tr("perf_audio_pcm", "PCM 处理链"),
                 )
                 val appJankRate = if (snapshot.totalFrames > 0) {
                     (snapshot.jankFrames * 100f) / snapshot.totalFrames
@@ -692,7 +797,88 @@ fun PerformanceMonitorPage(
             }
         }
 
-        // Card 7: Sampling & Diagnostics
+        // Card 7: App-wide Jank Recorder
+        item {
+            Group(tr("perf_jank_group", "全局卡顿采集")) {
+                val jank = globalJank
+                PerformanceInfoRow(
+                    title = tr("perf_jank_total", "累计卡顿帧统计"),
+                    summary = String.format(
+                        Locale.US,
+                        "%d / %d (%.2f%%) · 严重 %d · 平均 %.1f ms · 最大 %.1f ms",
+                        jank.jankFrames,
+                        jank.totalFrames,
+                        jank.jankRatePercent,
+                        jank.severeJankFrames,
+                        jank.avgJankMs,
+                        jank.maxFrameMs,
+                    ),
+                )
+                val topScreens = jank.topScreens(4)
+                if (topScreens.isNotEmpty()) {
+                    PerformanceInfoRow(
+                        title = tr("perf_jank_screens", "高频卡顿页面"),
+                        summary = topScreens.joinToString(" · ") { "${it.first} ×${it.second}" },
+                    )
+                }
+                jank.events.take(6).forEach { event ->
+                    val phaseDetail = buildString {
+                        append(
+                            String.format(
+                                Locale.US,
+                                "预算 %.1f ms · 超出 %d 帧 · 布局 %.1f / 绘制 %.1f / 输入 %.1f / 同步 %.1f / GPU %.1f ms",
+                                event.budgetMs,
+                                event.overBudgetFrames,
+                                event.layoutMs,
+                                event.drawMs,
+                                event.inputMs,
+                                event.syncMs,
+                                event.gpuMs,
+                            ),
+                        )
+                        if (event.animationMs > 0.05f) append(String.format(Locale.US, " · 动效 %.1f", event.animationMs))
+                        if (event.swapMs > 0.05f) append(String.format(Locale.US, " · 交换 %.1f", event.swapMs))
+                        if (event.unknownMs > 0.05f) append(String.format(Locale.US, " · 未归类 %.1f", event.unknownMs))
+                        if (event.deadlineMs > 0f) append(String.format(Locale.US, " · 期限 %.1f", event.deadlineMs))
+                    }
+                    PerformanceInfoRow(
+                        title = "${JankRecorder.formatEventTime(event.timestampMs)} · ${event.screen} · " +
+                            String.format(Locale.US, "%.1f ms%s", event.totalMs, if (event.severe) " · 严重" else ""),
+                        summary = phaseDetail,
+                    )
+                }
+                if (jank.events.isEmpty()) {
+                    PerformanceInfoRow(
+                        title = tr("perf_jank_empty", "暂无卡顿事件"),
+                        summary = tr("perf_jank_empty_summary", "超过刷新率预算 1.5 倍的帧会自动记录；可复现卡顿后回到此页查看或复制诊断快照"),
+                    )
+                }
+                SwitchPreference(
+                    title = tr("perf_jank_recording", "全局卡顿采集"),
+                    summary = tr("perf_jank_recording_summary", "常驻记录前台页面的超预算帧与耗时拆分，用于调试和定位卡顿"),
+                    checked = jankMonitoringEnabled,
+                    onCheckedChange = { checked ->
+                        jankMonitoringEnabled = checked
+                        JankRecorder.setMonitoringEnabled(context, checked)
+                        globalJank = JankRecorder.summary()
+                    },
+                )
+                Preference(
+                    title = tr("perf_jank_reset", "重置全局卡顿记录"),
+                    summary = tr("perf_jank_reset_summary", "清空累计的卡顿帧统计、页面计数和最近事件记录"),
+                ) {
+                    JankRecorder.reset()
+                    globalJank = JankRecorder.summary()
+                    Toast.makeText(
+                        context,
+                        tr("perf_jank_reset_done", "全局卡顿记录已重置"),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
+
+        // Card 8: Sampling & Diagnostics
         item {
             Group(tr("perf_diagnostics_group", "采样与诊断")) {
                 GlassDropdownPreference(
@@ -716,11 +902,52 @@ fun PerformanceMonitorPage(
                         privilegeState = privilege,
                         audioPipelineSummary = "$playbackBadgeText | $decoderModeLabel | $dspStatusLabel | $outputDeviceLabel",
                         uiSummary = uiSummaryText,
+                        jankSummary = JankRecorder.summary(),
                     )
                     copyToClipboard(context, "Aura Performance Snapshot", report)
                     Toast.makeText(
                         context,
                         tr("perf_copy_snapshot_done", "性能诊断快照已复制到剪贴板"),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+                var playbackDiagSummary by remember {
+                    mutableStateOf(btm.m.auraplayer.playback.PlaybackDiag.summaryForDisplay(context, 4))
+                }
+                PerformanceInfoRow(
+                    title = tr("perf_playback_stall", "播放停滞自动诊断"),
+                    summary = playbackDiagSummary,
+                )
+                Preference(
+                    title = tr("perf_copy_playback_diag", "复制播放停滞诊断"),
+                    summary = tr("perf_copy_playback_diag_summary", "复制最近一次播放卡住/报错时保存的完整播放链路事件与音频输出状态"),
+                ) {
+                    val live = btm.m.auraplayer.playback.PlaybackDiag.sinkSummary() + "\n" +
+                        btm.m.auraplayer.playback.PlaybackDiag.dumpLines().takeLast(60).joinToString("\n")
+                    val saved = btm.m.auraplayer.playback.PlaybackDiag.loadLastReport(context)
+                    val text = buildString {
+                        append(live)
+                        if (saved.isNotBlank()) {
+                            append("\n\n---- 最近一次停滞/报错落盘 ----\n")
+                            append(saved.takeLast(16_000))
+                        }
+                    }
+                    copyToClipboard(context, "Aura Playback Stall Diagnostics", text)
+                    Toast.makeText(
+                        context,
+                        tr("perf_copy_playback_diag_done", "播放停滞诊断已复制到剪贴板"),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+                Preference(
+                    title = tr("perf_clear_playback_diag", "清空播放诊断记录"),
+                    summary = tr("perf_clear_playback_diag_summary", "清空事件环与已保存的播放停滞诊断文件"),
+                ) {
+                    btm.m.auraplayer.playback.PlaybackDiag.clearReport(context)
+                    playbackDiagSummary = btm.m.auraplayer.playback.PlaybackDiag.summaryForDisplay(context, 4)
+                    Toast.makeText(
+                        context,
+                        tr("perf_clear_playback_diag_done", "播放诊断记录已清空"),
                         Toast.LENGTH_SHORT,
                     ).show()
                 }

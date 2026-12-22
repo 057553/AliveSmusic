@@ -59,11 +59,16 @@ internal fun AboutMaterialBackground(modifier: Modifier = Modifier, monetEnabled
     val shader = remember { RuntimeShader(ABOUT_BACKGROUND_SHADER) }
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { this.shader = shader } }
     var animationTime by remember { mutableFloatStateOf(0f) }
+    val seamlessActive = LocalSeamlessAnimationActive.current
     LaunchedEffect(Unit) {
         var lastFrame = withFrameNanos { it }
         var direction = 1f
         while (isActive) {
             val frame = withFrameNanos { it }
+            if (seamlessActive.value) {
+                lastFrame = frame
+                continue
+            }
             animationTime += ((frame - lastFrame) * 1e-9f).coerceIn(0f, .05f) * direction
             if (animationTime >= 120f) direction = -1f else if (animationTime <= 0f) direction = 1f
             lastFrame = frame

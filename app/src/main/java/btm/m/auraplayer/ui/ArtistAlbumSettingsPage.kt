@@ -15,7 +15,7 @@ fun ArtistAlbumSettingsPage(padding: PaddingValues) {
     val context = LocalContext.current
     val store = (context.applicationContext as AuraApplication).nowPlaying
     val state by store.state.collectAsState()
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),

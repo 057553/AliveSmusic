@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -228,7 +229,7 @@ internal fun LeftNavRail(
     navigationStyle: String,
     backdrop: Backdrop,
     navigationBackdrop: MiuixBackdrop? = null,
-    playerExpansion: Float,
+    playerExpansion: () -> Float,
     onMiniAnchor: (Rect) -> Unit,
     onOpenPlayer: () -> Unit,
     onSearch: () -> Unit,
@@ -238,7 +239,6 @@ internal fun LeftNavRail(
     onOpenSettings: () -> Unit,
     fit: RailFitPlan,
 ) {
-    val expansion = playerExpansion.coerceIn(0f, 1f)
     val mini: @Composable (Modifier) -> Unit = { modifier ->
         RailMiniCapsule(
             model = model,
@@ -252,6 +252,7 @@ internal fun LeftNavRail(
             onOpenPlayer = onOpenPlayer,
             anchor = onMiniAnchor,
             modifier = modifier.graphicsLayer {
+                val expansion = playerExpansion().coerceIn(0f, 1f)
                 alpha = 1f - expansion * 0.94f
                 val s = 1f - expansion * 0.08f
                 scaleX = s
@@ -308,6 +309,7 @@ internal fun LeftNavRail(
                 navigationBackdrop = navigationBackdrop,
                 size = fit.navThickness,
                 iconSize = 24.dp * fit.scale,
+                // 横屏 Rail 的设置页不使用一镜展开，直接走经典页面切换，避免卡片快照转场崩溃。
                 onClick = onOpenSettings,
             )
         }
@@ -477,12 +479,14 @@ private fun RailVerticalLine(text: String, color: Color, modifier: Modifier, sca
         val s = scale.coerceIn(0.5f, 1f)
         val maxCell = 17.dp * s
         val minCell = 11.dp * s
+        // 胶囊长度被压得很短时剩余高度连一个字都放不下：宁可不画，也不让字形溢出压到封面/按钮上。
+        if (available < minCell) return@BoxWithConstraints
         val cell = (available / text.length.coerceAtLeast(1)).coerceIn(minCell, maxCell)
         val fit = (available / cell).toInt().coerceAtLeast(1)
         val shown = if (text.length <= fit) text else text.take((fit - 1).coerceAtLeast(1)) + "…"
         val fontSize = kotlin.math.min(cell.value * 0.86f, 15f * s).sp
         Column(
-            Modifier.fillMaxSize(),
+            Modifier.fillMaxSize().clipToBounds(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -561,6 +565,7 @@ private fun RailTabStrip(
     val accent = scheme.primary
     val unselected = scheme.onBackground.copy(alpha = .72f)
     val alive = navigationStyle == NavigationStyle.ALIVE.preferenceValue
+    val smoothStyle = navigationStyle == NavigationStyle.SMOOTH.preferenceValue
     val aliveMaterial = rememberAliveMaterial()
     val indicatorFill = GlassNavigationBarDefaults.indicatorColor()
     val indicatorPressed = GlassNavigationBarDefaults.indicatorPressedColor()
@@ -618,7 +623,10 @@ private fun RailTabStrip(
             .width(thickness)
             .height(length)
             .then(
-                if (navigationBackdrop != null) {
+                if (smoothStyle) {
+                    // 流畅材质：纯色半透明条，无实时模糊采样、无阴影/内晕光/跟手光。
+                    Modifier.background(scheme.surfaceContainer.copy(alpha = .88f), shape)
+                } else if (navigationBackdrop != null) {
                     Modifier
                         .miuixHyperGlassSurface(
                             backdrop = navigationBackdrop,
@@ -643,7 +651,7 @@ private fun RailTabStrip(
                 },
             )
             .then(
-                if (alive) {
+                if (alive && !smoothStyle) {
                     Modifier.aliveOptics(
                         radius = thickness / 2,
                         material = aliveMaterial,
@@ -717,7 +725,7 @@ private fun RailTabStrip(
 
         // 跟手光只贴在滑块上（和底栏一致），不铺满整条。
         Canvas(Modifier.matchParentSize()) {
-            if (glowProgress <= .01f || material.followLight <= 0) return@Canvas
+            if (smoothStyle || glowProgress <= .01f || material.followLight <= 0) return@Canvas
             val path = Path().apply {
                 addRoundRect(
                     androidx.compose.ui.geometry.RoundRect(
@@ -775,6 +783,7 @@ private fun RailCircleButton(
     navigationBackdrop: MiuixBackdrop?,
     size: Dp,
     iconSize: Dp,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     anchor: ((Rect) -> Unit)? = null,
 ) {
@@ -782,6 +791,7 @@ private fun RailCircleButton(
     Box(
         Modifier
             .size(size)
+            .then(modifier)
             .then(if (anchor != null) Modifier.onGloballyPositioned { anchor(it.boundsInWindow()) } else Modifier)
             .pressScale(1.06f)
             .clip(CircleShape)

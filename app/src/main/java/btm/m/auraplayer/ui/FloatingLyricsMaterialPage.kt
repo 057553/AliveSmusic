@@ -90,7 +90,7 @@ internal fun FloatingLyricsMaterialPage(
         tr("cutout_ring_color_custom", "自定义颜色"),
     )
 
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),

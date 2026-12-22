@@ -107,7 +107,7 @@ fun RearScreenSettingsPage(padding: PaddingValues) {
         tr("player_effect_rain", "降雨"),
     )
 
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -149,7 +149,7 @@ fun RearScreenSettingsPage(padding: PaddingValues) {
                     title = tr("rear_screen_restart_before_cast", "投放前重启背屏应用"),
                     summary = tr(
                         "rear_screen_restart_before_cast_summary",
-                        "重启系统背屏服务可提升首次投放成功率",
+                        "仅在直接投放失败时重启系统背屏应用；较新 HyperOS 建议关闭",
                     ),
                     checked = config.restartSubscreenBeforeCast,
                     enabled = isAuthorized && !casting,

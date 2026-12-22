@@ -27,6 +27,7 @@ class NowPlayingSettingsTest {
         assertEquals(0f, expected.bgLyricScalePercent, 0f)
         assertFalse(expected.immersiveLyrics || expected.keepLyricsAwake || expected.immersiveCover || expected.landscapeAutoCoverflow || expected.coverflowParallax || expected.tiledParallax || expected.appleMusicAnimatedCover || expected.albumAnimatedCover || expected.appleMusicAlbumRecordLabel || expected.appleMusicArtistArtwork || expected.artistAnimatedCover)
         assertTrue(expected.fullscreenGlass)
+        assertTrue(expected.showBufferedProgress)
         assertFalse(expected.lyricSizeInMoreSheet)
     }
 
@@ -55,6 +56,7 @@ class NowPlayingSettingsTest {
                 showAudioInfo = false, swipeTracks = false, lyricSizeInMoreSheet = true,
                 immersiveLyrics = true, immersiveSeconds = 27, fullscreenGlass = false,
                 materialBackground = bg, materialColorMix = 78, glowProgress = glow,
+                showBufferedProgress = false,
                 mainLyricScalePercent = -35.4f, bgLyricScalePercent = 142.8f)
             assertEquals(config, NowPlayingCodec.decode(NowPlayingCodec.encode(config)))
         }

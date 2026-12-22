@@ -768,10 +768,12 @@ internal class FloatingLyricsOverlayView(
             val charWidth = if (whole < text.length) primaryPaint.measureText(text, whole, whole + 1) else 0f
             val sweepX = startX + beforeWidth + charWidth * frac
             val feather = max(dp(10f), primaryPaint.textSize * 0.52f)
+            // 羽化从进度边界向后展开（和播放页逐字一致）：边界处刚好已唱满色，
+            // 不再以边界为中心向两侧铺，避免下一个字提前被染亮一截。
             primaryPaint.shader = LinearGradient(
-                sweepX - feather * 0.5f,
+                sweepX,
                 baseline,
-                sweepX + feather * 0.5f,
+                sweepX + feather,
                 baseline,
                 litColor,
                 unsungColor,
