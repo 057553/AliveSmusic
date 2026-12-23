@@ -12,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
@@ -58,6 +59,13 @@ class AuraSingEngine(private val app: AuraApplication) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val separatorMutex = Mutex()
     private var currentJob: Job? = null
+    private val separationCircuit = btm.m.auraplayer.data.ResilientCircuitBreaker(
+        failureThreshold = 3,
+        openMs = 60_000L,
+        maxOpenMs = 5L * 60_000L,
+        clock = { android.os.SystemClock.elapsedRealtime() },
+    )
+    private val separationTimeoutMs = 8L * 60_000L
 
     private data class TrackDescriptor(
         val songKey: String,
@@ -368,12 +376,21 @@ class AuraSingEngine(private val app: AuraApplication) {
         if (currentJob?.isActive == true && lastPreparedJobKey == jobKey) return
         lastPreparedJobKey = jobKey
         currentJob?.cancel()
+        if (!separationCircuit.allow()) {
+            val waitSec = (separationCircuit.remainingBlockedMs() + 999L) / 1000L
+            mutableUi.value = mutableUi.value.copy(
+                trackState = AuraSingTrackState.Failed("人声分离连续失败，已暂停自动尝试 ${waitSec.coerceAtLeast(1L)} 秒"),
+            )
+            syncAudioThreadFlags()
+            return
+        }
         mutableUi.value = mutableUi.value.copy(trackState = AuraSingTrackState.Separating(0f))
         syncAudioThreadFlags()
 
         currentJob = scope.launch {
             try {
                 val entry = separatorMutex.withLock {
+                    withTimeoutOrNull(separationTimeoutMs) {
                     AuraSingSeparator.separateTrack(
                         app = app,
                         cache = cache,
@@ -400,7 +417,9 @@ class AuraSingEngine(private val app: AuraApplication) {
                             }
                         },
                     )
+                    } ?: throw IllegalStateException("人声分离超时，已中止本次任务")
                 }
+                separationCircuit.recordSuccess()
                 if (currentTrack?.songKey == track.songKey && settings.value.model == cfg.model) {
                     attachAudioEntry(entry)
                     mutableUi.value = mutableUi.value.copy(trackState = AuraSingTrackState.Ready(entry))
@@ -409,6 +428,7 @@ class AuraSingEngine(private val app: AuraApplication) {
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (t: Throwable) {
+                separationCircuit.recordFailure()
                 if (currentTrack?.songKey == track.songKey) {
                     mutableUi.value = mutableUi.value.copy(
                         trackState = AuraSingTrackState.Failed(t.message ?: "分离失败"),

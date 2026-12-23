@@ -559,7 +559,7 @@ private fun OobePreparationPage(
             }
         },
     ) { padding, _ ->
-        LazyColumn(
+        WheelLazyColumn(
             pageContentModifier(),
             contentPadding = oobeListPadding(padding, 104),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -748,7 +748,7 @@ private fun OobeAgreementsPage(
             }
         },
     ) { padding, _ ->
-        LazyColumn(
+        WheelLazyColumn(
             pageContentModifier(),
             contentPadding = oobeListPadding(padding, 104),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -821,7 +821,7 @@ private fun OobeLegalDocumentPage(
         }
     }
     AppPage(title, back) { padding, _ ->
-        LazyColumn(
+        WheelLazyColumn(
             pageContentModifier(),
             contentPadding = oobeListPadding(padding, 28),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1084,7 +1084,7 @@ private fun OobeFeatureCardStack(
                                 if (isAnimatingStep) return@detectHorizontalDragGestures
                                 scope.launch {
                                     coroutineScope {
-                                        launch { drag.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 420f)) }
+                                        launch { drag.animateTo(0f, AuraMotion.snappy()) }
                                         launch { promote.animateTo(0f, tween(200)) }
                                     }
                                 }
@@ -1098,7 +1098,7 @@ private fun OobeFeatureCardStack(
                                     deltaX > swipeThresholdPx -> advanceCard(-1)
                                     else -> scope.launch {
                                         coroutineScope {
-                                            launch { drag.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 420f)) }
+                                            launch { drag.animateTo(0f, AuraMotion.snappy()) }
                                             launch { promote.animateTo(0f, tween(200)) }
                                         }
                                     }

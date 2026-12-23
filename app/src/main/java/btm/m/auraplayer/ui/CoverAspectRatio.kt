@@ -4,9 +4,11 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -16,8 +18,10 @@ import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -46,36 +50,53 @@ internal fun recordCoverAspectRatio(uri: String, width: Float, height: Float): F
     return normalized
 }
 
-private fun peekCoverAspectRatio(context: Context, uri: String): Float? {
+private fun peekCoverAspectRatio(uri: String): Float? {
     if (uri.isBlank()) return null
     synchronized(coverAspectRatioCache) {
-        coverAspectRatioCache[uri]?.let { return it }
+        return coverAspectRatioCache[uri]
     }
-    val cachedImage = findCachedArtworkMemoryEntry(SingletonImageLoader.get(context), uri)?.image
-    if (cachedImage != null) {
-        return recordCoverAspectRatio(uri, cachedImage.width.toFloat(), cachedImage.height.toFloat())
-    }
-    return null
 }
+
+private val coverRatioLoads = ConcurrentHashMap<String, CompletableDeferred<Float?>>()
 
 private suspend fun resolveCoverAspectRatio(context: Context, uri: String): Float? {
     if (uri.isBlank()) return null
-    peekCoverAspectRatio(context, uri)?.let { return it }
-    val localRatio = decodeLocalBoundsRatio(context, uri)
-    if (localRatio != null) {
-        return recordCoverAspectRatio(uri, localRatio, 1f)
+    peekCoverAspectRatio(uri)?.let { return it }
+    val pending = CompletableDeferred<Float?>()
+    val existing = coverRatioLoads.putIfAbsent(uri, pending)
+    if (existing != null) return existing.await()
+    try {
+        val cachedImage = findCachedArtworkMemoryEntry(SingletonImageLoader.get(context), uri)?.image
+        if (cachedImage != null) {
+            val ratio = recordCoverAspectRatio(uri, cachedImage.width.toFloat(), cachedImage.height.toFloat())
+            pending.complete(ratio)
+            return ratio
+        }
+        val localRatio = decodeLocalBoundsRatio(context, uri)
+        if (localRatio != null) {
+            val ratio = recordCoverAspectRatio(uri, localRatio, 1f)
+            pending.complete(ratio)
+            return ratio
+        }
+        val image = runCatching {
+            val result = SingletonImageLoader.get(context).execute(
+                ImageRequest.Builder(context)
+                    .data(uri)
+                    .size(256)
+                    .allowHardware(false)
+                    .build(),
+            )
+            (result as? SuccessResult)?.image
+        }.getOrNull()
+        val ratio = image?.let { recordCoverAspectRatio(uri, it.width.toFloat(), it.height.toFloat()) }
+        pending.complete(ratio)
+        return ratio
+    } catch (t: Throwable) {
+        pending.complete(null)
+        throw t
+    } finally {
+        coverRatioLoads.remove(uri, pending)
     }
-    val image = runCatching {
-        val result = SingletonImageLoader.get(context).execute(
-            ImageRequest.Builder(context)
-                .data(uri)
-                .size(256)
-                .allowHardware(false)
-                .build(),
-        )
-        (result as? SuccessResult)?.image
-    }.getOrNull() ?: return null
-    return recordCoverAspectRatio(uri, image.width.toFloat(), image.height.toFloat())
 }
 
 private fun decodeLocalBoundsRatio(context: Context, uri: String): Float? = runCatching {
@@ -105,22 +126,19 @@ internal fun rememberCoverAspectRatio(
 ): Float {
     if (!enabled || uri.isBlank()) return 1f
     val context = LocalContext.current
-    val initial = remember(uri, enabled, context) {
-        peekCoverAspectRatio(context, uri) ?: 1f
+    // Only hit the in-memory ratio map on the main thread. Missing ratios are resolved on IO
+    // (memory cache scan + bounds decode + one shared Coil request per URI), and a cached
+    // ratio never spins up a coroutine or scans Coil's memory cache again.
+    val initialRatio = remember(uri, enabled) {
+        if (enabled) peekCoverAspectRatio(uri) else null
     }
-    val resolved by produceState(initialValue = initial, uri, enabled, context) {
-        if (!enabled || uri.isBlank()) {
-            value = 1f
-            return@produceState
-        }
-        val ratio = withContext(Dispatchers.IO) {
-            resolveCoverAspectRatio(context, uri)
-        }
-        if (ratio != null) {
-            value = ratio
-        }
+    var resolved by remember(uri, enabled) { mutableStateOf(initialRatio) }
+    LaunchedEffect(uri, enabled, initialRatio, context) {
+        if (!enabled || uri.isBlank() || initialRatio != null) return@LaunchedEffect
+        val ratio = withContext(Dispatchers.IO) { resolveCoverAspectRatio(context, uri) }
+        if (ratio != null) resolved = ratio
     }
-    return resolved
+    return resolved ?: 1f
 }
 
 internal fun Modifier.fitCoverAspectRatio(ratio: Float): Modifier = layout { measurable, constraints ->

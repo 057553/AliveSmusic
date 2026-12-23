@@ -23,3 +23,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "AliveSmusic"
 include(":app")
+include(":macrobenchmark")

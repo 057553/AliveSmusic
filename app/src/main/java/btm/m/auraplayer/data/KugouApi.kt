@@ -19,6 +19,12 @@ const val PROVIDER_KUGOU = "kugou"
 private fun String.stripAudioSuffix(): String =
     replace(Regex("""\.(mp3|flac|m4a|wav|ogg|ape|wma|aac|opus)$""", RegexOption.IGNORE_CASE), "").trim()
 
+/** 酷狗歌手 id 可能是数字串或非数字串：能转数字就用数字，否则用稳定正哈希占位（真实 id 始终保存在 SongArtist.remoteId）。 */
+internal fun kugouArtistNumericId(raw: String): Long =
+    raw.toLongOrNull()?.takeIf { it > 0L }
+        ?: raw.takeIf { it.isNotBlank() }?.let { (it.hashCode().toLong() and 0x7fffffffL).takeIf { n -> n > 0L } ?: 1L }
+        ?: 0L
+
 val Song.isKugou: Boolean get() = cloud && provider == PROVIDER_KUGOU
 
 /** 酷狗「我喜欢」的固定位 listid：`/user/playlist` 没回 listid 时的兜底（对齐 md3Music）。 */
@@ -55,6 +61,8 @@ data class KugouSong(
     val fileId: Long = 0L,
     /** 标题来自 album_info 的 title/name，或恰好等于专辑名——大概率是专辑名而非歌名，需要回填。 */
     val titleSuspect: Boolean = false,
+    /** 完整歌手列表（含每位歌手的酷狗 singerid，存于 remoteId）；对唱/合唱时可逐个跳歌手页。 */
+    val artists: List<SongArtist> = emptyList(),
 ) {
     /** 标题是否可信：非空、不是占位值，且解析时没被标为专辑名。 */
     private val titleTrusted: Boolean get() = !titleSuspect && title.isNotBlank() && title != "未知歌曲"
@@ -83,6 +91,7 @@ data class KugouSong(
             albumAudioId = albumAudioId.ifBlank { other.albumAudioId },
             lyricRef = lyricRef.ifBlank { other.lyricRef },
             fileId = if (fileId > 0L) fileId else other.fileId,
+            artists = artists.ifEmpty { other.artists },
         )
     }
     fun toSong(): Song = Song(
@@ -91,7 +100,8 @@ data class KugouSong(
         artist = artist,
         album = album,
         albumId = albumId.toLongOrNull() ?: 0L,
-        artistId = artistId.toLongOrNull() ?: 0L,
+        // 与 SongArtist.id 保持同一套数值映射：非数字 singerid 用稳定正哈希占位，避免跳转歌手页时 id 对不上。
+        artistId = if (artistId.isBlank()) 0L else kugouArtistNumericId(artistId),
         duration = durationMs,
         uri = buildString {
             append("aura://kugou/").append(hash)
@@ -103,6 +113,12 @@ data class KugouSong(
         provider = PROVIDER_KUGOU,
         vip = vip,
         albumRemoteId = albumId,
+        artists = artists.ifEmpty {
+            // 旧数据/简版接口只有单个歌手字段：用 artistId（酷狗 singerid）补一条可跳转的歌手信息。
+            val name = artist.trim()
+            if (name.isBlank() || name == "未知歌手" || artistId.isBlank()) emptyList()
+            else listOf(SongArtist(kugouArtistNumericId(artistId), name, remoteId = artistId))
+        },
     )
 
     companion object {
@@ -126,6 +142,22 @@ data class KugouLoginResult(
     val nickname: String = "",
     val avatar: String = "",
     val cookie: String = "",
+)
+
+/** 手机号绑定多个酷狗账号时的候选项。 */
+data class KugouLoginAccount(
+    val userid: String,
+    val nickname: String = "",
+    val avatar: String = "",
+)
+
+enum class KugouPhoneLoginStatus { SUCCESS, NEED_ACCOUNT, FAILED }
+
+data class KugouPhoneLoginResult(
+    val status: KugouPhoneLoginStatus,
+    val message: String = "",
+    val login: KugouLoginResult? = null,
+    val accounts: List<KugouLoginAccount> = emptyList(),
 )
 
 /**
@@ -186,8 +218,12 @@ class KugouApi(
 
     private val client by lazy {
         CloudHttpClient.api.newBuilder()
+            // 本地 Rust 服务只监听 127.0.0.1：绝不能走系统代理/VPN（否则环回会被代理黑洞，取源卡到超时），
+            // 并用 callTimeout 给整次调用（含服务端内部重试）封顶，避免单次请求占住取源线程几十秒。
+            .proxy(java.net.Proxy.NO_PROXY)
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .callTimeout(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .followRedirects(false)
             .build()
     }
@@ -263,31 +299,48 @@ class KugouApi(
         return if (base.isEmpty()) "dfid=$device" else "$base; dfid=$device"
     }
 
-    private suspend fun get(path: String, params: Map<String, String> = emptyMap()): JSONObject? =
+    private suspend fun get(
+        path: String,
+        params: Map<String, String> = emptyMap(),
+        noCache: Boolean = false,
+        acceptAnyStatus: Boolean = false,
+    ): JSONObject? = getWithCode(path, params, noCache, acceptAnyStatus).second
+
+    /** 同 [get]，但同时返回 HTTP 状态码（网络异常为 0），供写操作区分「本地失败」与「上游拒绝」。 */
+    private suspend fun getWithCode(
+        path: String,
+        params: Map<String, String> = emptyMap(),
+        noCache: Boolean = false,
+        acceptAnyStatus: Boolean = false,
+    ): Pair<Int, JSONObject?> =
         withContext(Dispatchers.IO) {
-            val base = baseUrl() ?: return@withContext null
+            val base = baseUrl() ?: return@withContext 0 to null
             val builder = "$base$path".toHttpUrl().newBuilder()
             params.forEach { (k, v) -> if (v.isNotEmpty()) builder.addQueryParameter(k, v) }
+            // 本地服务对 GET 响应有 120s 缓存（apicache）；写操作与登录流程必须绕过，
+            // 否则同一首歌重复收藏 / 刚建歌单后立刻加歌会读到旧响应（表现为「添加失败」）。
+            if (noCache) builder.addQueryParameter("t", System.currentTimeMillis().toString())
             ensureDfid()
             val cookie = effectiveCookie()
             if (cookie.isNotEmpty()) builder.addQueryParameter("cookie", cookie)
-            val request = Request.Builder()
+            val requestBuilder = Request.Builder()
                 .url(builder.build())
                 .header("Accept", "application/json")
-                .get()
-                .build()
+            if (noCache) {
+                requestBuilder.header("x-apicache-bypass", "1").header("Cache-Control", "no-cache")
+            }
             try {
-                client.newCall(request).execute().use { response ->
+                client.newCall(requestBuilder.get().build()).execute().use { response ->
                     val body = response.body?.string().orEmpty()
-                    if (!response.isSuccessful || body.isBlank()) {
+                    if ((!response.isSuccessful && !acceptAnyStatus) || body.isBlank()) {
                         Log.w(TAG, "GET $path -> HTTP ${response.code}, body=${body.take(200)}")
-                        return@use null
+                        return@use response.code to null
                     }
-                    runCatching { JSONObject(body) }.getOrNull()
+                    response.code to runCatching { JSONObject(body) }.getOrNull()
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "GET $path 失败: ${e.message}")
-                null
+                0 to null
             }
         }
 
@@ -295,7 +348,7 @@ class KugouApi(
     // 搜索
     // ------------------------------------------------------------------
 
-    suspend fun searchSongs(keyword: String, page: Int, pageSize: Int): List<KugouSong> {
+    suspend fun searchSongs(keyword: String, page: Int, pageSize: Int, noCache: Boolean = false): List<KugouSong> {
         val json = get(
             "/search",
             mapOf(
@@ -304,6 +357,7 @@ class KugouApi(
                 "pagesize" to pageSize.toString(),
                 "type" to "song",
             ),
+            noCache = noCache,
         ) ?: return emptyList()
         val data = json.optJSONObject("data") ?: json
         val list = data.optJSONArray("lists")
@@ -331,25 +385,28 @@ class KugouApi(
         val hash = firstNonBlank(
             merged, "hash", "FileHash", "Hash128", "SQFileHash", "HQFileHash", "hash_128", "hash_flac",
         ) ?: return null
-        val artists = buildList {
-            merged.optJSONArray("Singers")?.let { arr ->
+        // 完整保留每位歌手的名字 + 酷狗歌手 id：对唱/合唱歌曲要能在「更多 → 艺术家」里逐个跳到对应歌手页。
+        // 以前只取名字、只留第一位歌手的 id，多歌手条目全都拿不到可跳转的歌手 id。
+        val artistCredits = buildList {
+            fun addSingers(arr: JSONArray?) {
+                if (arr == null) return
                 for (i in 0 until arr.length()) {
-                    arr.optJSONObject(i)?.optString("name")?.takeIf { it.isNotBlank() }?.let(::add)
+                    val singer = arr.optJSONObject(i) ?: continue
+                    val name = firstNonBlank(
+                        singer, "name", "singerName", "singername", "SingerName", "singer_name", "author_name", "authorName",
+                    )?.trim().orEmpty()
+                    if (name.isBlank() || name == "未知歌手") continue
+                    val sid = firstNonBlank(
+                        singer, "id", "singerid", "SingerID", "singerId", "SingerId", "singer_id", "author_id",
+                    ).orEmpty()
+                    add(SongArtist(kugouArtistNumericId(sid), name, remoteId = sid))
                 }
             }
-            merged.optJSONArray("singerinfo")?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    arr.optJSONObject(i)?.optString("name")?.takeIf { it.isNotBlank() }?.let(::add)
-                }
-            }
-        }
-        val artistIdFromList = (merged.optJSONArray("Singers") ?: merged.optJSONArray("singerinfo"))
-            ?.let { arr ->
-                (0 until arr.length()).firstNotNullOfOrNull { i ->
-                    val singer = arr.optJSONObject(i) ?: return@firstNotNullOfOrNull null
-                    firstNonBlank(singer, "id", "singerid", "SingerID", "author_id")
-                }
-            }.orEmpty()
+            addSingers(merged.optJSONArray("Singers"))
+            addSingers(merged.optJSONArray("singerinfo"))
+        }.distinctBy { it.name.lowercase() to it.remoteId }
+        val artists = artistCredits.map { it.name }
+        val artistIdFromList = artistCredits.firstOrNull { it.remoteId.isNotBlank() }?.remoteId.orEmpty()
         // 候选顺序一个字都不删：有些接口唯一的文字字段就在专辑块里，删掉会整列变「未知歌曲」。
         // 先在「只含音频块+顶层」的视图里找一遍：找到就说明这是真歌名；找不到才退回完整视图
         // 拿专辑块的文字，并标记为可疑，交给 /audio 详情回填。
@@ -428,6 +485,7 @@ class KugouApi(
             lyricRef = lyricRef,
             fileId = firstPositiveLong(merged, "fileid", "FileID", "file_id", "FileId"),
             titleSuspect = titleSuspect,
+            artists = artistCredits,
         )
     }
 
@@ -476,27 +534,44 @@ class KugouApi(
         // 切歌失败常见于音质档位无音源或 albumAudioId 过期：依次降档、空 aid 重试。
         // 原来的第三档 "normal" 经 qualityParam 会映射成和 standard 同样的 128，纯属重复请求，去掉。
         val levels = linkedSetOf(level, "higher", "standard").toList()
+        // 试听片段只在前 30 秒有效，拖动到后面会直接失效；优先继续降档寻找完整音源，
+        // 全部档位都只有试听时才回退到首个试听结果，避免把 30 秒片段当整首歌播放。
+        var trialFallback: KugouStream? = null
         for (tryAid in listOf(aid, "").distinct()) {
             for (lv in levels) {
-                val stream = requestSongUrl(hash, tryAid, lv)
-                if (stream != null) {
+                val (stream, transportFailed) = requestSongUrl(hash, tryAid, lv)
+                if (transportFailed) {
+                    // 网络/本地取源服务本身不通：后面的档位与 aid 组合必然同样失败，立刻收手交给上层换源。
+                    Log.w(TAG, "酷狗取源请求不通，中止后续档位探测: hash=$hash")
+                    return trialFallback
+                }
+                if (stream == null) continue
+                if (!stream.trial) {
                     if (lv != level) Log.i(TAG, "酷狗降档取源: $level -> $lv, hash=$hash")
                     return stream
                 }
+                if (trialFallback == null) trialFallback = stream
             }
         }
-        Log.w(TAG, "酷狗所有档位均无音源: hash=$hash, aid=$aid, level=$level")
         // 兜底：老 /song/url 全失败时再试新版取源接口（md3Music 上游同款路由），
         // 参数保持一致；部分版权/音源域只在新接口放行。仍失败才返回 null。
         for (tryAid in listOf(aid, "").distinct()) {
             for (lv in linkedSetOf(level, "standard")) {
-                val stream = requestSongUrl(hash, tryAid, lv, path = "/song/url/new")
-                if (stream != null) {
+                val (stream, transportFailed) = requestSongUrl(hash, tryAid, lv, path = "/song/url/new")
+                if (transportFailed) return trialFallback
+                if (stream == null) continue
+                if (!stream.trial) {
                     Log.i(TAG, "酷狗 /song/url/new 兜底成功: hash=$hash, level=$lv")
                     return stream
                 }
+                if (trialFallback == null) trialFallback = stream
             }
         }
+        if (trialFallback != null) {
+            Log.i(TAG, "酷狗仅返回试听片段: hash=$hash, level=$level")
+            return trialFallback
+        }
+        Log.w(TAG, "酷狗所有档位均无音源: hash=$hash, aid=$aid, level=$level")
         return null
     }
 
@@ -505,8 +580,8 @@ class KugouApi(
         albumAudioId: String,
         level: String,
         path: String = "/song/url",
-    ): KugouStream? {
-        val json = get(
+    ): Pair<KugouStream?, Boolean> {
+        val (code, json) = getWithCode(
             path,
             mapOf(
                 "hash" to hash,
@@ -514,7 +589,10 @@ class KugouApi(
                 "quality" to qualityParam(level),
                 "ppage_id" to "356753938,823673182,967485191",
             ),
-        ) ?: return null
+        )
+        // code == 0 表示网络层/本地取源服务异常（没有拿到任何 HTTP 响应），区别于“该档位无音源”。
+        if (code == 0) return null to true
+        if (json == null) return null to false
         val data = json.opt("data").let { if (it is JSONObject) it else json }
         val url = when (val raw = data.opt("url")) {
             is String -> raw
@@ -530,14 +608,14 @@ class KugouApi(
         }
         if (url.isBlank()) {
             Log.w(TAG, "$path 无可用地址: hash=$hash, fail=${data.opt("fail_process")}")
-            return null
+            return null to false
         }
         // fail_process 含 buy、或文件过小，说明只拿到试听片段
         val fail = data.optJSONArray("fail_process")
         val trial = (fail != null && (0 until fail.length()).any { fail.optString(it) == "buy" }) ||
             data.optLong("fileSize", data.optLong("file_size", 0L)) in 1 until 200 * 1024
         if (trial) Log.w(TAG, "酷狗返回试听片段: hash=$hash")
-        return KugouStream(url, trial, level)
+        return KugouStream(url, trial, level) to false
     }
 
     /** Media3 的 ResolvingDataSource 是同步回调，这里提供阻塞入口（调用方已在 loader 线程）。 */
@@ -557,7 +635,9 @@ class KugouApi(
             btm.m.auraplayer.playback.StreamQuality.STANDARD to ("MP3" to 128_000),
         )
         val available = candidates.mapNotNull { (quality, audio) ->
-            val stream = requestSongUrl(hash, aid, quality.level) ?: requestSongUrl(hash, "", quality.level)
+            val (first, firstFailed) = requestSongUrl(hash, aid, quality.level)
+            if (firstFailed) return@mapNotNull null
+            val stream = first ?: requestSongUrl(hash, "", quality.level).first
             if (stream == null) null else btm.m.auraplayer.playback.CloudQuality(
                 quality,
                 btm.m.auraplayer.playback.AudioDetails(audio.first, 0, 0, audio.second),
@@ -691,6 +771,73 @@ class KugouApi(
         return KugouLoginResult(false, "等待扫码")
     }
 
+    // ---- 手机号验证码登录（对齐 md3Music 的 /captcha/sent + /login/cellphone） ----
+
+    /** 发送登录短信验证码。返回 (是否成功, 提示文案)。 */
+    suspend fun sendLoginCaptcha(mobile: String): Pair<Boolean, String> {
+        val phone = mobile.trim()
+        if (phone.length != 11) return false to "请输入11位手机号"
+        val json = get("/captcha/sent", mapOf("mobile" to phone), noCache = true)
+            ?: return false to "发送失败，请检查网络后重试"
+        if (json.optInt("status", 0) == 1) return true to "验证码已发送"
+        val message = firstNonBlank(json, "error_msg", "message", "msg").orEmpty()
+            .ifBlank { "发送验证码失败，请稍后重试" }
+        return false to message
+    }
+
+    /**
+     * 手机号 + 验证码登录。一个手机号可能绑定多个账号：此时返回 NEED_ACCOUNT 与候选项，
+     * 调用方选择后携带 [userid] 再登录一次。
+     */
+    suspend fun loginByCellphone(mobile: String, code: String, userid: String = ""): KugouPhoneLoginResult {
+        val phone = mobile.trim()
+        val captcha = code.trim()
+        if (phone.length != 11) return KugouPhoneLoginResult(KugouPhoneLoginStatus.FAILED, "请输入11位手机号")
+        if (captcha.isBlank()) return KugouPhoneLoginResult(KugouPhoneLoginStatus.FAILED, "请输入验证码")
+        val params = mutableMapOf("mobile" to phone, "code" to captcha)
+        if (userid.isNotBlank()) params["userid"] = userid
+        // 多账号响应会被本地服务包装成非 2xx（HTTP 502 + error_code=34175），必须读取 body。
+        val json = get("/login/cellphone", params, noCache = true, acceptAnyStatus = true)
+            ?: return KugouPhoneLoginResult(KugouPhoneLoginStatus.FAILED, "网络错误，请稍后重试")
+        val data = json.optJSONObject("data") ?: json
+        val token = data.optString("token").ifBlank { json.optString("token") }
+        val uid = data.optString("userid").ifBlank { json.optString("userid") }
+        if (json.optInt("status", data.optInt("status", 0)) == 1 && token.isNotBlank() && uid.isNotBlank()) {
+            return KugouPhoneLoginResult(KugouPhoneLoginStatus.SUCCESS, "登录成功", parseLoginJson(json))
+        }
+        val accounts = parseLoginAccounts(data).ifEmpty { parseLoginAccounts(json) }
+        if (accounts.isNotEmpty()) {
+            return KugouPhoneLoginResult(KugouPhoneLoginStatus.NEED_ACCOUNT, "该手机号绑定了多个账号，请选择要登录的账号", accounts = accounts)
+        }
+        val message = firstNonBlank(json, "error_msg", "message", "msg").orEmpty()
+            .ifBlank { firstNonBlank(data, "error_msg", "message", "msg").orEmpty() }
+            .ifBlank { "登录失败，请检查验证码后重试" }
+        return KugouPhoneLoginResult(KugouPhoneLoginStatus.FAILED, message)
+    }
+
+    private fun parseLoginAccounts(obj: JSONObject): List<KugouLoginAccount> {
+        val rows = obj.optJSONArray("info_list")
+            ?: obj.optJSONArray("user_list")
+            ?: obj.optJSONArray("userList")
+            ?: obj.optJSONArray("lists")
+            ?: obj.optJSONArray("list")
+            ?: return emptyList()
+        val out = ArrayList<KugouLoginAccount>()
+        for (i in 0 until rows.length()) {
+            val item = rows.optJSONObject(i) ?: continue
+            val id = firstNonBlank(item, "userid", "user_id", "uid", "id").orEmpty()
+            if (id.isBlank()) continue
+            out.add(
+                KugouLoginAccount(
+                    userid = id,
+                    nickname = stripHtml(firstNonBlank(item, "nickname", "nick_name", "username", "name").orEmpty()),
+                    avatar = item.kugouImage("pic", "avatar", "head_img", "user_pic", "imgurl"),
+                )
+            )
+        }
+        return out.distinctBy { it.userid }
+    }
+
     private fun parseLoginJson(json: JSONObject): KugouLoginResult {
         val data = json.optJSONObject("data") ?: json
         val token = data.optString("token").ifBlank { json.optString("token") }
@@ -795,8 +942,8 @@ class KugouApi(
     // ------------------------------------------------------------------
 
     /** 登录用户的歌单：type=0 自建、type=1 收藏；收藏的专辑以 source=2 混在列表里。 */
-    suspend fun userPlaylists(page: Int = 1, pageSize: Int = 30): List<KugouPlaylist> {
-        val json = get("/user/playlist", mapOf("page" to "$page", "pagesize" to "$pageSize")) ?: return emptyList()
+    suspend fun userPlaylists(page: Int = 1, pageSize: Int = 30, noCache: Boolean = false): List<KugouPlaylist> {
+        val json = get("/user/playlist", mapOf("page" to "$page", "pagesize" to "$pageSize"), noCache = noCache) ?: return emptyList()
         val data = json.optJSONObject("data")
         val ver = data?.optLong("total_ver", 0L)?.takeIf { it > 0L }
             ?: json.optLong("total_ver", 0L)
@@ -824,9 +971,10 @@ class KugouApi(
         return page.copy(items = fillMissingTitles(enrichTracks(page.items)))
     }
 
-    /** 「我喜欢」歌单（specialType 5 的来源）。 */
+    /** 「我喜欢」歌单（specialType 5 的来源）。优先 is_def == 2 的默认歌单，其次按系统名匹配。 */
     suspend fun likedPlaylist(): KugouPlaylist? = runCatching {
-        userPlaylists(1, 60).firstOrNull { it.isLiked }
+        val all = userPlaylists(1, 60)
+        all.firstOrNull { it.isDef == 2 } ?: all.firstOrNull { it.isLiked }
     }.getOrNull()
 
     /**
@@ -840,9 +988,13 @@ class KugouApi(
         val errcode = json.opt("errcode")
         if (errcode != null && json.optInt("errcode", 0) != 0) return false
         val status = json.opt("status")
-        if (status != null && json.optInt("status", 1) != 1) return false
+        // 多数接口成功是 status=1；部分 cloudlist 接口回 200（HTTP 式成功码）。
+        if (status != null && json.optInt("status", 1) !in setOf(1, 200)) return false
         return true
     }
+
+    /** 最近一次 [addLikedTrack] 失败的上游信息（error_code + msg），成功时清空；供弹层显示。 */
+    @Volatile var lastAddError: String = ""; private set
 
     /** `title|hash|album_id|album_audio_id`，逗号分隔多首（对齐 md3 的 buildTrackAddData）。 */
     private fun trackAddData(songs: List<Song>): String = songs.joinToString(",") { song ->
@@ -854,14 +1006,42 @@ class KugouApi(
         ).joinToString("|")
     }
 
-    /** 收藏到「我喜欢」：data 是 `歌名|hash|专辑id|album_audio_id` 的裸串。 */
+    /** 收藏到指定歌单：data 是 `歌名|hash|专辑id|album_audio_id` 的裸串。 */
     suspend fun addLikedTrack(listId: String, song: Song): Boolean {
-        if (listId.isBlank()) return false
+        lastAddError = ""
+        if (listId.isBlank()) { lastAddError = "歌单 id 为空"; return false }
         val hash = song.kugouHash
-        if (hash.isBlank()) return false
-        val json = get("/playlist/tracks/add", mapOf("listid" to listId, "data" to trackAddData(listOf(song))))
-            ?: return false
-        return isBizOk(json)
+        if (hash.isBlank()) { lastAddError = "歌曲 hash 为空"; return false }
+        val data = trackAddData(listOf(song))
+        var lastMessage = ""
+        // 本地服务有 GET 缓存，且上游偶发限流 / 短暂超时；写操作绕过缓存并重试一次。
+        // acceptAnyStatus：本地服务把上游业务失败包成 HTTP 502 + JSON（带 error_code/msg），
+        // 必须把 body 读出来才能判定与提示，不能直接当网络失败丢掉。
+        repeat(2) { attempt ->
+            val (http, json) = getWithCode("/playlist/tracks/add", mapOf("listid" to listId, "data" to data),
+                noCache = true, acceptAnyStatus = true)
+            val httpOk = http in 200..299
+            if (json != null) {
+                if (httpOk && isBizOk(json)) return true
+                val message = firstNonBlank(json, "error_msg", "msg", "message", "info", "error").orEmpty()
+                val code = json.optInt("error_code", json.optInt("errcode", 0))
+                // 歌曲已经在歌单里时上游会返回非 1 的状态；目标已达成，按成功处理。
+                if (message.contains("已在") || message.contains("已存在") || message.contains("已经")) return true
+                Log.w(TAG, "playlist/tracks/add listid=$listId 失败 HTTP=$http status=${json.opt("status")} code=$code msg=$message body=${json.toString().take(300)}")
+                lastMessage = when {
+                    code != 0 -> "[$code] $message".trim()
+                    message.isNotBlank() -> message
+                    else -> "HTTP $http"
+                }
+                if (code != 0 && code !in setOf(3, 500, 503)) { lastAddError = lastMessage; return false }
+            } else {
+                Log.w(TAG, "playlist/tracks/add listid=$listId 未拿到响应 HTTP=$http")
+                lastMessage = if (http == 0) "本地服务无响应" else "HTTP $http"
+            }
+            if (attempt == 0) kotlinx.coroutines.delay(350)
+        }
+        lastAddError = lastMessage
+        return false
     }
 
     /** 取消收藏：上游按歌单记录 fileid 匹配，先反查 hash 对应的记录 id，找不到才退回 hash。 */
@@ -869,7 +1049,7 @@ class KugouApi(
         if (listId.isBlank() || hash.isBlank()) return false
         val recordId = recordFileId.takeIf { it > 0L } ?: resolveLikedFileId(listId, hash)
         val key = recordId?.toString() ?: hash
-        val json = get("/playlist/tracks/del", mapOf("listid" to listId, "fileids" to key)) ?: return false
+        val json = get("/playlist/tracks/del", mapOf("listid" to listId, "fileids" to key), noCache = true) ?: return false
         return isBizOk(json)
     }
 
@@ -906,6 +1086,7 @@ class KugouApi(
                 "list_create_userid" to cookieUserId,
                 "list_create_listid" to "0",
             ),
+            noCache = true,
         ) ?: return null
         val data = json.optJSONObject("data") ?: json
         val listId = firstNonBlank(data, "listid", "list_id", "specialid", "global_collection_id")
@@ -925,6 +1106,7 @@ class KugouApi(
                 "type" to "0",
                 "total_ver" to playlistTotalVer.toString(),
             ),
+            noCache = true,
         ) ?: return false
         return isBizOk(json)
     }
@@ -943,10 +1125,12 @@ class KugouApi(
                 "name" to name.trim(),
                 "type" to "1",
                 "source" to "0",
+                "is_pri" to "0",
                 "list_create_userid" to parts[2],
                 "list_create_listid" to parts[3],
                 "list_create_gid" to globalCollectionId,
             ),
+            noCache = true,
         ) ?: return null
         if (!isBizOk(json)) return null
         val data = json.optJSONObject("data") ?: json
@@ -956,7 +1140,11 @@ class KugouApi(
     /** 删除歌单。删除端点的 type 语义与 update 相反：1 = 自建、0 = 取消收藏。 */
     suspend fun deletePlaylist(listId: String, collected: Boolean = false): Boolean {
         if (listId.isBlank()) return false
-        val json = get("/playlist/del", mapOf("listid" to listId, "type" to if (collected) "0" else "1")) ?: return false
+        val json = get(
+            "/playlist/del",
+            mapOf("listid" to listId, "type" to if (collected) "0" else "1"),
+            noCache = true,
+        ) ?: return false
         return isBizOk(json)
     }
 
@@ -1158,26 +1346,27 @@ class KugouApi(
     // 每日推荐 / 新歌
     // ------------------------------------------------------------------
 
-    suspend fun dailySongs(): List<KugouSong> {
-        val json = get("/everyday/recommend")
-            ?: get("/recommend/songs", mapOf("platform" to "android"))
+    suspend fun dailySongs(noCache: Boolean = false): List<KugouSong> {
+        val json = get("/everyday/recommend", noCache = noCache)
+            ?: get("/recommend/songs", mapOf("platform" to "android"), noCache = noCache)
             ?: return emptyList()
         return json.rows("song_list", "songs", "list", "info").toSongs()
     }
 
     /** 心动：优先走个性化推荐接口，兜底每日推荐。 */
-    suspend fun guessSongs(): List<KugouSong> {
-        val json = get("/guess/recommend")
-            ?: get("/recommend/songs", mapOf("platform" to "android"))
-            ?: get("/everyday/recommend")
+    suspend fun guessSongs(noCache: Boolean = false): List<KugouSong> {
+        val json = get("/guess/recommend", noCache = noCache)
+            ?: get("/recommend/songs", mapOf("platform" to "android"), noCache = noCache)
+            ?: get("/everyday/recommend", noCache = noCache)
             ?: return emptyList()
         return json.rows("song_list", "songs", "list", "info").toSongs()
     }
 
-    suspend fun newSongs(page: Int, pageSize: Int): CloudPage<KugouSong> {
+    suspend fun newSongs(page: Int, pageSize: Int, noCache: Boolean = false): CloudPage<KugouSong> {
         val json = get(
             "/top/song",
             mapOf("type" to "21608", "page" to "$page", "pagesize" to "$pageSize"),
+            noCache = noCache,
         ) ?: return emptyPage(page, pageSize)
         return json.songPage(page, pageSize)
     }
@@ -1186,8 +1375,8 @@ class KugouApi(
     // 排行榜
     // ------------------------------------------------------------------
 
-    suspend fun charts(): List<KugouChart> {
-        val json = get("/rank/list", mapOf("withsong" to "1")) ?: return emptyList()
+    suspend fun charts(noCache: Boolean = false): List<KugouChart> {
+        val json = get("/rank/list", mapOf("withsong" to "1"), noCache = noCache) ?: return emptyList()
         val rows = json.rows("info", "list", "ranks") ?: return emptyList()
         return (0 until rows.length()).mapNotNull { index ->
             val item = rows.optJSONObject(index) ?: return@mapNotNull null
@@ -1195,11 +1384,12 @@ class KugouApi(
         }.distinctBy { it.id }
     }
 
-    suspend fun chartSongs(rankId: String, page: Int, pageSize: Int): CloudPage<KugouSong> {
+    suspend fun chartSongs(rankId: String, page: Int, pageSize: Int, noCache: Boolean = false): CloudPage<KugouSong> {
         if (rankId.isBlank()) return emptyPage(page, pageSize)
         val json = get(
             "/rank/audio",
             mapOf("rankid" to rankId, "page" to "$page", "pagesize" to "$pageSize"),
+            noCache = noCache,
         ) ?: return emptyPage(page, pageSize)
         return json.songPage(page, pageSize)
     }
@@ -1253,18 +1443,45 @@ class KugouApi(
     suspend fun artistDetail(id: String): KugouArtist? {
         if (id.isBlank()) return null
         val json = get("/artist/detail", mapOf("id" to id)) ?: return null
-        val data = json.optJSONObject("data") ?: json
-        return parseArtist(data)
+        // 不同上游会在 data / info / base / artist 里换一层甚至多层壳，且头像键名有
+        // avatar / sizable_avatar / imgurl 等多种写法；统一展开候选对象再合并取值，
+        // 避免详情解析失败后歌手页没有头像、简介和统计。
+        return parseArtist(collectArtistObjects(json))
+    }
+
+    private fun collectArtistObjects(root: JSONObject): List<JSONObject> {
+        val result = ArrayList<JSONObject>()
+        val containers = arrayOf("data", "info", "base", "artist", "singer", "artist_info", "singer_info", "profile", "user")
+        fun visit(obj: JSONObject, depth: Int) {
+            if (depth > 4 || result.size >= 24) return
+            result += obj
+            for (key in containers) {
+                when (val child = obj.opt(key)) {
+                    is JSONObject -> visit(child, depth + 1)
+                    is JSONArray -> for (i in 0 until minOf(child.length(), 3)) {
+                        child.optJSONObject(i)?.let { visit(it, depth + 1) }
+                    }
+                    else -> {}
+                }
+            }
+        }
+        visit(root, 0)
+        return result
     }
 
     suspend fun artistAudios(id: String, page: Int, pageSize: Int): CloudPage<KugouSong> {
         if (id.isBlank()) return emptyPage(page, pageSize)
-        val json = get(
-            "/artist/audios",
-            mapOf("id" to id, "page" to "$page", "pagesize" to "$pageSize", "sort" to "hot"),
-        ) ?: return emptyPage(page, pageSize)
+        val params = mapOf("id" to id, "page" to "$page", "pagesize" to "$pageSize", "sort" to "hot")
+        // 上游偶发返回空列表，或被本地 120s 缓存住了空响应；首屏空页时绕过缓存重试一次，
+        // 避免歌手页「单曲」偶发整列加载失败。
+        var json = get("/artist/audios", params)
+        var songs = json?.songPage(page, pageSize) ?: emptyPage(page, pageSize)
+        if (songs.items.isEmpty() && page <= 1) {
+            json = get("/artist/audios", params, noCache = true)
+            val retried = json?.songPage(page, pageSize)
+            if (retried != null && retried.items.isNotEmpty()) songs = retried
+        }
         // /artist/audios 不给封面和时长，用 /audio 批量详情补齐，否则歌手页整列都是占位图。
-        val songs = json.songPage(page, pageSize)
         var items = enrichTracks(songs.items)
         // /audio 也不回封面时（部分账号/音源域），退一步用歌手的专辑封面按 album_id 兜底。
         if (items.any { it.artwork.isBlank() }) {
@@ -1300,17 +1517,24 @@ class KugouApi(
         val tracks = artistAudios(remoteId, page, pageSize)
         val detail = if (offset == 0) artistDetail(remoteId) else null
         val albums = if (offset == 0) artistAlbums(remoteId, 1, 12).items.map { it.toCatalogAlbum() } else emptyList()
+        // 详情接口偶尔不回头像或整体失败：歌手页背景至少用专辑封面/热门曲封面兜底，
+        // 不再显示空白的默认渐变。
+        val artwork = detail?.avatar?.takeIf(String::isNotBlank)
+            ?: albums.firstNotNullOfOrNull { it.artwork.takeIf(String::isNotBlank) }
+            ?: tracks.items.firstNotNullOfOrNull { it.artwork.takeIf(String::isNotBlank) }
+            ?: ""
+        val artistName = detail?.name.orEmpty().ifBlank { albums.firstOrNull()?.artist.orEmpty() }
         val info = if (offset == 0) CatalogInfo(
             artistId = remoteId.toLongOrNull() ?: KugouIds.numeric(remoteId),
-            artist = detail?.name.orEmpty(),
+            artist = artistName,
             description = detail?.description.orEmpty(),
             albums = albums,
             artistSongCount = detail?.songCount?.takeIf { it > 0 } ?: (tracks.total ?: 0),
-            artistAlbumCount = detail?.albumCount ?: albums.size,
+            artistAlbumCount = detail?.albumCount?.takeIf { it > 0 } ?: albums.size,
         ) else null
         return CloudCatalogPage(
-            title = detail?.name.orEmpty(),
-            artwork = detail?.avatar.orEmpty(),
+            title = artistName,
+            artwork = artwork,
             page = CloudPage(tracks.items.map { it.toSong() }, tracks.nextOffset, tracks.hasMore, tracks.total),
             info = info,
         )
@@ -1409,7 +1633,9 @@ class KugouApi(
     private fun JSONObject.songPage(page: Int, pageSize: Int): CloudPage<KugouSong> {
         val songs = rows("info", "songs", "list", "tracks", "songlist", "song_list").toSongs()
         val total = totalOf("total", "totalnum", "count", "total_song")
-        val next = (page - 1) * pageSize + songs.size
+        // 酷狗按 page 翻页；nextOffset 必须是整页边界，不能按实际解析条数递进，
+        // 否则单页有坏数据/去重少于 pageSize 时会算出同一页，随机播放追页卡在第一页。
+        val next = page.coerceAtLeast(1) * pageSize
         return CloudPage(songs, next, songs.isNotEmpty() && (if (total > 0) next < total else songs.size >= pageSize), total.takeIf { it > 0 })
     }
 
@@ -1471,18 +1697,52 @@ class KugouApi(
     }
 
     private fun parseArtist(item: JSONObject): KugouArtist? {
-        val id = firstNonBlank(item, "singerid", "artist_id", "AuthorID", "id", "mix_singer_id") ?: return null
+        val id = firstNonBlank(item, "singerid", "artist_id", "AuthorID", "author_id", "id", "mix_singer_id") ?: return null
         val name = stripHtml(
-            firstNonBlank(item, "singername", "artist_name", "SingerName", "author_name", "name").orEmpty(),
+            firstNonBlank(item, "singername", "artist_name", "SingerName", "author_name", "singer", "name").orEmpty(),
         ).let { splitArtists(it).firstOrNull().orEmpty() }
         if (name.isBlank()) return null
         return KugouArtist(
             id = id,
             name = name,
-            avatar = item.kugouImage("sizable_avatar", "imgurl", "img", "pic", "ImgUrl", "avatar_url", "sizable_cover"),
-            description = stripHtml(firstNonBlank(item, "intro", "description", "desc").orEmpty()),
+            avatar = item.kugouImage(
+                "sizable_avatar", "sizable_cover", "avatar", "avatar_url", "avatarUrl",
+                "imgurl", "img", "pic", "ImgUrl", "author_avatar", "singer_avatar", "headimg", "cover",
+            ),
+            description = stripHtml(firstNonBlank(item, "intro", "description", "desc", "resume").orEmpty()),
             songCount = firstPositiveLong(item, "songcount", "song_count", "total_song").toInt(),
             albumCount = firstPositiveLong(item, "albumcount", "album_count", "total_album").toInt(),
+        )
+    }
+
+    private fun parseArtist(candidates: List<JSONObject>): KugouArtist? {
+        fun first(vararg keys: String): String? =
+            candidates.firstNotNullOfOrNull { firstNonBlank(it, *keys) }
+        val id = first("singerid", "artist_id", "AuthorID", "author_id", "mix_singer_id", "id") ?: return null
+        val name = stripHtml(
+            first("singername", "artist_name", "SingerName", "author_name", "singer", "name").orEmpty(),
+        ).let { splitArtists(it).firstOrNull().orEmpty() }
+        if (name.isBlank()) return null
+        val avatar = candidates.firstNotNullOfOrNull { candidate ->
+            candidate.kugouImage(
+                "sizable_avatar", "sizable_cover", "avatar", "avatar_url", "avatarUrl",
+                "imgurl", "img", "pic", "ImgUrl", "author_avatar", "singer_avatar", "headimg", "cover",
+            ).takeIf(String::isNotBlank)
+        }.orEmpty()
+        val description = candidates.firstNotNullOfOrNull { firstNonBlank(it, "intro", "description", "desc", "resume") }.orEmpty()
+        val songCount = candidates.firstNotNullOfOrNull {
+            firstPositiveLong(it, "songcount", "song_count", "total_song").takeIf { count -> count > 0L }
+        }?.toInt() ?: 0
+        val albumCount = candidates.firstNotNullOfOrNull {
+            firstPositiveLong(it, "albumcount", "album_count", "total_album").takeIf { count -> count > 0L }
+        }?.toInt() ?: 0
+        return KugouArtist(
+            id = id,
+            name = name,
+            avatar = avatar,
+            description = stripHtml(description),
+            songCount = songCount,
+            albumCount = albumCount,
         )
     }
 

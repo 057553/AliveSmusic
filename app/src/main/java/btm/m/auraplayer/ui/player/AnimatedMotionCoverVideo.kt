@@ -32,6 +32,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import java.io.File
 import kotlin.math.max
 
+private const val VISIBLE_PLAYBACK_ALPHA_THRESHOLD = 0.02f
+
 /**
  * Renders a cached Apple Music motion cover video inside Compose with TextureView + CENTER_CROP
  * matrix scaling so parent rounded clipping, blur effects, and immersive feather masks apply.
@@ -95,24 +97,27 @@ internal fun AnimatedMotionCoverVideo(
         }
     }
 
-    LaunchedEffect(videoPath) {
-        firstFrameRendered = false
-        val uri = Uri.fromFile(File(videoPath))
-        exoPlayer.setMediaItem(MediaItem.fromUri(uri))
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = playing
-    }
-
-    LaunchedEffect(playing) {
-        exoPlayer.playWhenReady = playing
-    }
-
     val videoAlpha by animateFloatAsState(
         targetValue = if (firstFrameRendered) 1f else 0f,
         animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
         label = "motionCoverVideoAlpha",
     )
     val effectiveAlpha = (videoAlpha * visibleAlpha).coerceIn(0f, 1f)
+    // 被歌词/队列等层完全遮住、转场透明或一镜动画进行中时停止解码推进；保留播放器实例和当前帧，避免恢复时重新缓冲。
+    val seamlessBusy = btm.m.auraplayer.ui.LocalSeamlessAnimationActive.current.value
+    val playbackActive = playing && !seamlessBusy && effectiveAlpha > VISIBLE_PLAYBACK_ALPHA_THRESHOLD
+
+    LaunchedEffect(videoPath) {
+        firstFrameRendered = false
+        val uri = Uri.fromFile(File(videoPath))
+        exoPlayer.setMediaItem(MediaItem.fromUri(uri))
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = playbackActive
+    }
+
+    LaunchedEffect(playbackActive) {
+        exoPlayer.playWhenReady = playbackActive
+    }
 
     Box(modifier.graphicsLayer { alpha = effectiveAlpha }) {
         AndroidView(

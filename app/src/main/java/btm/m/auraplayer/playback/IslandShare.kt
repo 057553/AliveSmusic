@@ -9,6 +9,7 @@ import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
+import btm.m.auraplayer.R
 import com.google.common.collect.ImmutableList
 import org.json.JSONObject
 
@@ -57,12 +58,22 @@ internal object IslandShare {
     }
 }
 
-/** 包装默认媒体通知 Provider，在通知生成后附加超级岛分享参数；其余行为完全委托默认实现。 */
+/**
+ * 包装默认媒体通知 Provider：
+ * 1. 通知生成后附加超级岛分享参数；
+ * 2. 把通知小图标换成全透明占位，隐藏澎湃OS 媒体控件封面右下角的来源角标
+ *    （Media3 默认的 media3_icon_circular_play 是黑色圆环 + 播放三角）。
+ * 其余行为完全委托默认实现。
+ */
 internal class IslandShareMediaNotificationProvider(
     context: Context,
     private val currentItem: () -> MediaItem?,
 ) : MediaNotification.Provider {
-    private val delegate = DefaultMediaNotificationProvider(context)
+    private val delegate = DefaultMediaNotificationProvider(context).apply {
+        // 角标是系统直接把小图标原样画在封面右下角，没有系统背景；
+        // 换成全透明图标后角标整体不可见（状态栏也就不再显示该通知小图标）。
+        setSmallIcon(R.drawable.ic_media_notification_transparent)
+    }
 
     override fun createNotification(
         mediaSession: MediaSession,

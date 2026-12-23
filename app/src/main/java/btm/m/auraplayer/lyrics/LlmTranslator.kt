@@ -356,7 +356,10 @@ object LlmTranslator {
             .build()
     }
 
-    private val cache = LinkedHashMap<String, List<String?>>(32, 0.75f, true)
+    private val cache = object : LinkedHashMap<String, List<String?>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String?>>): Boolean =
+            size > TRANSLATION_CACHE_LIMIT
+    }
 
     fun clearMemoryCache() {
         synchronized(cache) { cache.clear() }
@@ -764,13 +767,7 @@ object LlmTranslator {
             )
             if (forceRefresh && !saved) return@withContext null
         }
-        synchronized(cache) {
-            cache[cacheKey] = alignedList
-            while (cache.size > TRANSLATION_CACHE_LIMIT) {
-                val oldest = cache.entries.firstOrNull()?.key ?: break
-                cache.remove(oldest)
-            }
-        }
+        synchronized(cache) { cache[cacheKey] = alignedList }
         applyTranslations(lines, alignedList)
     }
 

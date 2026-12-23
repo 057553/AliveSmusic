@@ -68,7 +68,7 @@ fun AboutPage(
     var taps by remember { mutableIntStateOf(0) }
     var confetti by remember { mutableIntStateOf(0) }
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { AboutBrandHeader({ taps++; if (taps >= 5) { taps = 0; confetti++ } }, { taps++; if (taps >= 5) { taps = 0; confetti++ } }) }
             item {
                 SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, colors = aboutCardColors()) {
@@ -149,7 +149,7 @@ private fun AboutBrandHeader(onLogoClick: () -> Unit, onVersionClick: () -> Unit
 fun DonatePage(padding: PaddingValues) {
     val context = LocalContext.current
     val isDark = MiuixTheme.colorScheme.surface.luminance() < .5f
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Image(painterResource(R.drawable.btm_m_avatar), "btm_m", Modifier.size(72.dp).clip(CircleShape), contentScale = ContentScale.Crop)
             Text("btm_m", style = MiuixTheme.textStyles.title2, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
@@ -191,7 +191,7 @@ fun LegalPage(page: String, padding: PaddingValues) {
                 context.assets.open("legal/zh/$assetName").bufferedReader().use { it.readText() }
             }
         }
-        LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             legalDocumentItems(content)
         }
         return
@@ -201,7 +201,7 @@ fun LegalPage(page: String, padding: PaddingValues) {
         else -> remember { context.assets.open("NOTICE").bufferedReader().use { it.readText() } + "\n\n" +
             context.assets.open("licenses/HyperMusicCover-NOTICE.txt").bufferedReader().use { it.readText() } }
     }
-    LazyColumn(pageContentModifier(), contentPadding = padding) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding) {
         item { LegalReadingCard { Text(text, style = MiuixTheme.textStyles.body2) } }
     }
 }

@@ -11,11 +11,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import btm.m.auraplayer.ui.player.PLAYER_FRAME_60_FPS
+import btm.m.auraplayer.ui.player.PlayerFrameEffect
+import btm.m.auraplayer.ui.player.rememberPlayerReducedMotion
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.tanh
@@ -93,11 +100,24 @@ internal class SpatialGyroFilter(
 @Composable
 internal fun rememberSpatialGyroTilt(enabled: Boolean): State<Offset> {
     val context = LocalContext.current
+    val view = LocalView.current
+    val configuration = LocalConfiguration.current
+    // 只在配置/旋转时读取一次并作为 DisposableEffect key，传感器回调内不再访问 display。
+    val displayRotation = remember(configuration) { view.display?.rotation ?: Surface.ROTATION_0 }
     val filter = remember { SpatialGyroFilter() }
     val tiltState = remember { mutableStateOf(Offset.Zero) }
+    val active = enabled && !rememberPlayerReducedMotion()
+    var settling by remember { mutableStateOf(false) }
+    LaunchedEffect(active) {
+        if (active) {
+            settling = false
+        } else if (tiltState.value != Offset.Zero) {
+            settling = true
+        }
+    }
 
-    DisposableEffect(enabled, context) {
-        if (!enabled) {
+    DisposableEffect(active, context, displayRotation) {
+        if (!active) {
             filter.reset()
             onDispose {}
         } else {
@@ -117,8 +137,8 @@ internal fun rememberSpatialGyroTilt(enabled: Boolean): State<Offset> {
             var prevRoll = 0f
             val listener = object : SensorEventListener {
                 override fun onSensorChanged(event: SensorEvent) {
-                    val rotation = runCatching { context.display?.rotation ?: Surface.ROTATION_0 }
-                        .getOrDefault(Surface.ROTATION_0)
+                    // 旋转值来自 Compose Configuration，旋转时通过 DisposableEffect key 重新注册，回调内不再访问 display。
+                    val rotation = displayRotation
                     val dtSec = if (lastEventNs == 0L) 0.016f else ((event.timestamp - lastEventNs) / 1e9f).coerceIn(0.001f, 0.08f)
                     lastEventNs = event.timestamp
                     when (event.sensor.type) {
@@ -158,7 +178,8 @@ internal fun rememberSpatialGyroTilt(enabled: Boolean): State<Offset> {
 
             val registeredSensor = gyro ?: fallbackRot
             if (registeredSensor != null) {
-                sensorManager?.registerListener(listener, registeredSensor, SensorManager.SENSOR_DELAY_GAME)
+                // UI 采样率（约 15Hz）足够驱动低通视差，降低传感器唤醒与主线程事件压力。
+                sensorManager?.registerListener(listener, registeredSensor, SensorManager.SENSOR_DELAY_UI)
             }
             onDispose {
                 if (registeredSensor != null) {
@@ -168,27 +189,29 @@ internal fun rememberSpatialGyroTilt(enabled: Boolean): State<Offset> {
         }
     }
 
-    LaunchedEffect(enabled) {
-        if (!enabled) {
-            filter.reset()
-            var current = tiltState.value
-            while (abs(current.x) > 0.002f || abs(current.y) > 0.002f) {
-                withFrameNanos { }
-                current = Offset(current.x * 0.82f, current.y * 0.82f)
-                tiltState.value = current
-            }
-            tiltState.value = Offset.Zero
-            return@LaunchedEffect
-        }
-        var lastNs = withFrameNanos { it }
-        while (true) {
-            val nowNs = withFrameNanos { it }
-            val dtSec = ((nowNs - lastNs) / 1e9f).coerceIn(0f, 0.05f)
-            lastNs = nowNs
+    var lastFrameAt by remember { mutableLongStateOf(0L) }
+    val driverEnabled = active || settling
+    LaunchedEffect(driverEnabled) {
+        if (!driverEnabled) lastFrameAt = 0L
+    }
+    PlayerFrameEffect(enabled = driverEnabled, fps = PLAYER_FRAME_60_FPS) { nowMs ->
+        val last = lastFrameAt
+        lastFrameAt = nowMs
+        val dtSec = if (last != 0L) ((nowMs - last) / 1000f).coerceIn(0f, 0.05f) else 0f
+        if (active) {
             val (sx, sy) = filter.step(dtSec)
             val current = tiltState.value
             if (abs(sx - current.x) > 0.0008f || abs(sy - current.y) > 0.0008f) {
                 tiltState.value = Offset(sx, sy)
+            }
+        } else {
+            val current = tiltState.value
+            val next = Offset(current.x * 0.82f, current.y * 0.82f)
+            if (abs(next.x) <= 0.002f && abs(next.y) <= 0.002f) {
+                tiltState.value = Offset.Zero
+                settling = false
+            } else {
+                tiltState.value = next
             }
         }
     }

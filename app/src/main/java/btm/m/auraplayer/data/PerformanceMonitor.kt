@@ -27,9 +27,16 @@ import kotlin.math.abs
 data class PerformanceSnapshot(
     val fps: Float = 0f,
     val frameTimeMs: Float = 0f,
+    /** 真实绘制耗时（Window FrameMetrics TOTAL_DURATION），无样本时回退为 vsync 间隔。 */
+    val frameDrawMs: Float = 0f,
+    /** FrameMetrics 统计的掉帧数。 */
+    val droppedFrames: Int = 0,
     val refreshRateHz: Float = 60f,
     val jankFrames: Int = 0,
     val totalFrames: Int = 0,
+    /** AudioSink.Listener 累计的音频 Underrun 次数。 */
+    val audioUnderrunCount: Int = 0,
+    val audioOffloadActive: Boolean = false,
     val jvmUsedBytes: Long = 0L,
     val jvmTotalBytes: Long = 0L,
     val jvmMaxBytes: Long = 0L,
@@ -139,6 +146,8 @@ object PerformanceMonitorCollector {
         jankFrames: Int,
         totalFrames: Int,
         cpuSampler: ProcessCpuSampler,
+        frameDrawMs: Float = frameTimeMs,
+        droppedFrames: Int = 0,
     ): PerformanceSnapshot {
         val appContext = context.applicationContext
         val runtime = Runtime.getRuntime()
@@ -191,9 +200,13 @@ object PerformanceMonitorCollector {
         return PerformanceSnapshot(
             fps = fps,
             frameTimeMs = frameTimeMs,
+            frameDrawMs = if (frameDrawMs > 0f) frameDrawMs else frameTimeMs,
+            droppedFrames = droppedFrames,
             refreshRateHz = refreshRateHz,
             jankFrames = jankFrames,
             totalFrames = totalFrames,
+            audioUnderrunCount = PlayerAudioStats.underrunCount,
+            audioOffloadActive = PlayerAudioStats.offloadActive,
             jvmUsedBytes = jvmUsed,
             jvmTotalBytes = jvmTotal,
             jvmMaxBytes = jvmMax,
@@ -409,6 +422,7 @@ object PerformanceMonitorCollector {
         privilegeState: RearPrivilegeState,
         audioPipelineSummary: String,
         uiSummary: String,
+        jankSummary: JankSummary? = null,
     ): String = buildString {
         appendLine("AliveSmusic Performance Snapshot")
         appendLine("Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${BuildConfig.BUILD_DATE}")
@@ -418,14 +432,60 @@ object PerformanceMonitorCollector {
         appendLine(
             String.format(
                 Locale.US,
-                "Render: %.1f FPS / %.0f Hz · %.1f ms · Jank %d/%d",
+                "Render: %.1f FPS / %.0f Hz · Draw %.1f ms · Frame Interval %.1f ms · Jank %d/%d · Dropped %d",
                 snapshot.fps,
                 snapshot.refreshRateHz,
+                snapshot.frameDrawMs,
                 snapshot.frameTimeMs,
                 snapshot.jankFrames,
                 snapshot.totalFrames,
+                snapshot.droppedFrames,
             ),
         )
+        appendLine(
+            "Audio Sink: Underrun ${snapshot.audioUnderrunCount}${if (snapshot.audioOffloadActive) " · Offload ACTIVE" else " · PCM"}",
+        )
+        if (jankSummary != null) {
+            appendLine(
+                String.format(
+                    Locale.US,
+                    "Global Jank: %d / %d (%.2f%%) · Severe %d · Avg %.1f ms · Max %.1f ms",
+                    jankSummary.jankFrames,
+                    jankSummary.totalFrames,
+                    jankSummary.jankRatePercent,
+                    jankSummary.severeJankFrames,
+                    jankSummary.avgJankMs,
+                    jankSummary.maxFrameMs,
+                ),
+            )
+            val topScreens = jankSummary.topScreens(5)
+            if (topScreens.isNotEmpty()) {
+                appendLine("Jank Screens: " + topScreens.joinToString(" · ") { "${it.first}×${it.second}" })
+            }
+            jankSummary.events.take(8).forEach { event ->
+                val detail = String.format(
+                    Locale.US,
+                    "Jank @%s %s: %.1f ms (budget %.1f ms, over %d) · layout %.1f / draw %.1f / input %.1f / sync %.1f / gpu %.1f",
+                    JankRecorder.formatEventTime(event.timestampMs),
+                    event.screen,
+                    event.totalMs,
+                    event.budgetMs,
+                    event.overBudgetFrames,
+                    event.layoutMs,
+                    event.drawMs,
+                    event.inputMs,
+                    event.syncMs,
+                    event.gpuMs,
+                ) + buildString {
+                    if (event.animationMs > 0.05f) append(String.format(Locale.US, " / anim %.1f", event.animationMs))
+                    if (event.swapMs > 0.05f) append(String.format(Locale.US, " / swap %.1f", event.swapMs))
+                    if (event.unknownMs > 0.05f) append(String.format(Locale.US, " / unknown %.1f", event.unknownMs))
+                    if (event.deadlineMs > 0f) append(String.format(Locale.US, " / deadline %.1f", event.deadlineMs))
+                    if (event.severe) append(" · SEVERE")
+                }
+                appendLine(detail)
+            }
+        }
         appendLine(
             "Memory: JVM ${formatBytes(snapshot.jvmUsedBytes)} / ${formatBytes(snapshot.jvmMaxBytes)} · " +
                 "Native ${formatBytes(snapshot.nativeAllocatedBytes)} · " +

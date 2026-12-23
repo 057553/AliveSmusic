@@ -8,7 +8,7 @@ internal object EffectsStateCodec {
     fun encode(s: EffectsState): String = JSONObject().apply {
         put("selected", s.selected); put("style", s.style.name); put("custom", PresetCodec.configJson(s.custom))
         put("counts", JSONObject(s.counts)); put("recent", JSONObject(s.recent))
-        put("fade", s.fade); put("fadeMs", s.fadeMs); put("alwaysPlay", s.alwaysPlay)
+        put("fade", s.fade); put("fadeMs", s.fadeMs); put("alwaysPlay", s.alwaysPlay); put("autoGenreEq", s.autoGenreEq)
         put("antiClipping", s.antiClipping)
         put("decoderMode", s.decoderMode.name)
         put("nativePreviousBehavior", s.nativePreviousBehavior)
@@ -41,7 +41,7 @@ internal object EffectsStateCodec {
                 val id = row.getString("id"); require(id.startsWith("imported-") && id.length <= 80)
                 PresetCodec.decode(row.getJSONObject("preset").toString()).copy(id = id)
             }.distinctBy { it.id }, counts = longs("counts").mapValues { it.value.coerceAtMost(1000000).toInt() }, recent = longs("recent"),
-            fade = j.optBoolean("fade"), fadeMs = j.optInt("fadeMs", 600).coerceIn(100, 3000), alwaysPlay = j.optBoolean("alwaysPlay"),
+            fade = j.optBoolean("fade"), fadeMs = j.optInt("fadeMs", 600).coerceIn(100, 3000), alwaysPlay = j.optBoolean("alwaysPlay"), autoGenreEq = j.optBoolean("autoGenreEq"),
             antiClipping = j.optBoolean("antiClipping", defaults.antiClipping),
             decoderMode = AudioDecoderMode.entries.firstOrNull { it.name == j.optString("decoderMode") } ?: defaults.decoderMode,
             nativePreviousBehavior = j.optBoolean("nativePreviousBehavior", defaults.nativePreviousBehavior),

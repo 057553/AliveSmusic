@@ -3,6 +3,7 @@ package btm.m.auraplayer.ui
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
@@ -44,6 +45,7 @@ import btm.m.auraplayer.data.NAVIGATION_OFFSET_DP_RANGE
 import btm.m.auraplayer.data.AppGlassMaterial
 import btm.m.auraplayer.data.LiquidGlassVersion
 import btm.m.auraplayer.data.SettingsIconStyle
+import btm.m.auraplayer.data.SettingsBackup
 import btm.m.auraplayer.data.homeContentSources
 import btm.m.auraplayer.ui.navigation.NavigationMaterialSettings
 import btm.m.auraplayer.ui.navigation.NavigationStyle
@@ -71,6 +73,9 @@ import top.yukonga.miuix.kmp.icon.symbol.Widget
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @Composable
@@ -89,6 +94,7 @@ fun SettingsPage(
     val rearScreenSupported = remember { btm.m.auraplayer.rear.RearScreenDevice.isSupported() }
     val filtering = searchQuery.isNotBlank()
     val searchActive = filtering || searchExpanded
+    val context = LocalContext.current
     val listState = rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
     val highlightController = LocalSettingsHighlight.current
@@ -124,7 +130,7 @@ fun SettingsPage(
     } else {
         Color(0xFFF2F2F7)
     }
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier().background(settingsBackground).let { if (searchActive) it.imePadding() else it },
         state = listState,
         contentPadding = padding,
@@ -136,32 +142,13 @@ fun SettingsPage(
                     SeamlessCard(
                         Modifier.fillMaxWidth(),
                         cornerRadius = 22.5.dp,
-                        insideMargin = PaddingValues(horizontal = 24.dp, vertical = 32.dp),
+                        insideMargin = PaddingValues(0.dp),
                     ) {
-                        Column(
-                            Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = MiuixIcons.Symbol.Search.toImageVector(),
-                                contentDescription = null,
-                                modifier = Modifier.size(36.dp),
-                                tint = MiuixTheme.colorScheme.primary,
-                            )
-                            Text(
-                                text = tr("settings_search_empty_title", "未找到相关设置"),
-                                style = MiuixTheme.textStyles.title3,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center,
-                            )
-                            Text(
-                                text = tr("settings_search_empty_summary", "试试更换关键词，例如“主题”“歌词”“音频”"),
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
+                        EmptyState(
+                            title = tr("settings_search_empty_title", "未找到相关设置"),
+                            summary = tr("settings_search_empty_summary", "试试更换关键词，例如“主题”“歌词”“音频”"),
+                            icon = MiuixIcons.Symbol.Search.toImageVector(),
+                        )
                     }
                 }
             } else {
@@ -190,7 +177,7 @@ fun SettingsPage(
                     }
                 }
             }
-            return@LazyColumn
+            return@WheelLazyColumn
         }
         val iconStyle = value.settingsIconStyle
         val dynamicColor = value.dynamicColorEnabled
@@ -285,6 +272,11 @@ fun SettingsPage(
         }
         item {
             SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
+                Preference(
+                    title = tr("diagnostics_center", "诊断与导出"),
+                    summary = tr("diagnostics_center_summary", "混音日志导出、性能统计、崩溃日志与设置导入导出统一收纳在这里"),
+                    startAction = iconSlot(MiuixIcons.Symbol.MyDevice.toImageVector(), hyperBlue),
+                ) { open("diagnostics") }
                 Preference(
                     title = tr("about", "关于"),
                     startAction = iconSlot(MiuixIcons.Symbol.Info.toImageVector(), hyperGray),
@@ -466,6 +458,7 @@ internal fun InlineSettingControl(key: InlineSettingKey, model: AuraViewModel) {
                 val navOptions = listOf(
                     NavigationStyle.HYPER_OS to tr("nav_hyper_glass", "Alive 材质"),
                     NavigationStyle.LIQUID_GLASS to tr("nav_liquid", "液态玻璃导航栏"),
+                    NavigationStyle.SMOOTH to tr("nav_smooth", "流畅材质"),
                 )
                 val navigation = NavigationStyle.fromPreference(value.navigation)
                 GlassDropdownPreference(
@@ -591,7 +584,7 @@ internal fun BlacklistDialog(model: AuraViewModel, close: () -> Unit) {
     }
     WindowDialog(true, title = tr("blacklist", "黑名单"), summary = tr("blacklist_summary", "媒体库中将会隐藏黑名单文件夹中的内容"),
         titleTextAlign = TextAlign.Start, summaryTextAlign = TextAlign.Start, onDismissRequest = close) {
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
+        WheelLazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
             if (folders.isEmpty()) item { Text(tr("blacklist_empty", "尚未添加文件夹"), color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.padding(vertical = 18.dp)) }
             items(folders.sorted()) { folder ->
                 val volume = folder.substringBefore(':', "")
@@ -623,18 +616,18 @@ internal fun BlacklistDialog(model: AuraViewModel, close: () -> Unit) {
 @Composable
 fun ThemePage(model: AuraViewModel, padding: PaddingValues) {
     val value = model.settings.value
-    DisposableEffect(Unit) { onDispose { model.settings.previewColor = null } }
+    DisposableEffect(Unit) { onDispose { model.settings.previewColor = null; model.settings.previewPageBackgroundColor = null } }
     val colorIds = listOf("system", "cover") + colorPresets.map { it.first } + "custom"
     val colorNames = listOf(tr("follow_system", "跟随系统"), tr("follow_cover", "跟随封面")) + colorPresets.map { tr("color_${it.first}", it.second) } + tr("custom", "自定义")
     val listState = rememberLazyListState()
     HandleSettingsHighlightScroll(listState) { targetId ->
         when (targetId) {
-            "theme_interface_style", "disable_advanced_material" -> 0
+            "theme_interface_style", "disable_advanced_material", "seamless_animation_enabled" -> 0
             "color_extraction_mode" -> 1
             else -> null
         }
     }
-    LazyColumn(pageContentModifier(), state = listState, contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    WheelLazyColumn(pageContentModifier(), state = listState, contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Group(tr("theme", "主题")) {
                 val styleOptions = listOf(tr("style_hyper", "Hyper"), tr("style_material", "Material"), tr("style_one", "One"))
@@ -651,6 +644,13 @@ fun ThemePage(model: AuraViewModel, padding: PaddingValues) {
                         tr("disable_advanced_material_summary", "开启后，玻璃、流光等高级材质（包括关于界面）自动回退为纯色"),
                         value.disableAdvancedMaterial,
                     ) { checked -> model.updateSettings { it.copy(disableAdvancedMaterial = checked) } }
+                }
+                SettingsHighlightItem("seamless_animation_enabled") {
+                    SwitchPreference(
+                        tr("seamless_animation_enabled", "一镜展开动画"),
+                        tr("seamless_animation_enabled_summary", "关闭后页面切换恢复为滑动 + 淡入的经典效果"),
+                        value.seamlessAnimationEnabled,
+                    ) { checked -> model.updateSettings { it.copy(seamlessAnimationEnabled = checked) } }
                 }
             }
         }
@@ -706,6 +706,73 @@ fun ThemePage(model: AuraViewModel, padding: PaddingValues) {
                                 onColorChange = { color -> model.updateSettings { it.copy(customColor = color, color = "custom") } })
                         }
                     }
+                }
+            }
+        }
+        item {
+            Group(tr("page_background", "页面背景色")) {
+                val bgModes = listOf(
+                    btm.m.auraplayer.data.PageBackgroundMode.DEFAULT,
+                    btm.m.auraplayer.data.PageBackgroundMode.CUSTOM,
+                    btm.m.auraplayer.data.PageBackgroundMode.COVER_COLOR,
+                    btm.m.auraplayer.data.PageBackgroundMode.COVER_COLOR_BLUR,
+                    btm.m.auraplayer.data.PageBackgroundMode.COVER_BLUR,
+                )
+                val bgLabels = listOf(
+                    tr("page_bg_default", "默认"),
+                    tr("page_bg_custom", "自定义颜色"),
+                    tr("page_bg_cover_color", "封面取色"),
+                    tr("page_bg_cover_color_blur", "封面取色模糊"),
+                    tr("page_bg_cover_blur", "封面模糊"),
+                )
+                GlassDropdownPreference(
+                    tr("page_background_mode", "背景色来源"),
+                    bgLabels,
+                    bgModes.indexOf(value.pageBackgroundMode).coerceAtLeast(0),
+                    backdrop = LocalToolbarBackdrop.current,
+                ) { index ->
+                    val nextMode = bgModes[index]
+                    if (nextMode != btm.m.auraplayer.data.PageBackgroundMode.CUSTOM) {
+                        model.settings.previewPageBackgroundColor = null
+                    }
+                    model.updateSettings { it.copy(pageBackgroundMode = nextMode) }
+                }
+                AnimatedVisibility(
+                    value.pageBackgroundMode == btm.m.auraplayer.data.PageBackgroundMode.CUSTOM,
+                    enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = .96f),
+                    exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = .96f),
+                ) {
+                    ThemeSeedColorPreference(
+                        tr("choose_color", "选择颜色"),
+                        model.settings.previewPageBackgroundColor ?: value.pageBackgroundColor,
+                        onPreviewColor = { model.settings.previewPageBackgroundColor = it },
+                        onDismissPreview = { model.settings.previewPageBackgroundColor = null },
+                        onColorChange = { color ->
+                            model.updateSettings { it.copy(pageBackgroundColor = color, pageBackgroundMode = btm.m.auraplayer.data.PageBackgroundMode.CUSTOM) }
+                        },
+                    )
+                }
+            }
+        }
+        item {
+            Group(tr("nav_title_display", "导航页标题")) {
+                val titleModes = listOf(
+                    btm.m.auraplayer.data.NavigationTitleMode.COLLAPSED,
+                    btm.m.auraplayer.data.NavigationTitleMode.NORMAL,
+                    btm.m.auraplayer.data.NavigationTitleMode.HIDDEN,
+                )
+                val titleLabels = listOf(
+                    tr("nav_title_collapsed", "收缩"),
+                    tr("nav_title_normal", "正常"),
+                    tr("nav_title_hidden", "隐藏"),
+                )
+                GlassDropdownPreference(
+                    tr("nav_title_mode", "标题显示"),
+                    titleLabels,
+                    titleModes.indexOf(value.navigationTitleMode).coerceAtLeast(0),
+                    backdrop = LocalToolbarBackdrop.current,
+                ) { index ->
+                    model.updateSettings { it.copy(navigationTitleMode = titleModes[index]) }
                 }
             }
         }
@@ -825,7 +892,7 @@ fun CloudSettingsPage(
     val context = LocalContext.current
     val neteaseState = rememberNeteaseCloudSectionState(model)
     val qqState = rememberQqCloudSectionState(model)
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when (selectedTab) {
             0 -> cloudGeneralItems(model)
             1 -> neteaseCloudItems(model, context, neteaseState, open, includeCachePreference = false)
@@ -979,13 +1046,54 @@ private fun LazyListScope.neteaseCloudItems(
     includeCachePreference: Boolean,
 ) {
     val account = model.account
+    val neteaseOfficial = model.app.endpoint.isBlank()
+    if (account == null && neteaseOfficial) item(key = "netease_login_prewarm") {
+        LaunchedEffect(Unit) { model.prewarmNeteaseQr() }
+    }
     if (account == null) item(key = "netease_official_login") {
         SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
-            Preference(tr("official_login", "网易云音乐官方登录"), tr("official_login_summary", "支持扫码 / 手机号 / 密码，无需配置服务器或 API 地址")) {
-                state.launchOfficialLogin()
+            if (neteaseOfficial) {
+                Preference(tr("netease_login_qr", "扫码登录"), tr("netease_login_qr_summary", "使用网易云音乐 App 扫码登录")) {
+                    model.startNeteaseLogin("qr")
+                }
+                Preference(tr("netease_login_phone", "手机号验证码登录"), tr("netease_login_phone_summary", "使用手机号 + 短信验证码登录")) {
+                    model.startNeteaseLogin("phone")
+                }
+                Preference(tr("netease_login_web", "网页登录（备用）"), tr("netease_login_web_summary", "官方网页登录，支持扫码 / 密码")) {
+                    state.launchOfficialLogin()
+                }
+            } else {
+                Preference(tr("official_login", "网易云音乐官方登录"), tr("official_login_summary", "支持扫码 / 手机号 / 密码，无需配置服务器或 API 地址")) {
+                    state.launchOfficialLogin()
+                }
             }
             if (model.savedAccounts.isNotEmpty()) {
                 Preference(tr("switch_user", "切换账号")) { open("switch_user") }
+            }
+        }
+    }
+    if (account == null && neteaseOfficial && model.neteaseLoginMode == "phone") item(key = "netease_phone_login_panel") {
+        SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(20.dp)) {
+            NeteasePhoneLoginPanel(model)
+        }
+    }
+    if (account == null && neteaseOfficial && model.neteaseLoginMode == "qr" &&
+        (model.neteaseQrUrl.isNotBlank() || model.neteaseLoginMessage.isNotBlank())) item(key = "netease_qr_login_panel") {
+        SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(20.dp)) {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                LoginQrImage("", model.neteaseQrUrl)
+                Text(model.neteaseLoginMessage, modifier = Modifier.padding(top = 12.dp))
+                if (model.neteaseQrUrl.isNotBlank()) {
+                    GlassDialogButton(
+                        { model.cancelNeteaseLogin() },
+                        Modifier.padding(top = 12.dp).fillMaxWidth(),
+                    ) { Text(tr("cancel", "取消")) }
+                } else {
+                    GlassDialogButton(
+                        { model.startNeteaseLogin("qr") },
+                        Modifier.padding(top = 12.dp).fillMaxWidth(),
+                    ) { Text(tr("retry", "重新获取")) }
+                }
             }
         }
     }
@@ -998,6 +1106,7 @@ private fun LazyListScope.neteaseCloudItems(
                     Column(Modifier.padding(start = 16.dp)) { Text(account.nickname); Text("UID ${account.userId}", style = MiuixTheme.textStyles.body2) }
                 }
                 Preference(tr("switch_user", "切换账号")) { open("switch_user") }
+                Preference(tr("logout", "退出登录")) { model.logout() }
             }
         } else {
             if (model.app.endpoint.isNotBlank()) {
@@ -1130,7 +1239,10 @@ private fun LazyListScope.qqCloudItems(
     if (qqAccount == null) item(key = "qq_official_login") {
         var cookieImportOpen by remember { mutableStateOf(false) }
         SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(0.dp)) {
-            Preference(tr("qq_official_login", "QQ音乐官方登录"), tr("qq_official_login_summary", "支持扫码 / QQ 账号密码，无需配置服务器或 API 地址")) {
+            Preference(
+                tr("qq_login_qr", "QQ 扫码登录"),
+                tr("qq_login_qr_summary", "使用手机 QQ 扫码授权，也可在登录页切换账号密码登录"),
+            ) {
                 state.launchOfficialLogin(false)
             }
             if (model.savedQqAccounts.isNotEmpty()) Preference(tr("switch_user", "切换账号")) { open("qq_switch_user") }
@@ -1242,11 +1354,73 @@ private fun LazyListScope.qqCloudItems(
     }
 }
 
+/** 网易云手机号 + 短信验证码登录面板（与酷狗概念版登录面板保持一致的内嵌交互）。 */
+@Composable
+private fun NeteasePhoneLoginPanel(model: AuraViewModel) {
+    var mobile by rememberSaveable { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        AuraTextField(
+            value = mobile,
+            onValueChange = { value ->
+                if (value.length <= 11 && value.all(Char::isDigit)) mobile = value
+            },
+            singleLine = true,
+            label = tr("phone", "手机号"),
+            modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AuraTextField(
+                value = code,
+                onValueChange = { value ->
+                    if (value.length <= 6 && value.all(Char::isDigit)) code = value
+                },
+                singleLine = true,
+                label = tr("captcha", "验证码"),
+                modifier = Modifier.weight(1f),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+            GlassDialogButton(
+                onClick = { model.sendNeteaseLoginCaptcha(mobile) },
+                enabled = mobile.length == 11 && !model.neteaseCaptchaSending && model.neteasePhoneCountdown <= 0,
+                modifier = Modifier.padding(start = 10.dp),
+            ) {
+                Text(
+                    when {
+                        model.neteaseCaptchaSending -> tr("sending", "发送中…")
+                        model.neteasePhoneCountdown > 0 -> "${model.neteasePhoneCountdown}s"
+                        else -> tr("send_verify_code", "获取验证码")
+                    }
+                )
+            }
+        }
+        if (model.neteaseLoginMessage.isNotBlank()) {
+            Text(model.neteaseLoginMessage, modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
+        }
+        GlassDialogButton(
+            onClick = { model.loginNeteaseByPhone(mobile, code) },
+            enabled = mobile.length == 11 && code.isNotBlank() && !model.neteasePhoneLogging && !model.neteaseCaptchaSending,
+            modifier = Modifier.padding(top = 12.dp).fillMaxWidth(),
+            colors = ButtonDefaults.buttonColorsPrimary(),
+        ) {
+            Text(if (model.neteasePhoneLogging) tr("logging_in", "登录中…") else tr("login", "登录"))
+        }
+        GlassDialogButton(
+            onClick = { model.cancelNeteaseLogin() },
+            modifier = Modifier.padding(top = 8.dp).fillMaxWidth(),
+        ) { Text(tr("cancel", "取消")) }
+    }
+}
+
 @Composable
 fun LoginPage(model: AuraViewModel, padding: PaddingValues, open: (String) -> Unit) {
     val context = LocalContext.current
     val state = rememberNeteaseCloudSectionState(model)
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         neteaseCloudItems(model, context, state, open, includeCachePreference = true)
     }
 }
@@ -1256,7 +1430,7 @@ fun LoginPage(model: AuraViewModel, padding: PaddingValues, open: (String) -> Un
 fun QqMusicPage(model: AuraViewModel, padding: PaddingValues, open: (String) -> Unit) {
     val context = LocalContext.current
     val state = rememberQqCloudSectionState(model)
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         qqCloudItems(model, context, state, open)
     }
 }

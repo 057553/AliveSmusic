@@ -214,6 +214,16 @@ class OfficialLoginActivity : ComponentActivity() {
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        Text(
+                            text = if (isQq) {
+                                tr("qq_login_page_hint", "使用手机 QQ 扫码授权，或切换账号密码登录；二维码偏小可点底部「放大」")
+                            } else {
+                                tr("netease_login_page_hint", "使用网易云音乐 App 扫码登录；完成后会自动返回")
+                            },
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
                         if (failed) {
                             Row(
                                 modifier = Modifier
@@ -328,10 +338,8 @@ class OfficialLoginActivity : ComponentActivity() {
                         LoginToolButton(tr("zoom_in", "放大")) { view.zoomIn() }
                         LoginToolButton(tr("refresh", "刷新")) { view.reload() }
                         Spacer(Modifier.weight(1f))
-                        if (isQq) {
-                            LoginToolButton(tr("login_done", "我已登录，返回"), primary = true) {
-                                completeManually()
-                            }
+                        LoginToolButton(tr("login_done", "我已登录，返回"), primary = true) {
+                            completeManually()
                         }
                     }
                 }

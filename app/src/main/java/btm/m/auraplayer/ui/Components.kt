@@ -27,6 +27,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.graphics.luminance
 import btm.m.auraplayer.ui.navigation.NavigationMaterial
@@ -226,13 +228,12 @@ fun Preference(
         }
         AppUiStyle.HYPER -> Unit
     }
-    top.yukonga.miuix.kmp.preference.ArrowPreference(
+    SharedViewArrowPreference(
         title = title,
         summary = summary,
         enabled = enabled,
         startAction = startAction,
         onClick = onClick,
-        insideMargin = CompactPreferencePadding,
     )
 }
 
@@ -279,12 +280,32 @@ fun SliderPreference(title: String, value: Float, range: ClosedFloatingPointRang
 }
 
 @Composable
-fun EmptyState(title: String, summary: String = "", action: String? = null, onAction: () -> Unit = {}) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("♫", fontSize = 48.sp, color = MiuixTheme.colorScheme.primary)
-        Text(title, style = MiuixTheme.textStyles.title3, fontWeight = FontWeight.SemiBold)
-        if (summary.isNotBlank()) Text(summary, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, style = MiuixTheme.textStyles.body2)
+fun EmptyState(
+    title: String,
+    summary: String = "",
+    action: String? = null,
+    onAction: () -> Unit = {},
+    icon: ImageVector? = null,
+) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 44.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(40.dp), tint = MiuixTheme.colorScheme.primary)
+        } else {
+            Text("♫", fontSize = 48.sp, color = MiuixTheme.colorScheme.primary)
+        }
+        Text(title, style = MiuixTheme.textStyles.title3, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        if (summary.isNotBlank()) {
+            Text(
+                summary,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                style = MiuixTheme.textStyles.body2,
+                textAlign = TextAlign.Center,
+            )
+        }
         if (action != null) GlassDialogButton(onClick = onAction, colors = ButtonDefaults.buttonColorsPrimary()) { Text(action) }
     }
 }

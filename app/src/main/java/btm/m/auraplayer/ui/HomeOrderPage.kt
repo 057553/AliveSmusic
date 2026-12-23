@@ -190,7 +190,7 @@ internal fun HomeOrderPage(
             settlingId = id
             scope.launch {
                 settlingOffset.snapTo(settledFrom)
-                settlingOffset.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 420f))
+                settlingOffset.animateTo(0f, AuraMotion.settle())
                 if (settlingId == id) settlingId = null
             }
         }
@@ -220,7 +220,7 @@ internal fun HomeOrderPage(
             .fillMaxSize()
             .onGloballyPositioned { containerWindowPos = it.positionInWindow() },
     ) {
-        LazyColumn(
+        WheelLazyColumn(
             modifier = pageContentModifier().layerBackdrop(listBackdrop),
             state = listState,
             contentPadding = padding,
@@ -391,7 +391,7 @@ internal fun HomeOrderPage(
             val activeOffsetY = if (isDragging) draggingOffsetY else settlingOffset.value
             val dragScale by animateFloatAsState(
                 targetValue = if (isDragging) 1.025f else 1f,
-                animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+                animationSpec = AuraMotion.sheet(),
                 label = "order_floating_scale",
             )
             val dragElevation by animateDpAsState(
@@ -545,6 +545,8 @@ private fun swapOrderItems(
 private fun homeSectionTitle(target: HomeSectionTarget, sectionId: String): String = when (target) {
     HomeSectionTarget.NETEASE -> when (sectionId) {
         "daily_radar" -> tr("today_for_you", "今日精选")
+        "personal_fm" -> tr("personal_fm", "私人FM")
+        "shuffle_pick" -> tr("shuffle_pick", "随手播放")
         "singles" -> tr("recommended_singles", "为你推荐的单曲")
         "recent" -> tr("recently_listened", "最近常听")
         "recommend" -> tr("recommended_playlists", "推荐歌单")
@@ -556,6 +558,7 @@ private fun homeSectionTitle(target: HomeSectionTarget, sectionId: String): Stri
     }
     HomeSectionTarget.QQ -> when (sectionId) {
         "daily_radar" -> tr("today_for_you", "今日精选")
+        "shuffle_pick" -> tr("shuffle_pick", "随手播放")
         "singles" -> tr("recommended_singles", "为你推荐的单曲")
         "playlists" -> tr("recommended_playlists", "推荐歌单")
         "charts" -> tr("charts", "排行榜")
@@ -564,6 +567,9 @@ private fun homeSectionTitle(target: HomeSectionTarget, sectionId: String): Stri
     }
     HomeSectionTarget.KUGOU -> when (sectionId) {
         "daily_radar" -> tr("daily_recommend", "每日推荐")
+        "today_pick" -> tr("today_for_you", "今日精选")
+        "personal_fm" -> tr("personal_fm", "私人FM")
+        "shuffle_pick" -> tr("shuffle_pick", "随手播放")
         // 酷狗首页第二块实际是「新歌速递」，标题与首页保持一致，排序时才不至于对不上。
         "singles" -> tr("new_songs", "新歌速递")
         "playlists" -> tr("recommended_playlists", "推荐歌单")

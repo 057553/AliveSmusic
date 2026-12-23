@@ -46,6 +46,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,7 +55,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -172,6 +172,11 @@ fun RearPlayerScreen(
         onKeepScreenOn(displayMode == RearDisplayMode.LYRICS && rearConfig.keepLyricsAwake)
     }
 
+    // AOD 只保留静态封面/文本；系统支持 30Hz mode 时切到 30Hz，不支持时由窗口帧率偏好兜底。
+    PlayerRefreshRateEffect(
+        targetFps = if (isAodMode) PLAYER_AOD_REFRESH_RATE_HZ else null,
+    )
+
     val safeGeometry = rememberRearSafeGeometry()
     val safeInsets = safeGeometry.padding
     val transition = updateTransition(targetState = displayMode, label = "rearDisplayMode")
@@ -253,7 +258,9 @@ fun RearPlayerScreen(
                         palette = palette,
                         config = renderConfig,
                         compactProgress = lyricsAlpha,
-                        animate = true,
+                        animate = !isAodMode,
+                        playing = model.playing,
+                        visible = bgAlpha > 0.005f,
                         expressive = expressiveColors,
                         oneUi = oneUiColors,
                         isDark = effectiveDark,
@@ -301,6 +308,19 @@ fun RearPlayerScreen(
             val aodTotalHeight = aodCoverSize + 6.dp + 38.dp
             val aodCoverY = ((maxHeight - aodTotalHeight) / 2f).coerceAtLeast(0.dp)
             val aodInfoY = aodCoverY + aodCoverSize + 8.dp
+            // AOD 防烧屏：保持静态画面，但每分钟做一次 2~3dp 的整组像素位移，不增加绘制频率。
+            var aodShifted by remember(song.id) { mutableStateOf(false) }
+            LaunchedEffect(displayMode, song.id) {
+                aodShifted = false
+                if (displayMode == RearDisplayMode.AOD) {
+                    while (true) {
+                        delay(60_000L)
+                        aodShifted = !aodShifted
+                    }
+                }
+            }
+            val aodShiftX = if (displayMode == RearDisplayMode.AOD && aodShifted) 2.dp else 0.dp
+            val aodShiftY = if (displayMode == RearDisplayMode.AOD && aodShifted) (-3).dp else 0.dp
 
             val coverSize by transition.animateDp(transitionSpec = { spatialSpec() }, label = "coverSize") { mode ->
                 when (mode) {
@@ -348,12 +368,8 @@ fun RearPlayerScreen(
             val controlsAlpha by transition.animateFloat(transitionSpec = { floatSpec() }, label = "ctrlAlpha") { mode ->
                 if (mode == RearDisplayMode.CONTROL) 1f else 0f
             }
-            val controlsBlur by transition.animateDp(transitionSpec = { spatialSpec() }, label = "ctrlBlur") { mode ->
-                if (mode == RearDisplayMode.CONTROL) 0.dp else 10.dp
-            }
-            val lyricsBlur by transition.animateDp(transitionSpec = { spatialSpec() }, label = "lyricBlur") { mode ->
-                if (mode == RearDisplayMode.LYRICS) 0.dp else 10.dp
-            }
+            // 不再逐帧插值 Modifier.blur 半径：每帧都会重建 RenderEffect 并重新模糊整层控件/歌词。
+            // 这里只保留透明度交叉淡入淡出，转场帧预算留给封面/信息位移动画。
 
             val infoTopPaddingInControl = controlInfoY + infoBlockHeight + bandGap
             val lyricsTopPadding = lyricsCoverSize + 4.dp
@@ -361,8 +377,8 @@ fun RearPlayerScreen(
             // Controls layer: progress slider + [Prev, Play/Pause, Next] (+ inline volume) + bottom [Lyrics, Favorite, Loop]
             if (controlsAlpha > 0.01f) {
                 val activePlaying = model.playing || model.playbackRequested
-                var scrubbing by remember { mutableStateOf(false) }
-                var scrubFraction by remember { mutableFloatStateOf(0f) }
+                var scrubbing by remember(song?.key) { mutableStateOf(false) }
+                var scrubFraction by remember(song?.key) { mutableFloatStateOf(0f) }
                 val safeDuration = model.duration.coerceAtLeast(1L)
                 val progressFraction = if (scrubbing) {
                     scrubFraction
@@ -374,11 +390,11 @@ fun RearPlayerScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(top = infoTopPaddingInControl)
-                        .graphicsLayer { alpha = controlsAlpha }
-                        .then(if (controlsBlur > 0.2.dp) Modifier.blur(controlsBlur) else Modifier),
+                        .graphicsLayer { alpha = controlsAlpha },
                     horizontalAlignment = Alignment.Start,
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
+                    key(song?.key) {
                     when {
                         resolvedAppearance.theme == PlayerTheme.MATERIAL && expressiveColors != null -> {
                             MaterialWavyProgressSlider(
@@ -398,6 +414,7 @@ fun RearPlayerScreen(
                                     model.seekTo((scrubFraction * safeDuration).toLong())
                                     scrubbing = false
                                 },
+                                onCancelled = { scrubbing = false },
                             )
                         }
                         resolvedAppearance.theme == PlayerTheme.ONE && oneUiColors != null -> {
@@ -416,6 +433,7 @@ fun RearPlayerScreen(
                                     model.seekTo((scrubFraction * safeDuration).toLong())
                                     scrubbing = false
                                 },
+                                onCancelled = { scrubbing = false },
                             )
                         }
                         else -> {
@@ -434,8 +452,10 @@ fun RearPlayerScreen(
                                     model.seekTo((scrubFraction * safeDuration).toLong())
                                     scrubbing = false
                                 },
+                                onCancelled = { scrubbing = false },
                             )
                         }
+                    }
                     }
 
                     val revision = model.history.revision
@@ -712,8 +732,7 @@ fun RearPlayerScreen(
                         .offset { IntOffset(topVolX.roundToPx(), topVolY.roundToPx()) }
                         .width(topVolWidth)
                         .height(20.dp)
-                        .graphicsLayer { alpha = controlsAlpha }
-                        .then(if (controlsBlur > 0.2.dp) Modifier.blur(controlsBlur) else Modifier),
+                        .graphicsLayer { alpha = controlsAlpha },
                 )
             }
 
@@ -723,8 +742,7 @@ fun RearPlayerScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(top = lyricsTopPadding)
-                        .graphicsLayer { alpha = lyricsAlpha }
-                        .then(if (lyricsBlur > 0.2.dp) Modifier.blur(lyricsBlur) else Modifier),
+                        .graphicsLayer { alpha = lyricsAlpha },
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (model.lyrics.isEmpty()) {
@@ -743,6 +761,7 @@ fun RearPlayerScreen(
                             lyrics = model.lyrics,
                             position = model.position,
                             playing = model.playing,
+                            playbackSpeed = model.playbackSpeed,
                             showTranslation = rearConfig.showTranslation,
                             showPronunciation = rearConfig.showPronunciation,
                             lyricScale = rearConfig.lyricSize.scale,
@@ -768,7 +787,7 @@ fun RearPlayerScreen(
             // Shared seamless Cover (adapts aspect ratio when irregular cover adaptation is enabled)
             Box(
                 modifier = Modifier
-                    .offset { IntOffset(0, coverY.roundToPx()) }
+                    .offset { IntOffset(aodShiftX.roundToPx(), (coverY + aodShiftY).roundToPx()) }
                     .size(coverSize),
                 contentAlignment = Alignment.Center,
             ) {
@@ -804,7 +823,7 @@ fun RearPlayerScreen(
             }
             Column(
                 modifier = Modifier
-                    .offset { IntOffset(infoX.roundToPx(), infoY.roundToPx()) }
+                    .offset { IntOffset((infoX + aodShiftX).roundToPx(), (infoY + aodShiftY).roundToPx()) }
                     .width((maxWidth - infoX - lyricsEndReserve).coerceAtLeast(60.dp))
                     .then(
                         if (displayMode == RearDisplayMode.LYRICS) {
@@ -1027,6 +1046,7 @@ private fun RearEmbeddedLyricView(
     lyrics: List<LyricLine>,
     position: Long,
     playing: Boolean,
+    playbackSpeed: Float,
     showTranslation: Boolean,
     showPronunciation: Boolean,
     lyricScale: Float,
@@ -1074,6 +1094,7 @@ private fun RearEmbeddedLyricView(
                 lineSpacingMultiplier = lineSpacingMultiplier,
                 horizontalPaddingDp = 0f,
             )
+            view.setPlaybackSpeed(playbackSpeed)
             view.position(position, playing)
         },
     )
@@ -1115,9 +1136,11 @@ private fun RearPillSlider(
     modifier: Modifier = Modifier,
     onChange: (Float) -> Unit,
     onFinished: () -> Unit,
+    onCancelled: () -> Unit = onFinished,
 ) {
     val onChangeState by rememberUpdatedState(onChange)
     val onFinishedState by rememberUpdatedState(onFinished)
+    val onCancelledState by rememberUpdatedState(onCancelled)
     val clamped = value.coerceIn(0f, 1f)
     Canvas(
         modifier = modifier
@@ -1140,7 +1163,7 @@ private fun RearPillSlider(
                         onChangeState(fraction)
                     },
                     onDragEnd = { onFinishedState() },
-                    onDragCancel = { onFinishedState() },
+                    onDragCancel = { onCancelledState() },
                 )
             },
     ) {
@@ -1171,20 +1194,10 @@ private fun RearVolumeBar(
     subInk: Color,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val manager = remember(context) { context.getSystemService(AudioManager::class.java) }
-    val max = remember(manager) { manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
-    var value by remember {
-        mutableFloatStateOf(manager.getStreamVolume(AudioManager.STREAM_MUSIC) / max.toFloat())
-    }
+    val volumeController = rememberMediaVolumeController()
+    var dragValue by remember { mutableFloatStateOf(volumeController.systemFraction) }
     var dragging by remember { mutableStateOf(false) }
-
-    LaunchedEffect(manager) {
-        while (true) {
-            if (!dragging) value = manager.getStreamVolume(AudioManager.STREAM_MUSIC) / max.toFloat()
-            delay(300)
-        }
-    }
+    val displayedValue = if (dragging) dragValue else volumeController.systemFraction
 
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         Image(
@@ -1195,7 +1208,7 @@ private fun RearVolumeBar(
         )
         Spacer(Modifier.width(4.dp))
         RearPillSlider(
-            value = value,
+            value = displayedValue,
             activeColor = ink.copy(alpha = 0.85f),
             trackColor = ink.copy(alpha = 0.22f),
             modifier = Modifier
@@ -1203,10 +1216,13 @@ private fun RearVolumeBar(
                 .fillMaxHeight(),
             onChange = { next ->
                 dragging = true
-                value = next
-                manager.setStreamVolume(AudioManager.STREAM_MUSIC, (next * max).roundToInt(), 0)
+                dragValue = next
+                volumeController.set(next)
             },
-            onFinished = { dragging = false },
+            onFinished = {
+                dragging = false
+                volumeController.refresh()
+            },
         )
         Spacer(Modifier.width(4.dp))
         Image(

@@ -56,8 +56,8 @@ class ProcessingAudioSinkTest {
         val first = OutputWaveform().apply { enabled = true }
         val second = OutputWaveform().apply { enabled = true }
         val config = DspConfig(preampDb = -12.0)
-        val a = ProcessingAudioSink(partial.sink, first) { config }
-        val b = ProcessingAudioSink(full.sink, second) { config }
+        val a = ProcessingAudioSink(partial.sink, first, config = { config })
+        val b = ProcessingAudioSink(full.sink, second, config = { config })
         a.configure(format(C.ENCODING_PCM_FLOAT), 0, null)
         b.configure(format(C.ENCODING_PCM_FLOAT), 0, null)
         val pcm = ByteBuffer.allocate(9600 * 2 * 4).order(ByteOrder.LITTLE_ENDIAN)
@@ -74,7 +74,7 @@ class ProcessingAudioSinkTest {
 
     @Test fun partialWritesDoNotReprocessOrDuplicatePcmAndPreserveOriginalBufferUntilDone() {
         val fake = FakeSink(114)
-        val sink = ProcessingAudioSink(fake.sink) { DspConfig(bypass = true) }
+        val sink = ProcessingAudioSink(fake.sink, OutputWaveform().apply { enabled = true }, config = { DspConfig(bypass = true) })
         sink.configure(format(), 0, null)
         val bytes = Random(16).nextBytes(1200)
         val input = ByteBuffer.wrap(bytes)
@@ -86,7 +86,7 @@ class ProcessingAudioSinkTest {
     @Test fun activeEffectsAreAppliedOnlyOnceEvenWhenAudioTrackStalls() {
         val config = BuiltInPresets.all[1].config
         val partial = FakeSink(120); val whole = FakeSink(Int.MAX_VALUE)
-        val a = ProcessingAudioSink(partial.sink) { config }; val b = ProcessingAudioSink(whole.sink) { config }
+        val a = ProcessingAudioSink(partial.sink, config = { config }); val b = ProcessingAudioSink(whole.sink, config = { config })
         a.configure(format(), 0, null); b.configure(format(), 0, null)
         val bytes = Random(2).nextBytes(2400)
         val inputA = ByteBuffer.wrap(bytes.copyOf()); val inputB = ByteBuffer.wrap(bytes.copyOf())
@@ -97,7 +97,7 @@ class ProcessingAudioSinkTest {
     }
     @Test fun flushDiscardsPendingAudioAndFilterState() {
         val fake = FakeSink(120)
-        val sink = ProcessingAudioSink(fake.sink) { BuiltInPresets.all[1].config }
+        val sink = ProcessingAudioSink(fake.sink, config = { BuiltInPresets.all[1].config })
         sink.configure(format(), 0, null)
         assertFalse(sink.handleBuffer(ByteBuffer.wrap(Random(1).nextBytes(1200)), 0, 1))
         sink.flush()
@@ -108,7 +108,7 @@ class ProcessingAudioSinkTest {
         assertArrayEquals(ByteArray(1200), fake.written.toByteArray())
     }
     @Test fun encodedPassthroughAndOffloadCannotSkipEffects() {
-        val sink = ProcessingAudioSink(FakeSink(120).sink) { DspConfig() }
+        val sink = ProcessingAudioSink(FakeSink(120).sink, config = { DspConfig() })
         val encoded = format().buildUpon().setSampleMimeType(MimeTypes.AUDIO_AC3).build()
         assertFalse(sink.supportsFormat(encoded))
         assertEquals(AudioSink.SINK_FORMAT_UNSUPPORTED, sink.getFormatSupport(encoded))
@@ -118,7 +118,7 @@ class ProcessingAudioSinkTest {
     @Test fun aLargeDecoderBufferCanUseNewParametersWithoutWaitingForItsOldAudioToDrain() {
         var config = DspConfig(bypass = true, preampDb = 0.0)
         val fake = FakeSink(Int.MAX_VALUE)
-        val sink = ProcessingAudioSink(fake.sink) { config }
+        val sink = ProcessingAudioSink(fake.sink, OutputWaveform().apply { enabled = true }, config = { config })
         sink.configure(format(C.ENCODING_PCM_16BIT), 0, null)
         val frames = 96000
         val input = ByteBuffer.allocate(frames * 4).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -145,7 +145,7 @@ class ProcessingAudioSinkTest {
     @Test fun chunkingPreservesPcmBytesTimestampsAndBufferPositionAcrossAllFrameSizes() {
         for ((encoding, frameSize) in listOf(C.ENCODING_PCM_16BIT to 4, C.ENCODING_PCM_24BIT to 6, C.ENCODING_PCM_FLOAT to 8)) {
             val fake = FakeSink(77)
-            val sink = ProcessingAudioSink(fake.sink) { DspConfig(bypass = true) }
+            val sink = ProcessingAudioSink(fake.sink, OutputWaveform().apply { enabled = true }, config = { DspConfig(bypass = true) })
             sink.configure(format(encoding).buildUpon().setSampleRate(44100).build(), 0, null)
             val bytes = Random(2).nextBytes(5000 * frameSize)
             val input = ByteBuffer.wrap(ByteArray(12) + bytes).apply { position(12) }

@@ -41,11 +41,10 @@ android {
         }
     }
     defaultConfig {
-        applicationId = "btm.m.alivesmusic"
         minSdk = 33
         targetSdk = 37
-        versionCode = 2060000
-        versionName = "2.6.0"
+        versionCode = 3000206
+        versionName = "V3.9.6"
         buildConfigField("String", "BUILD_DATE", "\"$buildDate\"")
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -61,7 +60,37 @@ android {
             path = file("src/main/cpp/CMakeLists.txt")
         }
     }
+    flavorDimensions += "edition"
+    productFlavors {
+        create("standard") {
+            dimension = "edition"
+            applicationId = "btm.m.alivesmusic"
+            manifestPlaceholders["appLabel"] = "AliveSmusic"
+        }
+        // 实验支线：伪装成小米音乐包名，用于测试 HyperOS 背屏原生音乐卡片识别。
+        create("mi") {
+            dimension = "edition"
+            applicationId = "com.miui.player"
+            versionNameSuffix = "-mi"
+            manifestPlaceholders["appLabel"] = "小米音乐"
+        }
+        // 实验支线：伪装成 Apple Music 包名与名称，测试 vivo OriginOS 原子岛/原子随身听识别。
+        create("vivo") {
+            dimension = "edition"
+            applicationId = "com.apple.android.music"
+            versionNameSuffix = "-vivo"
+            manifestPlaceholders["appLabel"] = "Apple Music"
+        }
+        // 实验支线：伪装成 QQ 音乐包名与名称，测试 ColorOS 等系统对 QQ 音乐的锁屏歌词/媒体卡片识别。
+        create("qq") {
+            dimension = "edition"
+            applicationId = "com.tencent.qqmusic"
+            versionNameSuffix = "-qq"
+            manifestPlaceholders["appLabel"] = "QQ音乐"
+        }
+    }
     buildFeatures { compose = true; buildConfig = true }
+    testOptions { unitTests.isReturnDefaultValues = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -79,6 +108,8 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
+            // R8 代码压缩后继续剔除未引用的 drawable/layout/raw 资源，安装包资源审计阶段启用。
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // 没有正式 keystore 时回落到 debug 签名：assembleRelease 产出的包可直接安装验证，
             // 只是不能上架。与 /Volumes/szy/YJappV6 的做法保持一致。
@@ -95,6 +126,10 @@ android {
                 "**/libonnxruntime.so",
                 "**/libonnxruntime4j_jni.so",
             )
+        }
+        resources {
+            // exFAT/外部卷拷贝产生的 macOS 元数据不进入安装包。
+            excludes += listOf("**/._*", "**/.DS_Store", "**/__MACOSX/**")
         }
     }
 }

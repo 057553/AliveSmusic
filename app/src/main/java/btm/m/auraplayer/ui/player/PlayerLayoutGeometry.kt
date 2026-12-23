@@ -30,6 +30,32 @@ internal fun playerMiniBlurRadius(style: String, blurPercent: Int): Dp =
 internal fun playerTransitionBlurRadius(miniBlurRadius: Dp, expansion: Float): Dp =
     miniBlurRadius * .8f * expansion.coerceIn(0f, 1f)
 
+/**
+ * 迷你↔全屏唯一展开时间轴：基础弹簧进度、跟手拖拽进度与返回下滑位移在这里归一。
+ * 组件只读返回值，不再各自维护第二份展开状态。
+ */
+internal fun playerExpansionProgress(
+    expansion: Float,
+    dragProgress: Float?,
+    swipeDistance: Float,
+    swipeRange: Float,
+): Float {
+    val base = (dragProgress ?: expansion).coerceIn(0f, 1f)
+    if (swipeRange <= 0.0001f) return base
+    return (base - swipeDistance / swipeRange).coerceIn(0f, 1f)
+}
+
+/** 播放页控件波浪级联：展开进度越过起点后按 delay 依次淡入，收起时自动反序退回。 */
+internal fun playerChromeWaveAlpha(
+    expansion: Float,
+    delay: Float = 0f,
+    revealStart: Float = .24f,
+): Float {
+    val start = (revealStart + delay).coerceIn(0f, .98f)
+    val t = ((expansion - start) / (1f - start)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
 internal fun playerMorphCornerRadius(expansion: Float, miniRadius: Dp, screenRadius: Dp): Dp {
     val progress = expansion.coerceIn(0f, 1f)
     return miniRadius * (1f - progress) + screenRadius * progress

@@ -65,6 +65,7 @@ internal fun AppPage(
     floatingToolbarPosition: ToolbarPosition = ToolbarPosition.BottomCenter,
     floatingToolbar: @Composable () -> Unit = {},
     showLargeTitle: Boolean = true,
+    titleMode: btm.m.auraplayer.data.NavigationTitleMode = btm.m.auraplayer.data.NavigationTitleMode.NORMAL,
     onLargeTitleClick: (() -> Unit)? = null,
     pageBackground: (@Composable BoxScope.() -> Unit)? = null,
     useLegacyTopBarBackdrop: Boolean = pageBackground != null,
@@ -77,12 +78,21 @@ internal fun AppPage(
     // 只有首页要「内容可滑到悬浮导航栏下方」：它自己用 contentPadding 承担左避让。
     // 其余页面继续由容器统一避让，避免整页内容顶到 Rail 底下。
     bleedRailContent: Boolean = false,
+    /** 标题隐藏时顶栏是否还需要保留一行导航/操作按钮（没有控件时只留状态栏安全区）。 */
+    topBarControls: Boolean = true,
     content: @Composable (PaddingValues, ScrollBehavior) -> Unit,
 ) {
     val scroll = MiuixScrollBehavior()
     val railInset = LocalRailContentInset.current
     val uiStyle = LocalAppUiStyle.current
     val isOne = uiStyle == AppUiStyle.ONE
+    val liteChrome = LocalSeamlessLiteChrome.current
+    // 导航页标题显示方式：收缩=只保留单行小标题；正常=大标题滚动收起；隐藏=不显示标题文字。
+    val titleHidden = titleMode == btm.m.auraplayer.data.NavigationTitleMode.HIDDEN
+    val compactBar = compactTopBar ||
+        (titleMode == btm.m.auraplayer.data.NavigationTitleMode.COLLAPSED && title.isNotBlank())
+    val largeTitleVisible = showLargeTitle && !titleHidden &&
+        titleMode != btm.m.auraplayer.data.NavigationTitleMode.COLLAPSED && title.isNotBlank()
     val onePalette = if (isOne) rememberActiveOneUiPalette() else null
     val surface = MiuixTheme.colorScheme.surface
     val resolvedSurface = if (isOne && onePalette != null) ComposeColor(onePalette.background) else surface
@@ -97,28 +107,52 @@ internal fun AppPage(
         drawContent()
     } else null
     val progressiveBackdrop = progressiveRecording ?: rememberMiuixBackdropFromKyant(backdrop)
-    val toolbarCollapse = remember(scroll) {
-        {
-            // 没有大标题时（沉浸式首页、歌单详情页）顶栏高度等于收起高度，
-            // collapsedFraction 会退化成 0/0 = NaN。NaN 会让顶栏材质以「全不透明」绘制，
-            // 在横幅上方盖出一块浅色带，看起来就像横幅与背景的过渡方向反了。
-            val fraction = scroll.state.collapsedFraction
-            if (fraction.isNaN()) 0f else fraction.coerceIn(0f, 1f)
+    // 只有「正常」模式且确实渲染了大标题的页面，Miuix 才会设置大标题收起范围；
+    // 收缩/隐藏/小标题页没有大标题，不能依赖 heightOffsetLimit（切换模式后它还会残留旧值）。
+    val usesLargeTitleCollapse = largeTitleVisible && !compactBar
+    // 隐藏/收缩/无大标题时页面不渲染 Miuix TopAppBar，heightOffsetLimit 会停在默认的
+    // -Float.MAX_VALUE，导致 Miuix 的 ExitUntilCollapsed 滚动行为在 onPreScroll 里
+    // 把向上的滑动全部当成"收起大标题"吃掉，列表完全滑不动。这里显式归零。
+    SideEffect {
+        if (!usesLargeTitleCollapse) {
+            if (scroll.state.heightOffsetLimit != 0f) scroll.state.heightOffsetLimit = 0f
+            if (scroll.state.heightOffset != 0f) scroll.state.heightOffset = 0f
         }
     }
-    val recordedBackdropProgress = if (progressiveRecording != null) {
-        animateFloatAsState(toolbarCollapse(), tween(280, easing = FastOutSlowInEasing), label = "topBarMaterialProgress")
-    } else null
-    val recordProgressiveBackdrop = !useLegacyTopBarBackdrop && uiStyle != AppUiStyle.MATERIAL &&
-        LocalAdvancedMaterialEnabled.current && (recordedBackdropProgress?.value ?: 0f) > 0f
+    val collapseScrollRangePx = with(LocalDensity.current) { 48.dp.toPx() }
+    // 顶栏收起进度：用 derivedStateOf 收敛成 0..1 的进度，只在顶栏和按钮自己的组合域里读取，
+    // 页面根作用域不读取滚动状态，滚动时不会带着整页/列表每帧重组。
+    val toolbarCollapseState = remember(scroll, collapseScrollRangePx, usesLargeTitleCollapse) {
+        derivedStateOf {
+            if (usesLargeTitleCollapse) {
+                // 大标题模式：Miuix 按大标题可收起距离给出 0..1。
+                val fraction = scroll.state.collapsedFraction
+                if (fraction.isNaN()) 0f else fraction.coerceIn(0f, 1f)
+            } else {
+                // 小标题 / 隐藏标题 / 无大标题时没有大标题滚动范围，
+                // collapsedFraction 会一直是 0，改为按列表实际滚过的距离推导 0..1。
+                (-scroll.state.contentOffset / collapseScrollRangePx).coerceIn(0f, 1f)
+            }
+        }
+    }
+    val toolbarCollapse = remember(toolbarCollapseState) { { toolbarCollapseState.value } }
+    val canRecordProgressiveBackdrop = !liteChrome && !useLegacyTopBarBackdrop &&
+        uiStyle != AppUiStyle.MATERIAL && LocalAdvancedMaterialEnabled.current &&
+        usesLargeTitleCollapse
+    // 只把「是否已开始滚动」这个布尔结果暴露给页面根作用域。
+    // 无大标题模式下不挂 progressive 录制层：顶栏材质本身是渐变着色，按钮玻璃用常驻的 backdrop，
+    // 避免滚动中途动态给内容层加录制修饰符（会打断手感并拖低帧率）。
+    val recordProgressiveBackdrop by remember(canRecordProgressiveBackdrop, toolbarCollapseState) {
+        derivedStateOf { canRecordProgressiveBackdrop && toolbarCollapseState.value > 0f }
+    }
     val provideScope: @Composable (@Composable () -> Unit) -> Unit = { inner ->
         if (couiBackdrop != null) ProvideCouiBackdrop(couiBackdrop, inner) else inner()
     }
     CompositionLocalProvider(
-        LocalToolbarBackdrop provides backdrop,
+        LocalToolbarBackdrop provides if (liteChrome) null else backdrop,
         LocalToolbarCollapsed provides toolbarCollapse,
         LocalDialogBackdrop provides backdrop,
-        LocalAuraCouiBackdrop provides couiBackdrop,
+        LocalAuraCouiBackdrop provides if (liteChrome) null else couiBackdrop,
     ) {
     provideScope {
     Box(Modifier.fillMaxSize().background(resolvedSurface)) {
@@ -131,9 +165,64 @@ internal fun AppPage(
         floatingToolbar = floatingToolbar,
         floatingToolbarPosition = floatingToolbarPosition,
         topBar = {
-            val collapsedFraction = toolbarCollapse()
-            // A shared recording needs no page-body update when the toolbar collapses.
-            val topBarMaterialProgress by recordedBackdropProgress ?: animateFloatAsState(
+            if (titleMode == btm.m.auraplayer.data.NavigationTitleMode.HIDDEN) {
+                // 标题隐藏：不再渲染大标题/小标题，也不占原来的标题高度，只留状态栏安全区
+                // 和必要的一行导航/操作按钮，页面内容整体上移补上空位。
+                val collapsedFraction = toolbarCollapseState.value
+                val topBarMaterialProgress by animateFloatAsState(
+                    collapsedFraction, tween(280, easing = FastOutSlowInEasing), label = "topBarMaterialProgress",
+                )
+                val hiddenTopBarContent: @Composable () -> Unit = {
+                    Column(Modifier.fillMaxWidth().padding(start = railInset)) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.statusBars)
+                                .then(if (topBarControls) Modifier.height(52.dp) else Modifier),
+                        ) {
+                            if (topBarControls) {
+                                Row(
+                                    Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    navigationIcon?.invoke() ?: onBack?.let { GlassBackButton(if (liteChrome) null else backdrop, 1f, it) }
+                                    Spacer(Modifier.weight(1f))
+                                    actions()
+                                }
+                            }
+                        }
+                        header()
+                    }
+                }
+                if (uiStyle == AppUiStyle.MATERIAL) {
+                    val scheme = rememberActiveExpressiveScheme()
+                    val scrolledColor = topBarTint ?: scheme.surfaceContainer
+                    val defaultSurface = scheme.surface
+                    val baseColor = if (pageBackground != null) scrolledColor.copy(alpha = 0f) else defaultSurface
+                    val barContainer = lerp(baseColor, scrolledColor, topBarMaterialProgress)
+                    Box(
+                        Modifier.fillMaxWidth().background(
+                            Brush.verticalGradient(
+                                0f to barContainer.copy(alpha = 0f),
+                                0.20f to barContainer,
+                                0.68f to barContainer.copy(alpha = barContainer.alpha * 0.82f),
+                                1f to barContainer.copy(alpha = 0f),
+                            ),
+                        ),
+                    ) { hiddenTopBarContent() }
+                } else {
+                    ProgressiveTopBarMaterial(
+                        backdrop = if (liteChrome || !usesLargeTitleCollapse) null else progressiveBackdrop,
+                        collapsedFraction = topBarMaterialProgress,
+                        tint = materialTint,
+                        progressiveBlurRadius = if (isOne) ONE_PROGRESSIVE_TOP_BAR_BLUR_RADIUS else PROGRESSIVE_TOP_BAR_BLUR_RADIUS,
+                        legacyBlurRadius = if (isOne) ONE_LEGACY_PROGRESSIVE_TOP_BAR_BLUR else LEGACY_PROGRESSIVE_TOP_BAR_BLUR,
+                        legacyBackdrop = if (useLegacyTopBarBackdrop) pageBackground?.let { backdrop } else null,
+                    ) { hiddenTopBarContent() }
+                }
+            } else {
+            val collapsedFraction = toolbarCollapseState.value
+            val topBarMaterialProgress by animateFloatAsState(
                 collapsedFraction, tween(280, easing = FastOutSlowInEasing), label = "topBarMaterialProgress",
             )
             // 小标题与材质共用一个进度，缓入缓出，避免标题先跳出来、材质再跟上。
@@ -160,7 +249,7 @@ internal fun AppPage(
                             ),
                         ),
                 ) {
-                    if (compactTopBar) {
+                    if (compactBar) {
                         Row(
                             modifier = Modifier
                                 .windowInsetsPadding(WindowInsets.statusBars)
@@ -169,34 +258,38 @@ internal fun AppPage(
                                 .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            navigationIcon?.invoke() ?: onBack?.let { GlassBackButton(backdrop, 1f, it) }
-                            Text(
-                                text = title,
-                                color = titleColor,
-                                fontSize = 21.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(start = 14.dp, end = 8.dp),
-                            )
+                            navigationIcon?.invoke() ?: onBack?.let { GlassBackButton(if (liteChrome) null else backdrop, 1f, it) }
+                            if (titleHidden) {
+                                Spacer(Modifier.weight(1f))
+                            } else {
+                                Text(
+                                    text = title,
+                                    color = titleColor,
+                                    fontSize = 21.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(start = 14.dp, end = 8.dp),
+                                )
+                            }
                             actions()
                         }
                     } else {
                         Box(Modifier.fillMaxWidth()) {
                             TopAppBar(
                                 title = "",
-                                largeTitle = if (showLargeTitle) title else "",
+                                largeTitle = if (largeTitleVisible) title else "",
                                 color = ComposeColor.Transparent,
                                 scrollBehavior = scroll,
                                 navigationIcon = {
-                                    navigationIcon?.invoke() ?: onBack?.let { GlassBackButton(backdrop, collapsedFraction, it) }
+                                    navigationIcon?.invoke() ?: onBack?.let { GlassBackButton(if (liteChrome) null else backdrop, collapsedFraction, it) }
                                 },
                                 actions = { actions() },
                             )
                             Box(Modifier.matchParentSize()) {
-                                if (showLargeTitle && onLargeTitleClick != null && collapsedFraction < 1f / 3f) {
+                                if (largeTitleVisible && onLargeTitleClick != null && collapsedFraction < 1f / 3f) {
                                     Box(
                                         Modifier.matchParentSize()
                                             .windowInsetsPadding(WindowInsets.statusBars)
@@ -210,23 +303,25 @@ internal fun AppPage(
                                             ),
                                     )
                                 }
-                                Box(
-                                    Modifier.windowInsetsPadding(WindowInsets.statusBars).height(52.dp).fillMaxWidth()
-                                        .graphicsLayer {
-                                            alpha = titleReveal
-                                            translationY = (1f - titleReveal) * 4.dp.toPx()
-                                        }
-                                        .padding(start = if (hasNav) 70.dp else 20.dp, end = 64.dp),
-                                    contentAlignment = Alignment.CenterStart,
-                                ) {
-                                    Text(
-                                        text = title,
-                                        color = titleColor,
-                                        fontSize = 21.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                if (!titleHidden) {
+                                    Box(
+                                        Modifier.windowInsetsPadding(WindowInsets.statusBars).height(52.dp).fillMaxWidth()
+                                            .graphicsLayer {
+                                                alpha = titleReveal
+                                                translationY = (1f - titleReveal) * 4.dp.toPx()
+                                            }
+                                            .padding(start = if (hasNav) 70.dp else 20.dp, end = 64.dp),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        Text(
+                                            text = title,
+                                            color = titleColor,
+                                            fontSize = 21.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -235,7 +330,7 @@ internal fun AppPage(
                 }
             } else {
             ProgressiveTopBarMaterial(
-                backdrop = progressiveBackdrop,
+                backdrop = if (liteChrome || !usesLargeTitleCollapse) null else progressiveBackdrop,
                 collapsedFraction = topBarMaterialProgress,
                 tint = materialTint,
                 progressiveBlurRadius = if (isOne) ONE_PROGRESSIVE_TOP_BAR_BLUR_RADIUS else PROGRESSIVE_TOP_BAR_BLUR_RADIUS,
@@ -243,14 +338,14 @@ internal fun AppPage(
                 legacyBackdrop = if (useLegacyTopBarBackdrop) pageBackground?.let { backdrop } else null,
             ) {
                 Column(Modifier.fillMaxWidth().padding(start = railInset)) {
-                    if (compactTopBar) {
+                    if (compactBar) {
                         val compactTitle = if (title.length > 26) title.take(26) + "…" else title
                         SmallTopAppBar(
-                            title = compactTitle,
+                            title = if (titleHidden) "" else compactTitle,
                             scrollBehavior = scroll,
                             color = ComposeColor.Transparent,
                             navigationIcon = {
-                                navigationIcon?.invoke() ?: onBack?.let { GlassBackButton(backdrop, 1f, it) }
+                                navigationIcon?.invoke() ?: onBack?.let { GlassBackButton(if (liteChrome) null else backdrop, 1f, it) }
                             },
                             actions = {
                                 actions()
@@ -260,11 +355,11 @@ internal fun AppPage(
                         Box(Modifier.fillMaxWidth()) {
                             TopAppBar(
                                 title = "",
-                                largeTitle = if (showLargeTitle) title else "",
+                                largeTitle = if (largeTitleVisible) title else "",
                                 color = ComposeColor.Transparent,
                                 scrollBehavior = scroll,
                                 navigationIcon = {
-                                    navigationIcon?.invoke() ?: onBack?.let { GlassBackButton(backdrop, collapsedFraction, it) }
+                                    navigationIcon?.invoke() ?: onBack?.let { GlassBackButton(if (liteChrome) null else backdrop, collapsedFraction, it) }
                                 },
                                 actions = {
                                 actions()
@@ -272,7 +367,7 @@ internal fun AppPage(
                             )
                             // Overlay the collapsed title without contributing another row's height.
                             Box(Modifier.matchParentSize()) {
-                                if (showLargeTitle && onLargeTitleClick != null && collapsedFraction < 1f / 3f) {
+                                if (largeTitleVisible && onLargeTitleClick != null && collapsedFraction < 1f / 3f) {
                                     // Restrict taps to the expanded title area, below navigation/actions.
                                     Box(
                                         Modifier.matchParentSize()
@@ -287,22 +382,24 @@ internal fun AppPage(
                                             ),
                                     )
                                 }
-                                Box(
-                                    Modifier.windowInsetsPadding(WindowInsets.statusBars).height(52.dp).fillMaxWidth()
-                                        .graphicsLayer {
-                                            alpha = titleReveal
-                                            translationY = (1f - titleReveal) * 5.dp.toPx()
-                                        }
-                                        .padding(horizontal = 64.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = title,
-                                        style = MiuixTheme.textStyles.title3,
-                                        color = if (isOne && onePalette != null) ComposeColor(onePalette.text) else ComposeColor.Unspecified,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                if (!titleHidden) {
+                                    Box(
+                                        Modifier.windowInsetsPadding(WindowInsets.statusBars).height(52.dp).fillMaxWidth()
+                                            .graphicsLayer {
+                                                alpha = titleReveal
+                                                translationY = (1f - titleReveal) * 5.dp.toPx()
+                                            }
+                                            .padding(horizontal = 64.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = title,
+                                            style = MiuixTheme.textStyles.title3,
+                                            color = if (isOne && onePalette != null) ComposeColor(onePalette.text) else ComposeColor.Unspecified,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -311,19 +408,21 @@ internal fun AppPage(
                 }
             }
             }
+            }
         }
     ) { padding ->
         // Legacy pages already record their background above. A LayerBackdrop must
         // have a single writer; recording content into it too includes its readers.
-        val baseContentModifier = Modifier.fillMaxSize().then(
+        val baseContentModifier = if (liteChrome) Modifier.fillMaxSize() else Modifier.fillMaxSize().then(
             if (useLegacyTopBarBackdrop && pageBackground != null) Modifier else Modifier.layerBackdrop(backdrop)
         )
-        val contentModifier = if (couiBackdrop != null) baseContentModifier.couiBackdrop(couiBackdrop) else baseContentModifier
-        val backdropModifier = if (recordProgressiveBackdrop && progressiveRecording != null) contentModifier.miuixLayerBackdrop(progressiveRecording)
+        val contentModifier = if (!liteChrome && couiBackdrop != null) baseContentModifier.couiBackdrop(couiBackdrop) else baseContentModifier
+        val backdropModifier = if (!liteChrome && recordProgressiveBackdrop && progressiveRecording != null) contentModifier.miuixLayerBackdrop(progressiveRecording)
             else contentModifier
         Box(
             // Both the toolbar glass and the scroll-edge blur read the same list and artwork.
             when {
+                liteChrome -> backdropModifier
                 rasterizeBackdropContent ->
                     backdropModifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 usesMochiGlass() -> backdropModifier.graphicsLayer()
@@ -468,10 +567,10 @@ private fun ProgressiveTopBarBackground(
     }
 }
 
-private const val PROGRESSIVE_TOP_BAR_BLUR_RADIUS = 3.6f
-private const val ONE_PROGRESSIVE_TOP_BAR_BLUR_RADIUS = 10f
-private val LEGACY_PROGRESSIVE_TOP_BAR_BLUR = 8.dp
-private val ONE_LEGACY_PROGRESSIVE_TOP_BAR_BLUR = 16.dp
+private const val PROGRESSIVE_TOP_BAR_BLUR_RADIUS = 2.2f
+private const val ONE_PROGRESSIVE_TOP_BAR_BLUR_RADIUS = 5f
+private val LEGACY_PROGRESSIVE_TOP_BAR_BLUR = 5.dp
+private val ONE_LEGACY_PROGRESSIVE_TOP_BAR_BLUR = 8.dp
 private const val PROGRESSIVE_TOP_BAR_BLUR_FADE_START = 0.48f
 private const val PROGRESSIVE_TOP_BAR_OVERLAY_ALPHA = 0.92f
 private const val PROGRESSIVE_TOP_BAR_MINIMUM_CONTENT_HEIGHT = 56f
@@ -479,8 +578,8 @@ internal const val PROGRESSIVE_TOP_BAR_HEIGHT_FACTOR = 1.22f
 internal const val SOLID_TOP_BAR_HEIGHT_FACTOR = PROGRESSIVE_TOP_BAR_HEIGHT_FACTOR * 0.88f
 private const val TOP_BAR_MATERIAL_HEIGHT_FACTOR = 1.4926275f
 private const val TOOLBAR_GLASS_SURFACE_ALPHA = .80f
-internal val TOOLBAR_GLASS_BLUR_RADIUS = 2.dp
-private val ONE_TOOLBAR_GLASS_BLUR_RADIUS = 12.dp
+internal val TOOLBAR_GLASS_BLUR_RADIUS = 1.dp
+private val ONE_TOOLBAR_GLASS_BLUR_RADIUS = 6.dp
 private val TOOLBAR_GLASS_LENS_HEIGHT = 16.dp
 private val TOOLBAR_GLASS_LENS_AMOUNT = 32.dp
 
@@ -537,7 +636,7 @@ private val MaterialArrowBackIcon: ImageVector by lazy {
 }
 
 @Composable
-private fun GlassBackButton(backdrop: LayerBackdrop, collapsedFraction: Float, onClick: () -> Unit) {
+private fun GlassBackButton(backdrop: Backdrop?, collapsedFraction: Float, onClick: () -> Unit) {
     val useArrowBack = LocalAppUiStyle.current == AppUiStyle.MATERIAL
     GlassToolbarIconButton(
         icon = if (useArrowBack) MaterialArrowBackIcon else MiuixIcons.Symbol.ChevronBackward.toImageVector(),
@@ -561,6 +660,7 @@ internal fun GlassToolbarIconButton(
     surfaceAlpha: Float = TOOLBAR_GLASS_SURFACE_ALPHA,
     buttonSize: Dp = 46.dp,
     iconSize: Dp = 22.dp,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val uiStyle = LocalAppUiStyle.current
@@ -572,7 +672,7 @@ internal fun GlassToolbarIconButton(
             icon = icon,
             description = description,
             onClick = onClick,
-            modifier = Modifier.padding(containerPadding),
+            modifier = modifier.padding(containerPadding),
             tonal = collapsedFraction > .15f,
             tint = iconColor,
             buttonSize = buttonSize,
@@ -583,7 +683,7 @@ internal fun GlassToolbarIconButton(
     val glassAlpha by animateFloatAsState(collapsedFraction, tween(180), label = "toolbarButtonGlassAlpha")
     val glassSurface = if (isOne && onePalette != null) ComposeColor(onePalette.background) else MiuixTheme.colorScheme.surface
     InteractiveToolbarGlass(
-        modifier = Modifier.padding(containerPadding).size(buttonSize),
+        modifier = modifier.padding(containerPadding).size(buttonSize),
         backdrop = backdrop,
         tint = glassSurface.copy(alpha = surfaceAlpha.coerceIn(0f, 1f)),
         glassAlpha = glassAlpha,

@@ -81,6 +81,7 @@ import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.size.Precision
+import coil3.toBitmap
 import com.itos.coui.search.CouiSearchBarDefaults
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
@@ -151,31 +152,79 @@ fun Artwork(
     shape: Shape? = null,
     useMemoryPlaceholderScan: Boolean = true,
     useLocalThumbnail: Boolean = false,
+    requestSize: Int? = null,
+    deferInSeamlessLite: Boolean = true,
 ) {
     val context = LocalContext.current
     val fastScrolling = LocalFastScrolling.current
-    val adapt = adaptIrregular && !circular && LocalAdaptIrregularCovers.current && uri.isNotBlank() && !fastScrolling
+    // 一镜展开期目标页画的是已离屏录制的纹理，此时发起的封面解码/纹理上传在展开期看不到；
+    // 默认延后到页面真正落地后再请求，hero 大封面可传 false 以保持与来源卡片的封面连续性。
+    val seamlessDeferred = if (deferInSeamlessLite) !LocalSeamlessSettled.current else false
+    val seamlessInvalidate = LocalSeamlessContentInvalidator.current
+    val markSeamlessHeroReady = LocalSeamlessHeroReady.current
+    // hero 大封面不参与无缝期间的延迟请求，也不因惯性滚动再等 90ms；否则一镜尾段封面会晚到。
+    val deferredNow = if (!deferInSeamlessLite) false else fastScrolling || seamlessDeferred
+    // 列表停稳后再发起封面请求，避免惯性滚动末尾逐项触发解码造成掉帧与瞬时功耗尖峰。
+    // 落地/停稳后各行按 URI 分散到 90~160ms 之间，避免整屏可见行在同一帧一起解码。
+    var settleReady by remember { mutableStateOf(!deferredNow) }
+    LaunchedEffect(deferredNow) {
+        if (deferredNow) {
+            settleReady = false
+        } else {
+            if (!settleReady) delay(90L + uri.hashCode().mod(6) * 14L)
+            settleReady = true
+        }
+    }
+    val deferLoading = deferredNow || !settleReady
+    val adapt = adaptIrregular && !circular && LocalAdaptIrregularCovers.current && uri.isNotBlank() && !deferLoading
     val thumbnail = useLocalThumbnail && uri.startsWith("${LocalAudioArtwork.SCHEME}://")
-    val cachedBitmap = remember(uri, context, thumbnail, fastScrolling) {
+    val cachedBitmap = remember(uri, context, thumbnail, deferLoading) {
         if (thumbnail) LocalArtworkThumbnail(uri).cachedBitmap(SingletonImageLoader.get(context)) else null
     }
     val cachedRatio = rememberCoverAspectRatio(uri, enabled = adapt && !thumbnail)
     var measuredRatio by remember(uri, adapt) { mutableStateOf<Float?>(null) }
     val aspectRatio = cachedBitmap?.let { normalizeCoverAspectRatio(it.width.toFloat(), it.height.toFloat()) }
         ?: measuredRatio ?: cachedRatio
-    val request = remember(uri, context, fastScrolling, useMemoryPlaceholderScan, thumbnail, cachedBitmap) {
-        if (uri.isBlank() || fastScrolling || cachedBitmap != null) null
+    // 内存缓存只查一次：既当请求的占位图，也用于「命中就直接画」的同步直出。
+    // 已加载过的封面不随滚动延迟策略卸载：滚动时只推迟「尚未发起」的新请求，
+    // 内存缓存命中的图继续同步直出，避免轻触列表就让整屏封面闪没。
+    val cachedEntry = remember(uri, context, thumbnail, cachedBitmap, useMemoryPlaceholderScan) {
+        if (uri.isBlank() || cachedBitmap != null || thumbnail || !useMemoryPlaceholderScan) null
+        else findCachedArtworkMemoryEntry(SingletonImageLoader.get(context), uri)
+    }
+    // 同步直出：命中同一 URI 且尺寸够用时直接画缓存位图，不等 AsyncImage 的异步回调。
+    // hero 大封面靠它在展开首帧就带上真图，避免封面就绪后再补录一次整页。
+    val syncBitmap = remember(cachedEntry, requestSize) {
+        cachedEntry
+            ?.takeIf { it.exactUriMatch && it.image.width >= ((requestSize ?: 256) * 3) / 4 }
+            ?.let { runCatching { it.image.toBitmap() }.getOrNull() }
+    }
+    val request = remember(uri, context, deferLoading, thumbnail, cachedBitmap, syncBitmap, cachedEntry, requestSize) {
+        if (uri.isBlank() || deferLoading || cachedBitmap != null || syncBitmap != null) null
         else if (thumbnail) LocalArtworkThumbnail(uri).request(context)
         else {
-            val placeholderKey = if (useMemoryPlaceholderScan) {
-                findCachedArtworkMemoryEntry(SingletonImageLoader.get(context), uri)?.key
-            } else {
-                null
-            }
             ImageRequest.Builder(context)
                 .data(uri)
-                .apply { if (placeholderKey != null) placeholderMemoryCacheKey(placeholderKey) }
+                .apply {
+                    if (requestSize != null) {
+                        size(requestSize)
+                        precision(Precision.INEXACT)
+                    }
+                }
+                .apply { cachedEntry?.key?.let { placeholderMemoryCacheKey(it) } }
                 .build()
+        }
+    }
+    // 同步直出的 hero 封面在首帧就存在：直接告诉转场封面已就绪，页面内容可以从 4% 进度开始淡入，
+    // 不必等到 34% 兜底点（与 v41 的时序一致）。
+    LaunchedEffect(syncBitmap, deferInSeamlessLite) {
+        if (!deferInSeamlessLite && syncBitmap != null) markSeamlessHeroReady?.invoke()
+    }
+    // 同步直出不会触发 AsyncImage 的 onSuccess，自适应封面要在这里补登记一次宽高比。
+    LaunchedEffect(syncBitmap, adapt) {
+        if (adapt && syncBitmap != null) {
+            recordCoverAspectRatio(uri, syncBitmap.width.toFloat(), syncBitmap.height.toFloat())
+                ?.let { measuredRatio = it }
         }
     }
     val effectiveShape = shape ?: if (circular) CircleShape else RoundedCornerShape(cornerRadius)
@@ -191,6 +240,13 @@ fun Artwork(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
+            } else if (syncBitmap != null) {
+                Image(
+                    bitmap = remember(syncBitmap) { syncBitmap.asImageBitmap() },
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
             } else {
                 Text("♫", fontSize = 28.sp, color = MiuixTheme.colorScheme.primary.copy(alpha = .7f))
                 if (request != null) AsyncImage(
@@ -198,6 +254,10 @@ fun Artwork(
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     onSuccess = { state ->
+                        if (!deferInSeamlessLite) {
+                            seamlessInvalidate?.invoke()
+                            markSeamlessHeroReady?.invoke()
+                        }
                         if (adapt) {
                             recordCoverAspectRatio(
                                 uri,
@@ -534,7 +594,21 @@ private fun LazyListScope.songRows(
     useLocalThumbnails: Boolean = true,
 ) {
     val rowCount = (tracks.size + columns - 1) / columns
-    items(rowCount, key = { tracks[it * columns].key }, contentType = { "song_row" }) { rowIndex ->
+    items(
+        rowCount,
+        key = { rowIndex ->
+            val start = rowIndex * columns
+            val end = minOf(start + columns, tracks.size)
+            buildString {
+                append("row:")
+                for (i in start until end) {
+                    if (i > start) append('|')
+                    append(tracks[i].key)
+                }
+            }
+        },
+        contentType = { "song_row" },
+    ) { rowIndex ->
         val start = rowIndex * columns
         val end = (start + columns).coerceAtMost(tracks.size)
         Row(
@@ -678,7 +752,7 @@ fun SongsPage(
                     tr("refresh_completed", "刷新完成"),
                 ),
             ) {
-                LazyColumn(pageContentModifier(), state = listState, contentPadding = effectivePadding) {
+                WheelLazyColumn(pageContentModifier(), state = listState, contentPadding = effectivePadding) {
         item("song_categories", contentType = "song_categories") {
             val bookmarkCount = remember(model.lyricBookmarks.revision) { model.lyricBookmarks.count() }
             val categoryItems = listOf(
@@ -803,7 +877,7 @@ internal fun DownloadedMusicPage(model: AuraViewModel, padding: PaddingValues) {
     val songs = model.downloadedSongs
     val columns = LocalAuraLayout.current.listColumns
     LaunchedEffect(Unit) { model.refreshDownloadedSongs() }
-    LazyColumn(pageContentModifier(), contentPadding = padding) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding) {
         if (songs.isEmpty()) item { EmptyState(tr("no_downloaded_music", "暂无已下载的音乐"), tr("downloaded_music_hint", "下载完成的网易云音乐会出现在这里")) }
         songRows(songs, model, columns)
     }
@@ -811,8 +885,16 @@ internal fun DownloadedMusicPage(model: AuraViewModel, padding: PaddingValues) {
 
 @Composable
 fun CollectionTile(title: String, subtitle: String, art: String, modifier: Modifier = Modifier, circular: Boolean = false, foreground: Color = MiuixTheme.colorScheme.onSurface, onClick: () -> Unit) {
-    Column(modifier.clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(2.dp)) {
-        Artwork(art, Modifier.fillMaxWidth().aspectRatio(1f), circular)
+    val context = LocalContext.current
+    val seamlessSource = rememberSeamlessCardSource(
+        cornerRadius = if (circular) 999.dp else 16.dp,
+        containerColor = MiuixTheme.colorScheme.surfaceContainer,
+        // 按下就开始预取封面主色，展开落地时直接命中缓存，不用落地后再解码取色。
+        onPress = { prefetchHomeBannerTheme(context, art) },
+    )
+    Column(modifier.clip(RoundedCornerShape(18.dp)).clickable { seamlessSource.runClick(onClick) }.padding(2.dp)) {
+        // 列表卡片与歌单详情页头图统一按 384px 请求，Coil 内存缓存命中同一张图，展开时无需重新解码。
+        Artwork(art, Modifier.fillMaxWidth().aspectRatio(1f).then(seamlessSource?.modifier ?: Modifier), circular, requestSize = 384)
         Text(title, color = foreground, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
         Text(subtitle, style = MiuixTheme.textStyles.body2, maxLines = 1, overflow = TextOverflow.Ellipsis,
             color = foreground.copy(alpha = .66f), modifier = Modifier.padding(top = 3.dp))
@@ -830,9 +912,9 @@ fun AlbumsArtistsPage(model: AuraViewModel, padding: PaddingValues, tab: Int) {
         }.sortedBy { it.title }
     }
     val layout = LocalAuraLayout.current
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (collections.isEmpty()) item { EmptyState(tr("no_collections", "暂无内容"), tr("library_content_hint", "本地音乐会自动归类到这里")) }
-        items(collections.chunked(layout.gridColumns)) { pair ->
+        items(collections.chunked(layout.gridColumns), key = { pair -> pair.joinToString("|") { it.key } }, contentType = { "collection_row" }) { pair ->
             Row(horizontalArrangement = Arrangement.spacedBy(if (layout.tablet) 12.dp else 14.dp)) {
                 pair.forEach { collection -> CollectionTile(collection.title, collection.subtitle, collection.artwork, Modifier.weight(1f), tab == 1) { model.openCollection(collection) } }
                 repeat(layout.gridColumns - pair.size) { Spacer(Modifier.weight(1f)) }
@@ -1207,66 +1289,13 @@ internal fun resolvePlaylistCoverUri(
     if (collection.artwork.isNotBlank()) return collection.artwork
     val localPlaylist = model.history.playlists().find { "playlist:${it.id}" == collection.key }
     val tracks = if (localPlaylist != null) {
-        model.songs.filter { it.key in localPlaylist.songKeys }
+        // songKeys 是 List，直接用 in 查找是 O(曲库 × 歌单长度)，本地大歌单会明显卡一帧。
+        val keys = localPlaylist.songKeys.toHashSet()
+        model.songs.filter { it.key in keys }
     } else {
         cloud?.songs ?: collection.songs
     }
     return tracks.firstOrNull { it.artwork.isNotBlank() }?.artwork.orEmpty()
-}
-
-@Composable
-private fun BlurredPlaylistCoverBackdrop(
-    coverUri: String,
-    bannerTheme: HomeBannerTheme,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val surface = MiuixTheme.colorScheme.surface
-    val dark = surface.luminance() < 0.5f
-    val advancedMaterial = LocalAdvancedMaterialEnabled.current
-    if (coverUri.isBlank()) {
-        Box(
-            modifier.background(
-                Brush.linearGradient(
-                    listOf(
-                        MiuixTheme.colorScheme.primaryContainer,
-                        MiuixTheme.colorScheme.tertiaryContainer,
-                        MiuixTheme.colorScheme.surfaceContainerHigh,
-                    ),
-                ),
-            ),
-        )
-        return
-    }
-    val request = remember(coverUri, context) {
-        val placeholderKey = findCachedArtworkMemoryEntry(SingletonImageLoader.get(context), coverUri)?.key
-        ImageRequest.Builder(context)
-            .data(coverUri)
-            .size(384)
-            .precision(Precision.INEXACT)
-            .apply { if (placeholderKey != null) placeholderMemoryCacheKey(placeholderKey) }
-            .build()
-    }
-    Box(modifier.clipToBounds().background(bannerTheme.surfaceColor)) {
-        AsyncImage(
-            model = request,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .matchParentSize()
-                .graphicsLayer {
-                    scaleX = 1.16f
-                    scaleY = 1.16f
-                }
-                .then(if (advancedMaterial) Modifier.blur(24.dp) else Modifier),
-        )
-        val scrimAlpha = when {
-            !advancedMaterial -> if (dark) 0.62f else 0.68f
-            dark -> 0.22f
-            else -> 0.26f
-        }
-        Box(Modifier.matchParentSize().background(bannerTheme.surfaceColor.copy(alpha = scrimAlpha)))
-    }
 }
 
 /**
@@ -1279,15 +1308,14 @@ private fun BlurredPlaylistCoverBackdrop(
  */
 @Composable
 private fun PlaylistHeroStretchBackdrop(
-    coverUri: String,
     bannerTheme: HomeBannerTheme,
     pageTopWindow: State<Float>,
     heroTopWindow: State<Float>,
     heroHeightPx: State<Float>,
     modifier: Modifier = Modifier,
 ) {
+    // 始终组合这层（高度为 0 时由 layout 收敛），避免首帧先 return、等 hero 测量回调后再组合一次。
     val heroHeight = heroHeightPx.value
-    if (heroHeight <= 0f) return
     val heroHeightDp = with(LocalDensity.current) { heroHeight.toDp() }
 
     Box(
@@ -1326,17 +1354,8 @@ private fun PlaylistHeroStretchBackdrop(
                     }
                 },
         ) {
-            ImmersiveBannerSurfaceBackdrop(
-                bannerTheme = bannerTheme,
-                backgroundStyle = HomeBackgroundStyle.COLOR,
-                modifier = Modifier.matchParentSize(),
-            ) {
-                BlurredPlaylistCoverBackdrop(
-                    coverUri = coverUri,
-                    bannerTheme = bannerTheme,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            // 下拉拉伸区域不再绘制封面模糊纹理，直接使用歌单页的纯色主题背景。
+            Box(Modifier.matchParentSize().background(bannerTheme.surfaceColor))
         }
     }
 }
@@ -1359,7 +1378,8 @@ private fun PlaylistHeroHeader(
     onToggleCollect: () -> Unit = {},
 ) {
     val layout = LocalAuraLayout.current
-    val coverSize = if (layout.tablet) 132.dp else 116.dp
+    // 去掉背景封面模糊后，用更大的封面作为视觉主体。
+    val coverSize = if (layout.tablet) 164.dp else 144.dp
     val adaptiveTextColors = rememberAdaptiveBannerTextColors(
         bannerUri = coverUri,
         bannerStyle = LocalBannerStyle.IMMERSIVE,
@@ -1374,30 +1394,8 @@ private fun PlaylistHeroHeader(
     val topPad = immersiveTopPadding + 10.dp
 
     Box(Modifier.fillMaxWidth()) {
-        // While PullToRefresh pulls down, PlaylistHeroStretchBackdrop paints the artwork from the
-        // page top down to the hero's bottom edge. As soon as that layer takes over, step aside
-        // completely: keeping both copies on screen shows the same cover at two different scales,
-        // which reads as a doubled, misaligned image right at the seam.
-        Box(
-            Modifier
-                .matchParentSize()
-                .graphicsLayer {
-                    val gap = heroTopWindow.value - pageTopWindow.value
-                    alpha = if (gap > 0.5f) 0f else 1f
-                },
-        ) {
-            ImmersiveBannerSurfaceBackdrop(
-                bannerTheme = bannerTheme,
-                backgroundStyle = HomeBackgroundStyle.COLOR,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                BlurredPlaylistCoverBackdrop(
-                    coverUri = coverUri,
-                    bannerTheme = bannerTheme,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
+        // 歌单详情页不再绘制整屏模糊封面背景，只用主题纯色底 + 更大的实际封面。
+        Box(Modifier.matchParentSize().background(bannerTheme.surfaceColor))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1409,7 +1407,7 @@ private fun PlaylistHeroHeader(
             } else {
                 Modifier.size(coverSize)
             }
-            Artwork(coverUri, coverModifier, cornerRadius = 16.dp)
+            Artwork(coverUri, coverModifier, cornerRadius = 16.dp, requestSize = 384, deferInSeamlessLite = false)
             Spacer(Modifier.width(16.dp))
             Column(
                 modifier = Modifier.weight(1f),
@@ -1522,36 +1520,87 @@ internal fun CollectionPage(
     onEnterSelection: (Song) -> Unit = {},
     onToggleSelect: (Song) -> Unit = {},
     onResetSortToDefault: () -> Unit = {},
+    providedRawTracks: List<Song>? = null,
+    providedTracks: List<Song>? = null,
+    providedFilteredTracks: List<Song>? = null,
 ) {
+    // 落地前保持轻量：网络补拉只在 entry.settled 后启动，不随尾段材质预热提前抢帧。
+    val seamlessSettled = LocalSeamlessSettled.current
     val revision = model.history.revision
     val localPlaylist = remember(collection.key, revision) { model.history.playlists().find { "playlist:${it.id}" == collection.key } }
-    val visibleByKey = remember(model.songs) { model.songs.associateBy { it.key } }
-    val rawTracks = remember(localPlaylist, model.songs, cloud?.songs, collection.songs, visibleByKey) {
-        if (localPlaylist != null) {
-            localPlaylist.songKeys.mapNotNull(visibleByKey::get).distinctBy { it.key }
-        } else {
-            (cloud?.songs ?: collection.songs.filter { it.cloud || it.key in visibleByKey }).distinctBy { it.key }
+    // 只在确实需要的分支里构建索引：云端歌单首帧不再对整个曲库做 associateBy，
+    // 避免容器展开动画刚开始时在主轴丢一帧。DetailPage 已算好的列表优先复用，避免双份排序/过滤。
+    val rawTracks = remember(providedRawTracks, localPlaylist, model.songs, cloud?.songs, collection.songs) {
+        providedRawTracks ?: when {
+            localPlaylist != null -> {
+                val byKey = model.songs.associateBy { it.key }
+                localPlaylist.songKeys.mapNotNull(byKey::get).distinctBy { it.key }
+            }
+            cloud?.songs != null -> cloud.songs.distinctBy { it.key }
+            else -> {
+                val visible = model.songs.mapTo(HashSet(model.songs.size)) { it.key }
+                collection.songs.filter { it.cloud || it.key in visible }.distinctBy { it.key }
+            }
         }
     }
-    val tracks = remember(rawTracks, sortOrder, reverseOrder) {
-        val sorted = sortOrder.applyToPlaylist(rawTracks)
-        if (reverseOrder) sorted.reversed() else sorted
+    val tracks = remember(providedTracks, rawTracks, sortOrder, reverseOrder) {
+        providedTracks ?: run {
+            val sorted = sortOrder.applyToPlaylist(rawTracks)
+            if (reverseOrder) sorted.reversed() else sorted
+        }
     }
     val filtering = searchQuery.isNotBlank()
     val searchActive = filtering || searchExpanded
-    LaunchedEffect(cloud, searchActive, cloud?.songs?.size, cloud?.loading, cloud?.hasMore, cloud?.failed, model.account != null) {
+    // 空歌单兜底：云端页拿到 0 首但歌单本身有曲目（或加载失败）时，自动执行一次与下拉刷新等价的绕过缓存刷新。
+    var emptyRecoveryDone by remember(collection.key) { mutableStateOf(false) }
+    // 一镜展开期间不发起歌单首屏请求；落地后由这里补发，避免首屏响应在展开窗口里重组整页。
+    LaunchedEffect(seamlessSettled, cloud, cloud?.songs?.size, cloud?.loading, cloud?.failed, cloud?.hasMore) {
+        val c = cloud ?: return@LaunchedEffect
+        if (!seamlessSettled) return@LaunchedEffect
+        if (c.songs.isEmpty() && !c.loading && !c.failed && c.hasMore) {
+            model.ensureCloudPlaylistLoaded(c)
+        }
+    }
+    LaunchedEffect(seamlessSettled, cloud, cloud?.songs?.size, cloud?.loading, cloud?.failed, cloud?.loadedAt) {
+        // 一镜展开/收起期间不抢主线程和网络，落地并让界面空闲一拍后再触发补拉。
+        if (!seamlessSettled) return@LaunchedEffect
+        delay(260)
+        val c = cloud ?: return@LaunchedEffect
+        if (!emptyRecoveryDone && !c.loading && c.songs.isEmpty() &&
+            (c.failed || c.playlist.count > 0 || c.total > 0)) {
+            emptyRecoveryDone = true
+            model.refreshCloudContent(c)
+        }
+    }
+    LaunchedEffect(seamlessSettled, cloud, searchActive, cloud?.songs?.size, cloud?.loading, cloud?.hasMore, cloud?.failed, model.account != null) {
+        if (!seamlessSettled) return@LaunchedEffect
+        delay(200)
         if (cloud != null && shouldAutoLoadRemainingPlaylistTracks(
                 searchActive = searchActive,
                 hasMore = cloud.hasMore,
                 loading = cloud.loading,
                 failed = cloud.failed,
-                accountRequiredMissing = cloud.source == "playlist" && cloud.playlist.provider != PROVIDER_QQ && model.account == null,
+                accountRequiredMissing = cloud.source == "playlist" &&
+                    cloud.playlist.provider != PROVIDER_QQ &&
+                    cloud.playlist.provider != PROVIDER_KUGOU &&
+                    model.account == null,
             )
         ) {
             model.loadMoreCloudSongsFor(cloud)
         }
     }
-    val filteredTracks = remember(tracks, searchQuery) { filterPlaylistSongs(tracks, searchQuery) }
+    // 歌单页落地后顺序补拉剩余页，避免 700 首歌单长期只显示/播放前几十首。
+    LaunchedEffect(seamlessSettled, cloud, cloud?.songs?.size, cloud?.loading, cloud?.hasMore, cloud?.failed) {
+        val c = cloud ?: return@LaunchedEffect
+        if (!seamlessSettled || c.loading || c.failed || !c.hasMore) return@LaunchedEffect
+        if (c.source == "playlist") {
+            delay(300)
+            model.loadMoreCloudSongsFor(c)
+        }
+    }
+    val filteredTracks = remember(providedFilteredTracks, tracks, searchQuery) {
+        providedFilteredTracks ?: filterPlaylistSongs(tracks, searchQuery)
+    }
     val isLocalUserPlaylist = localPlaylist != null
     val isOwnedCloudPlaylist = model.isOwnedNeteasePlaylist(cloud)
     // 酷狗的他人歌单才给「收藏歌单」按钮；自己的和「我喜欢」都不需要。
@@ -1563,7 +1612,13 @@ internal fun CollectionPage(
     val coverUri = remember(collection.artwork, rawTracks) {
         collection.artwork.ifBlank { rawTracks.firstOrNull { it.artwork.isNotBlank() }?.artwork.orEmpty() }
     }
-    val resolvedTheme = bannerTheme ?: rememberHomeBannerTheme(coverUri)
+    // 转场期间先跳过封面取色解码，真正落地后再补主题色，避免尾段抢帧。
+    val resolvedTheme = bannerTheme ?: rememberHomeBannerTheme(coverUri, enabled = seamlessSettled)
+    // 取色完成或材质切换时通知转场重录纹理；收起/落地后 invalidator 自身会忽略。
+    val seamlessInvalidate = LocalSeamlessContentInvalidator.current
+    LaunchedEffect(resolvedTheme, seamlessSettled) {
+        if (!seamlessSettled || resolvedTheme.isCustom) seamlessInvalidate?.invoke()
+    }
     val listeningRank = cloud?.source == "rank"
     val rankByKey = remember(tracks, listeningRank) {
         if (listeningRank) tracks.mapIndexed { index, song -> song.key to (index + 1) }.toMap() else emptyMap()
@@ -1577,10 +1632,18 @@ internal fun CollectionPage(
     // 平板横屏：hero 的模糊封面背景要从窗口最顶端铺下来，不能停在状态栏下面留一条纯色。
     // 列表顶部内距归零后由 hero 自己的 topPad 承担，内容位置不变；手机和竖屏保持原样。
     val heroBleedsTop = LocalAuraLayout.current.let { it.tablet && it.landscape }
-    val countText = if (filtering) "${filteredTracks.size} / ${cloud?.total ?: tracks.size} ${tr("song_count", "首歌曲")}"
+    // 落地后的主题色动画会让本页每帧重组一次；时长是对全表求和，必须缓存，
+    // 否则 700 首的歌单在动画期间每帧都要重新累加一遍。
+    val countText = remember(filtering, filteredTracks.size, cloud?.total, tracks.size) {
+        if (filtering) "${filteredTracks.size} / ${cloud?.total ?: tracks.size} ${tr("song_count", "首歌曲")}"
         else "${cloud?.total ?: tracks.size} ${tr("song_count", "首歌曲")}"
-    val durationText = formatAlbumTotalDuration(if (filtering) filteredTracks else tracks)
-    val metaText = listOfNotNull(countText, durationText).joinToString(" · ")
+    }
+    val durationText = remember(filtering, filteredTracks, tracks) {
+        formatAlbumTotalDuration(if (filtering) filteredTracks else tracks)
+    }
+    val metaText = remember(countText, durationText) {
+        listOfNotNull(countText, durationText).joinToString(" · ")
+    }
 
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -1613,6 +1676,12 @@ internal fun CollectionPage(
     val currentLocalPlaylist by rememberUpdatedState(localPlaylist)
     val currentCloud by rememberUpdatedState(cloud)
     val currentSortOrder by rememberUpdatedState(sortOrder)
+
+    var listScrolling by remember { mutableStateOf(false) }
+    val scrollContext = LocalContext.current
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { listScrolling = it }
+    }
 
     var containerWindowPos by remember { mutableStateOf(Offset.Zero) }
     var activeSlotWindowPos by remember { mutableStateOf(Offset.Zero) }
@@ -1715,7 +1784,7 @@ internal fun CollectionPage(
             settlingKey = key
             scope.launch {
                 settlingOffset.snapTo(settledFrom)
-                settlingOffset.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 420f))
+                settlingOffset.animateTo(0f, AuraMotion.settle())
                 if (settlingKey == key) settlingKey = null
             }
         }
@@ -1727,6 +1796,16 @@ internal fun CollectionPage(
     val bottomExtra = if (selectionMode) 76.dp else 0.dp
     val isDraggingOrSettling = canReorder && (draggingKey != null || settlingKey != null)
     val displayTracks = if (isDraggingOrSettling) orderedTracks else filteredTracks
+    LaunchedEffect(listScrolling, seamlessSettled, displayTracks, columns) {
+        if (listScrolling || !seamlessSettled || displayTracks.isEmpty()) return@LaunchedEffect
+        delay(160)
+        val start = ((listState.firstVisibleItemIndex - 1).coerceAtLeast(0) * columns)
+            .coerceIn(0, displayTracks.size)
+        val end = (start + 8 * columns).coerceAtMost(displayTracks.size)
+        if (start < end) {
+            LocalArtworkThumbnail.prefetchCached(scrollContext, displayTracks.subList(start, end), 16)
+        }
+    }
     val pullToRefreshState = rememberPullToRefreshState()
     var isRefreshing by remember(collection.key) { mutableStateOf(false) }
     // Window-space anchors for the pull-to-refresh stretch effect. Written during layout and
@@ -1766,8 +1845,10 @@ internal fun CollectionPage(
             .onGloballyPositioned { pageTopWindow.floatValue = it.positionInWindow().y },
     ) {
 
+    // Always compose the stretch layer so its layout and cached blurred texture are warm
+    // before the seamless expansion settles. It stays invisible until the refresh pull opens
+    // a gap above the hero.
     PlaylistHeroStretchBackdrop(
-        coverUri = coverUri,
         bannerTheme = resolvedTheme,
         pageTopWindow = pageTopWindow,
         heroTopWindow = heroTopWindow,
@@ -1795,7 +1876,11 @@ internal fun CollectionPage(
                     if (selectionMode && canReorder) containerWindowPos = it.positionInWindow()
                 },
         ) {
-        LazyColumn(
+        // 歌单详情不能再把 isScrollInProgress 当作「快速滚动」：列表在手指刚按下时就会进入
+        // scroll-in-progress，之前会把整页歌曲封面切到延迟加载而瞬间消失。滚动时只保留
+        // 下方预取节流，封面本身保持正常显示。
+        CompositionLocalProvider(LocalFastScrolling provides false) {
+        WheelLazyColumn(
             pageContentModifier().let { if (searchActive) it.imePadding() else it },
             state = listState,
             contentPadding = PaddingValues(bottom = padding.calculateBottomPadding() + bottomExtra),
@@ -1838,7 +1923,7 @@ internal fun CollectionPage(
                 Box(Modifier.padding(horizontal = pageMargin)) { EmptyState(tr("no_songs", "没有找到歌曲")) }
             }
             if (listeningRank) {
-                itemsIndexed(displayTracks, key = { _, song -> "rank-${song.key}" }) { index, song ->
+                itemsIndexed(displayTracks, key = { _, song -> "rank-${song.key}" }, contentType = { _, _ -> "rank_song" }) { index, song ->
                     val rank = rankByKey[song.key] ?: (index + 1)
                     Box(Modifier.padding(horizontal = pageMargin)) {
                         RankSongRow(
@@ -1849,18 +1934,20 @@ internal fun CollectionPage(
                             selected = song.key in selectedKeys,
                             onClick = {
                                 if (selectionMode) onToggleSelect(song)
-                                else model.playCollection(displayTracks, index, if (filtering) null else cloud)
+                                else model.playCollectionFromTap(displayTracks, index, if (filtering) null else cloud)
                             },
                             onLongPress = { onEnterSelection(song) },
                         )
                     }
                 }
             } else if (canReorder && (selectionMode || columns == 1)) {
-                itemsIndexed(displayTracks, key = { _, song -> song.key }) { index, song ->
+                itemsIndexed(displayTracks, key = { _, song -> song.key }, contentType = { _, _ -> "collection_song" }) { index, song ->
                     val isDragging = draggingKey == song.key
                     val isSettling = settlingKey == song.key
                     val isFloating = isDragging || isSettling
-                    val placementModifier = if (isDragging) {
+                    val placementModifier = if (isDragging || !selectionMode) {
+                        // Normal browsing keeps rows static; item animations are only needed while
+                        // reordering in selection mode, otherwise every row pays for placement anim.
                         Modifier
                     } else {
                         Modifier.animateItem(
@@ -2007,7 +2094,7 @@ internal fun CollectionPage(
                             model = model,
                             onClick = {
                                 if (selectionMode) onToggleSelect(song)
-                                else model.playCollection(displayTracks, index, if (filtering) null else cloud)
+                                else model.playCollectionFromTap(displayTracks, index, if (filtering) null else cloud)
                             },
                             onLongAction = localPlaylist?.let { playlist ->
                                 {
@@ -2035,7 +2122,7 @@ internal fun CollectionPage(
                             model.removeSongsFromLocalPlaylist(playlist.id, setOf(song.key))
                         }
                     },
-                    onPlay = { model.playCollection(displayTracks, it, if (filtering) null else cloud) },
+                    onPlay = { model.playCollectionFromTap(displayTracks, it, if (filtering) null else cloud) },
                     selectionMode = selectionMode,
                     selectedKeys = selectedKeys,
                     onToggleSelect = onToggleSelect,
@@ -2049,6 +2136,7 @@ internal fun CollectionPage(
                 }
             }
         }
+        }
 
         val activeKey = draggingKey ?: settlingKey
         val activeSong = activeKey?.let { key -> displayTracks.firstOrNull { it.key == key } }
@@ -2056,7 +2144,7 @@ internal fun CollectionPage(
             val isDragging = draggingKey == activeSong.key
             val dragScale by animateFloatAsState(
                 targetValue = if (isDragging) 1.025f else 1f,
-                animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+                animationSpec = AuraMotion.sheet(),
                 label = "playlist_floating_scale",
             )
             val dragElevation by animateDpAsState(
@@ -2177,7 +2265,7 @@ private fun RankSongRow(
             }
         }
         Text(rank.toString(), Modifier.width(30.dp), color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontWeight = FontWeight.Bold)
-        Artwork(song.artwork, Modifier.size(44.dp), cornerRadius = ListArtworkCornerRadius)
+        Artwork(song.artwork, Modifier.size(44.dp), cornerRadius = ListArtworkCornerRadius, useMemoryPlaceholderScan = false)
         Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
             Text(song.title.ifBlank { tr("unknown_title", "未命名歌曲") }, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp,
                 fontWeight = if (model.current?.key == song.key) FontWeight.Bold else FontWeight.Medium)
@@ -2217,14 +2305,14 @@ fun LocalPlaylistsPage(model: AuraViewModel, padding: PaddingValues) {
     var name by rememberSaveable { mutableStateOf("") }
     var editing by remember { mutableStateOf<LocalPlaylist?>(null) }
     var deletion by remember { mutableStateOf<LocalPlaylist?>(null) }
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         run {
-            items(playlists, key = { it.id }) { playlist ->
+            items(playlists, key = { it.id }, contentType = { "local_playlist_row" }) { playlist ->
                 val tracks = playlist.songKeys.mapNotNull(songByKey::get)
                 SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp) {
                     Row(Modifier.fillMaxWidth().clickable { model.openCollection(MusicCollection("playlist:${playlist.id}", playlist.name, "", tracks)) }
                         .padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Artwork(tracks.firstOrNull()?.artwork.orEmpty(), Modifier.size(50.dp), cornerRadius = ListArtworkCornerRadius)
+                        Artwork(tracks.firstOrNull()?.artwork.orEmpty(), Modifier.size(50.dp), cornerRadius = ListArtworkCornerRadius, useMemoryPlaceholderScan = false)
                         Column(Modifier.weight(1f).padding(start = 14.dp)) {
                             Text(playlist.name, fontWeight = FontWeight.SemiBold)
                             Text("${tracks.size} ${tr("song_count", "首歌曲")}", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
@@ -2279,8 +2367,8 @@ internal fun CloudPagingFooter(loading: Boolean, failed: Boolean, detail: String
 private fun PlaylistSongPicker(model: AuraViewModel, playlist: LocalPlaylist, dismiss: () -> Unit) {
     var selected by remember(playlist.id) { mutableStateOf(playlist.songKeys.toSet()) }
     WindowDialog(true, title = tr("add_songs", "添加歌曲"), onDismissRequest = dismiss) {
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
-            items(model.songs, key = { it.key }) { song ->
+        WheelLazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+            items(model.songs, key = { it.key }, contentType = { "playlist_picker_song" }) { song ->
                 BasicComponent(title = song.title, summary = song.artist, onClick = { selected = if (song.key in selected) selected - song.key else selected + song.key },
                     endActions = { AuraCheckbox(checked = song.key in selected, onCheckedChange = { selected = if (song.key in selected) selected - song.key else selected + song.key }) })
             }

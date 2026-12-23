@@ -45,14 +45,18 @@ class UiStyleAndNavigationTest {
     }
 
     @Test
-    fun navigationStyleParsesMaterialAndOneAndExcludesMaterialTuning() {
-        assertEquals(NavigationStyle.MATERIAL, NavigationStyle.fromPreference("material"))
-        assertEquals("material", NavigationStyle.MATERIAL.preferenceValue)
-        assertFalse(NavigationStyle.MATERIAL in NavigationMaterialSettings.styles)
-
-        assertEquals(NavigationStyle.ONE, NavigationStyle.fromPreference("one"))
-        assertEquals("one", NavigationStyle.ONE.preferenceValue)
-        assertFalse(NavigationStyle.ONE in NavigationMaterialSettings.styles)
+    fun navigationStyleParsesCurrentThreeAndLegacyFallback() {
+        assertEquals(NavigationStyle.LIQUID_GLASS, NavigationStyle.fromPreference("liquid_glass"))
+        assertEquals(NavigationStyle.HYPER_OS, NavigationStyle.fromPreference("hyper_os"))
+        assertEquals(NavigationStyle.SMOOTH, NavigationStyle.fromPreference("smooth"))
+        // 旧版 Material / One UI 导航样式已合并回 Alive 材质，旧配置按默认值迁移。
+        assertEquals(NavigationStyle.HYPER_OS, NavigationStyle.fromPreference("material"))
+        assertEquals(NavigationStyle.HYPER_OS, NavigationStyle.fromPreference("one"))
+        assertEquals(NavigationStyle.HYPER_OS, NavigationStyle.fromPreference(null))
+        assertEquals(
+            listOf(NavigationStyle.HYPER_OS, NavigationStyle.LIQUID_GLASS, NavigationStyle.SMOOTH),
+            NavigationStyle.selectable,
+        )
     }
 
     @Test
@@ -61,23 +65,24 @@ class UiStyleAndNavigationTest {
     }
 
     @Test
-    fun softGlassMaterialAndNavigationHaveIndependentPreferences() {
+    fun glassMaterialIsDerivedFromNavigationStyle() {
         assertEquals("soft_glass", AppGlassMaterial.SOFT_GLASS.preferenceValue)
-        assertEquals(AppGlassMaterial.SOFT_GLASS, AppGlassMaterial.fromPreference("soft_glass"))
-        assertEquals(AppGlassMaterial.GLASS, AppGlassMaterial.fromPreference(null))
-        assertEquals(AppGlassMaterial.HYPER_GLASS, AppGlassMaterial.fromPreference("hyper_glass"))
+        assertEquals(AppGlassMaterial.GLASS, AppGlassMaterial.forNavigation("liquid_glass"))
+        assertEquals(AppGlassMaterial.SOFT_GLASS, AppGlassMaterial.forNavigation("hyper_os"))
+        assertEquals(AppGlassMaterial.SOLID, AppGlassMaterial.forNavigation("smooth"))
+        assertEquals(AppGlassMaterial.SOFT_GLASS, AppGlassMaterial.forNavigation("soft_glass"))
+        assertEquals(AppGlassMaterial.SOFT_GLASS, AppGlassMaterial.forNavigation(null))
 
-        val navigation = NavigationStyle.fromPreference("soft_glass")
-        assertEquals(NavigationStyle.SOFT_GLASS, navigation)
-        assertEquals("soft_glass", navigation.preferenceValue)
-        assertEquals(NavigationStyle.HYPER_OS_FLOATING, navigation.layoutStyle)
-        assertEquals(NavigationStyle.HYPER_OS_FLOATING, NavigationStyle.fromPreference(null))
+        val legacy = NavigationStyle.fromPreference("soft_glass")
+        assertEquals(NavigationStyle.HYPER_OS, legacy)
+        assertEquals(NavigationStyle.HYPER_OS, legacy.layoutStyle)
+        assertEquals(NavigationStyle.HYPER_OS, NavigationStyle.fromPreference(null))
     }
 
     @Test
     fun bottomNavigationUsesConfiguredTabsInDisplayOrder() {
         val defaults = Appearance()
-        assertEquals(BottomNavigationTab.entries.toList(), defaults.visibleBottomNavigationTabs())
+        assertEquals(BottomNavigationTab.defaults.toList(), defaults.visibleBottomNavigationTabs())
 
         val configured = defaults.copy(bottomNavigationTabs = setOf(BottomNavigationTab.LOCAL, BottomNavigationTab.CLOUD))
         assertEquals(listOf(BottomNavigationTab.CLOUD, BottomNavigationTab.LOCAL), configured.visibleBottomNavigationTabs())

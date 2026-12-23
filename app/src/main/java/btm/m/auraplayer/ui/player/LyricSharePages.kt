@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import btm.m.auraplayer.ui.WheelLazyColumn
+
 import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
@@ -1184,7 +1186,7 @@ private fun SelectLyricsStep(
                         cornerRadius = 22.5.dp,
                         insideMargin = PaddingValues(0.dp),
                     ) {
-                        LazyColumn(
+                        WheelLazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxWidth()
                                 .heightIn(max = cardMaxHeight)
@@ -1340,7 +1342,7 @@ private fun SharePosterStep(
     val qualities = LyricShareImageQuality.entries
     val filters = LyricShareFilter.entries
     val previewBackdrop = rememberLayerBackdrop { drawContent() }
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item(key = "posterPreview") {
             SeamlessCard(Modifier.fillMaxWidth(), cornerRadius = 22.5.dp, insideMargin = PaddingValues(12.dp)) {
                 Box(Modifier.fillMaxWidth()) {

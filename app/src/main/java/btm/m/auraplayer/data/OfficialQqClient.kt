@@ -84,6 +84,31 @@ internal class OfficialQqClient(
         return trackInfoCache[songmid]
     }
 
+    /** 只取 track_info 原始 JSON（含 singer / album 等元数据），供歌手页 / 专辑页跳转前的信息自愈使用。 */
+    internal fun fetchTrackJson(songmid: String): JSONObject? {
+        if (songmid.isBlank()) return null
+        val primary = runCatching {
+            musicu(mapOf("songinfo" to JSONObject().apply {
+                put("module", "music.pf_song_detail_svr")
+                put("method", "get_song_detail_yqq")
+                put("param", JSONObject().apply {
+                    put("song_mid", songmid)
+                    put("song_type", 0)
+                })
+            })).optJSONObject("songinfo")?.optJSONObject("data")?.optJSONObject("track_info")
+        }.getOrNull()
+        if (primary != null) {
+            runCatching { rememberTrackInfo(songmid, primary) }
+            return primary
+        }
+        val fallback = runCatching {
+            val url = "$cOrigin/v8/fcg-bin/fcg_play_single_song.fcg?songmid=$songmid&tpl=yqq_song_detail&format=json"
+            getJson(url).optJSONArray("data")?.optJSONObject(0)
+        }.getOrNull()
+        if (fallback != null) runCatching { rememberTrackInfo(songmid, fallback) }
+        return fallback
+    }
+
     private fun cookies(): Map<String, String> = QqSession(cookie()).cookies
 
     private fun effectiveUin(session: QqSession = QqSession(cookie())): String {

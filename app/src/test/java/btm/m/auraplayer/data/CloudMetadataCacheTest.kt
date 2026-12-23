@@ -24,7 +24,7 @@ class CloudMetadataCacheTest {
         now += CloudMetadataCache.FRESH_MS + 1
         assertNull(cache.read("one"))
         assertNotNull(cache.read("one", stale = true))
-        directory.listFiles()!!.single().writeText("broken")
+        File(directory, CloudMetadataCache.digest("one") + ".json").writeText("broken")
         assertNull(cache.read("one", stale = true))
     }
 

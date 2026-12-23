@@ -33,25 +33,25 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-internal fun songCreditsRoute(song: Song): String = "song_credits:${song.id}"
+internal fun songCreditsRoute(song: Song): String = "song_credits:${song.key}"
 
 @Composable
 fun SongCreditsPage(
-    songId: Long,
+    songKey: String,
     model: AuraViewModel,
     padding: PaddingValues,
 ) {
-    val seedSong = remember(songId) { model.findCloudSongForCredits(songId) }
-    var credits by remember(songId) { mutableStateOf<SongCreditsData?>(null) }
-    var loading by remember(songId) { mutableStateOf(true) }
-    var failed by remember(songId) { mutableStateOf(false) }
-    var reloadTick by remember(songId) { mutableIntStateOf(0) }
+    val seedSong = remember(songKey) { model.findCloudSongForCredits(songKey) }
+    var credits by remember(songKey) { mutableStateOf<SongCreditsData?>(null) }
+    var loading by remember(songKey) { mutableStateOf(true) }
+    var failed by remember(songKey) { mutableStateOf(false) }
+    var reloadTick by remember(songKey) { mutableIntStateOf(0) }
 
-    LaunchedEffect(songId, reloadTick) {
+    LaunchedEffect(songKey, reloadTick) {
         loading = true
         failed = false
         try {
-            credits = model.loadSongCredits(songId, forceRefresh = reloadTick > 0)
+            credits = model.loadSongCredits(songKey, forceRefresh = reloadTick > 0)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -71,19 +71,34 @@ fun SongCreditsPage(
         .filter { it.isNotBlank() }
         .joinToString(" · ")
 
-    val navigationSong = remember(songId, seedSong, activeData) {
-        seedSong ?: Song(
-            id = songId,
-            title = displayTitle,
-            artist = displayArtist,
-            album = displayAlbum,
-            uri = "aura://netease/$songId",
-            artwork = displayArtwork,
-            cloud = true,
-        )
+    val navigationSong = remember(songKey, seedSong, activeData) {
+        seedSong ?: run {
+            val provider = when {
+                songKey.startsWith("cloud:qq:") -> btm.m.auraplayer.data.PROVIDER_QQ
+                songKey.startsWith("cloud:kugou:") -> btm.m.auraplayer.data.PROVIDER_KUGOU
+                else -> ""
+            }
+            val leaf = songKey.substringAfterLast(':')
+            val id = leaf.toLongOrNull() ?: 0L
+            val uri = when (provider) {
+                btm.m.auraplayer.data.PROVIDER_QQ -> "aura://qqmusic/$leaf"
+                btm.m.auraplayer.data.PROVIDER_KUGOU -> "aura://kugou/$leaf"
+                else -> "aura://netease/$id"
+            }
+            Song(
+                id = id,
+                title = displayTitle,
+                artist = displayArtist,
+                album = displayAlbum,
+                uri = uri,
+                artwork = displayArtwork,
+                cloud = true,
+                provider = provider,
+            )
+        }
     }
 
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),

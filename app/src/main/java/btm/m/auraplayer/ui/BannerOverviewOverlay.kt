@@ -18,11 +18,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur as contentBlur
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -90,8 +92,11 @@ internal fun BannerOverviewOverlay(
         openProgress.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 360f))
     }
 
-    val currentProgress = openProgress.value.coerceIn(0f, 1f)
-    SideEffect { onProgress(currentProgress) }
+    // 动画进度不进入组合期：仅用于阈值判断，连续变化交给 draw/graphicsLayer/snapshotFlow。
+    val scrollReady by remember(request) { derivedStateOf { openProgress.value > 0.85f } }
+    LaunchedEffect(openProgress) {
+        snapshotFlow { openProgress.value.coerceIn(0f, 1f) }.collect { onProgress(it) }
+    }
 
     fun dismiss(openItem: CloudHomeItem? = null) {
         if (closing) return
@@ -136,15 +141,22 @@ internal fun BannerOverviewOverlay(
                 backdrop = backdrop,
                 shape = { RectangleShape },
                 effects = {
-                    val radius = (30.dp * currentProgress).toPx()
+                    val progress = openProgress.value.coerceIn(0f, 1f)
+                    val radius = (30.dp * progress).toPx()
                     if (radius > 0.5f) blur(radius)
                 },
-                onDrawSurface = { drawRect(scrimColor.copy(alpha = scrimColor.alpha * currentProgress)) },
+                onDrawSurface = {
+                    val progress = openProgress.value.coerceIn(0f, 1f)
+                    drawRect(scrimColor.copy(alpha = scrimColor.alpha * progress))
+                },
             )
     } else {
         Modifier
             .fillMaxSize()
-            .background(scrimColor.copy(alpha = (scrimColor.alpha + 0.35f) * currentProgress))
+            .drawBehind {
+                val progress = openProgress.value.coerceIn(0f, 1f)
+                drawRect(scrimColor.copy(alpha = (scrimColor.alpha + 0.35f) * progress))
+            }
     }
 
     var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -181,14 +193,14 @@ internal fun BannerOverviewOverlay(
         val srcScaleX = if (hasValidSource && cardWPx > 0f) src.width / cardWPx else 1f
         val srcScaleY = if (hasValidSource && cardHPx > 0f) src.height / cardHPx else 1f
 
-        LazyColumn(
+        WheelLazyColumn(
             state = listState,
             flingBehavior = snapFling,
             contentPadding = PaddingValues(vertical = verticalPad),
             verticalArrangement = Arrangement.spacedBy(cardSpacing),
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.fillMaxSize(),
-            userScrollEnabled = !closing && currentProgress > 0.85f,
+            userScrollEnabled = !closing && scrollReady,
         ) {
             items(request.items.size, key = { idx -> "overview-$idx-${request.items[idx].id}" }) { idx ->
                 val item = request.items[idx]
@@ -207,33 +219,6 @@ internal fun BannerOverviewOverlay(
                 val scrollAlpha = (1f - (dist - 0.85f).coerceAtLeast(0f) * 0.34f).coerceIn(0.45f, 1f)
                 val edgeBlurDp = ((dist - 0.95f).coerceAtLeast(0f) / 1.0f).coerceIn(0f, 1f) * 10f
 
-                val cardScaleX = if (isCenter && hasValidSource) {
-                    srcScaleX + (scrollScale - srcScaleX) * currentProgress
-                } else {
-                    0.88f + (scrollScale - 0.88f) * currentProgress
-                }
-                val cardScaleY = if (isCenter && hasValidSource) {
-                    srcScaleY + (scrollScale - srcScaleY) * currentProgress
-                } else {
-                    0.88f + (scrollScale - 0.88f) * currentProgress
-                }
-                val tx = if (isCenter && hasValidSource) {
-                    srcDx * (1f - currentProgress) + predictiveOffsetX
-                } else {
-                    predictiveOffsetX * (1f - (dist * 0.15f).coerceIn(0f, 0.45f))
-                }
-                val ty = if (isCenter && hasValidSource) {
-                    srcDy * (1f - currentProgress)
-                } else {
-                    (idx - centerIndex) * -with(density) { 26.dp.toPx() } * (1f - currentProgress)
-                }
-                val cardAlpha = if (isCenter) {
-                    1f
-                } else {
-                    scrollAlpha * ((currentProgress - 0.12f) / 0.88f).coerceIn(0f, 1f)
-                }
-                val cardBlur = if (isCenter) 0.dp else (edgeBlurDp * currentProgress).dp
-
                 CloudHomeBannerCard(
                     item = item,
                     modifier = Modifier
@@ -241,25 +226,53 @@ internal fun BannerOverviewOverlay(
                         .height(cardHeight)
                         .zIndex(if (isCenter) 2f else (1f - dist.coerceIn(0f, 1f)))
                         .graphicsLayer {
-                            translationX = tx
-                            translationY = ty
+                            val progress = openProgress.value.coerceIn(0f, 1f)
+                            val cardScaleX = if (isCenter && hasValidSource) {
+                                srcScaleX + (scrollScale - srcScaleX) * progress
+                            } else {
+                                0.88f + (scrollScale - 0.88f) * progress
+                            }
+                            val cardScaleY = if (isCenter && hasValidSource) {
+                                srcScaleY + (scrollScale - srcScaleY) * progress
+                            } else {
+                                0.88f + (scrollScale - 0.88f) * progress
+                            }
+                            translationX = if (isCenter && hasValidSource) {
+                                srcDx * (1f - progress) + predictiveOffsetX
+                            } else {
+                                predictiveOffsetX * (1f - (dist * 0.15f).coerceIn(0f, 0.45f))
+                            }
+                            translationY = if (isCenter && hasValidSource) {
+                                srcDy * (1f - progress)
+                            } else {
+                                (idx - centerIndex) * -with(density) { 26.dp.toPx() } * (1f - progress)
+                            }
                             scaleX = cardScaleX
                             scaleY = cardScaleY
-                            alpha = cardAlpha
-                            shadowElevation = with(density) { (if (isCenter) 14.dp else 6.dp).toPx() * currentProgress }
+                            alpha = if (isCenter) {
+                                1f
+                            } else {
+                                scrollAlpha * ((progress - 0.12f) / 0.88f).coerceIn(0f, 1f)
+                            }
+                            shadowElevation = with(density) { (if (isCenter) 14.dp else 6.dp).toPx() } * progress
+                            val blurPx = with(density) { (edgeBlurDp * progress).dp.toPx() }
+                            renderEffect = if (!isCenter && blurPx > 0.4f) {
+                                BlurEffect(blurPx, blurPx, TileMode.Clamp)
+                            } else null
                             shape = RoundedCornerShape(18.dp)
                             clip = true
                         }
-                        .then(if (cardBlur > 0.2.dp) Modifier.contentBlur(cardBlur) else Modifier)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            enabled = !closing && currentProgress > 0.85f,
+                            enabled = !closing,
                         ) {
-                            if (isCenter) {
-                                dismiss(openItem = item)
-                            } else {
-                                scope.launch { listState.animateScrollToItem(idx) }
+                            if (openProgress.value > 0.85f) {
+                                if (isCenter) {
+                                    dismiss(openItem = item)
+                                } else {
+                                    scope.launch { listState.animateScrollToItem(idx) }
+                                }
                             }
                         },
                 )

@@ -78,7 +78,7 @@ internal fun HomeSidebarSettingsPage(model: AuraViewModel, padding: PaddingValue
         model.updateSettings { it.copy(homeSidebar = transform(it.homeSidebar).normalized()) }
     }
 
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),

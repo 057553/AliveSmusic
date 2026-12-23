@@ -28,9 +28,11 @@ data class EffectsState(
     val fade: Boolean = false,
     val fadeMs: Int = 600,
     val alwaysPlay: Boolean = false,
+    /** 曲风自动匹配 EQ：切歌时按歌名/歌手关键词切换到对应内置预设（借鉴 PEACE）。 */
+    val autoGenreEq: Boolean = false,
     val antiClipping: Boolean = true,
     val decoderMode: AudioDecoderMode = AudioDecoderMode.FFMPEG_FIRST,
-    val nativePreviousBehavior: Boolean = true,
+    val nativePreviousBehavior: Boolean = false,
     val usbExclusive: Boolean = false,
     val usbBufferMs: Int = 100,
     val usbLockFixedFormat: Boolean = false,
@@ -115,24 +117,38 @@ class EffectsStore(context: Context) {
     val activeSmartStyle: SoundStyle? get() = if (smartTuningEnabled) activeStyle else null
     val activeCurrentConfig: DspConfig get() = if (state.value.selected == BuiltInPresets.SMART_ID) liveSmartConfig else state.value.current.config
 
-    fun notifyTrackChanged(trackKey: String) {
-        if (trackKey != currentTrackKey) {
-            currentTrackKey = trackKey
-            trackGeneration++
-            liveSmartConfig = BuiltInPresets.styled(BuiltInPresets.smart.config, activeStyle)
-        }
+    fun notifyTrackChanged(trackKey: String, title: String = "", artist: String = "") {
+        if (trackKey == currentTrackKey) return
+        currentTrackKey = trackKey
+        trackGeneration++
+        liveSmartConfig = BuiltInPresets.styled(BuiltInPresets.smart.config, activeStyle)
+        // 只在真正切歌时做曲风匹配：同一首歌内用户手动改选的预设不会因管线重建/服务重启被覆盖。
+        applyAutoGenrePreset(title, artist)
     }
 
-    fun select(id: String) = update { it.requestPreset(id, System.currentTimeMillis()) }
+    /**
+     * 曲风自动匹配：开关打开且用户没有正在编辑的草稿时，按关键词匹配并切到对应内置预设。
+     * 没有命中或已经是该预设时什么都不做（不写 prefs，不触碰正在播放的 DSP 配置）。
+     */
+    fun applyAutoGenrePreset(title: String, artist: String) {
+        val snapshot = state.value
+        if (!snapshot.autoGenreEq || snapshot.draftDirty) return
+        val id = GenreEqPreset.match(title, artist) ?: return
+        if (snapshot.selected == id) return
+        update { it.applyPreset(id, System.currentTimeMillis()) }
+    }
+
+    /** 手动点选预设视为退出「曲风自动匹配」，避免下一首又被自动覆盖。 */
+    fun select(id: String) = update { it.requestPreset(id, System.currentTimeMillis()).copy(autoGenreEq = false) }
     fun restoreDefaults() = select("__defaults__")
     fun cancelPending() = update { it.copy(pendingSelection = null) }
     fun finishPending() = update { s -> s.pendingSelection?.let { s.applyPreset(it, System.currentTimeMillis()) } ?: s }
     fun style(style: SoundStyle) = update { it.copy(style = style) }
-    fun custom(c: DspConfig) = update { it.edited(c) }
+    fun custom(c: DspConfig) = update { it.edited(c).copy(autoGenreEq = false) }
     fun saveDraft(name: String) = update { it.savedDraft(name, System.currentTimeMillis()) }
     fun importPreset(p: DspPreset) = update {
         require(it.imported.size < 100) { "LIBRARY_FULL" }; p.config.validate()
-        it.copy(imported = it.imported + p).requestPreset(p.id, System.currentTimeMillis())
+        it.copy(imported = it.imported + p).requestPreset(p.id, System.currentTimeMillis()).copy(autoGenreEq = false)
     }
     fun delete(id: String) = update { it.copy(imported = it.imported.filterNot { p -> p.id == id }, selected = if (it.selected == id) "reference" else it.selected,
         pendingSelection = if (it.pendingSelection == id) null else it.pendingSelection, counts = it.counts - id, recent = it.recent - id) }
@@ -142,6 +158,7 @@ class EffectsStore(context: Context) {
         fade: Boolean = state.value.fade,
         ms: Int = state.value.fadeMs,
         always: Boolean = state.value.alwaysPlay,
+        autoGenreEq: Boolean = state.value.autoGenreEq,
         antiClipping: Boolean = state.value.antiClipping,
         decoderMode: AudioDecoderMode = state.value.decoderMode,
         nativePrevious: Boolean = state.value.nativePreviousBehavior,
@@ -159,6 +176,7 @@ class EffectsStore(context: Context) {
             fade = fade,
             fadeMs = ms.coerceIn(100, 3000),
             alwaysPlay = always,
+            autoGenreEq = autoGenreEq,
             antiClipping = antiClipping,
             decoderMode = decoderMode,
             nativePreviousBehavior = nativePrevious,

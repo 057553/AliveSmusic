@@ -26,6 +26,9 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
     val app = context.applicationContext as AuraApplication
     val store = app.nowPlaying
     val state by store.state.collectAsState()
+    val playbackPreferences = remember(context) { PlaybackPreferences(context) }
+    var smartSourceSwitch by remember(context) { mutableStateOf(playbackPreferences.smartSourceSwitch) }
+    var previousRestartsCurrent by remember(context) { mutableStateOf(playbackPreferences.previousRestartsCurrent) }
     val transition = updateTransition(state.hasBlurControl, label = "player-blur-setting")
     val blur by transition.animateFloat(transitionSpec = { tween(220) }, label = "blur") { if (it) 0f else 8f }
     val immersion = updateTransition(state.immersiveLyrics, label = "player-immersive-setting")
@@ -43,7 +46,7 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
     val spatialModelsReady = remember(context, selectedDepthModel, selectedMattingModel, state.spatialCover) {
         SpatialModelStore.readySelectionSummary(context, selectedDepthModel, selectedMattingModel)
     }
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Group(tr("appearance", "外观")) {
                 GlassDropdownPreference(tr("player_interface_theme", "界面主题"),
@@ -123,6 +126,13 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
                 ) { index ->
                     store.update { it.copy(glowProgress = GlowProgressStyle.entries[index]) }
                 }
+                SwitchPreference(
+                    title = tr("player_buffered_progress", "进度条显示缓冲段"),
+                    summary = tr("player_buffered_progress_summary", "在播放进度条上用半透明色显示已缓存的进度区间；关闭后只显示播放进度"),
+                    checked = state.showBufferedProgress,
+                ) { value ->
+                    store.update { it.copy(showBufferedProgress = value) }
+                }
                 GlassDropdownPreference(tr("player_special_effect", "特殊效果"),
                     playerWeatherLabels(),
                     state.weather.ordinal, backdrop = LocalToolbarBackdrop.current) { index -> store.update { it.copy(weather = PlayerWeather.entries[index]) } }
@@ -136,6 +146,7 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
                         tr("player_cover_theme_square", "方形"),
                         tr("player_cover_theme_coverflow", "Coverflow"),
                         tr("player_cover_theme_tiled", "平铺"),
+                        tr("player_cover_theme_vinyl", "黑胶"),
                     ),
                     state.coverTheme.ordinal,
                     backdrop = LocalToolbarBackdrop.current,
@@ -235,10 +246,56 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
                     checked = state.singleTapPlaysOnlySong,
                 ) { value -> store.update { it.copy(singleTapPlaysOnlySong = value) } }
                 SwitchPreference(
+                    title = tr("player_previous_restart_current", "上一首先回到开头"),
+                    summary = tr("player_previous_restart_current_summary", "播放超过 3 秒时按上一首先回到当前歌曲开头；关闭后始终切到上一首"),
+                    checked = previousRestartsCurrent,
+                ) { value ->
+                    previousRestartsCurrent = value
+                    playbackPreferences.previousRestartsCurrent = value
+                }
+                SwitchPreference(
+                    title = tr("player_smart_source_switch", "智能换源"),
+                    summary = tr("player_smart_source_switch_summary", "云端歌曲播放失败并重试仍失败时，自动按歌名、歌手、时长匹配其他音源并原位切换；关闭后直接按失败逻辑跳过或提示"),
+                    checked = smartSourceSwitch,
+                ) { value ->
+                    smartSourceSwitch = value
+                    playbackPreferences.smartSourceSwitch = value
+                }
+                SwitchPreference(
                     title = tr("player_lyric_size_in_more", "在「更多」中调整歌词大小"),
                     summary = tr("player_lyric_size_in_more_summary", "将歌词大小从歌词选项移到「更多」面板，以下拉菜单选择"),
                     checked = state.lyricSizeInMoreSheet,
                 ) { value -> store.update { it.copy(lyricSizeInMoreSheet = value) } }
+                SwitchPreference(
+                    title = tr("player_sing_translation_in_more", "将翻译与伴奏分离收纳进「更多」"),
+                    summary = tr(
+                        "player_sing_translation_in_more_summary",
+                        "隐藏播放页的翻译按钮和 Aura Sing 麦克风按钮，改在「更多」面板中操作；歌词大小也会一并进入「更多」",
+                    ),
+                    checked = state.singAndTranslationInMoreSheet,
+                ) { value -> store.update { it.copy(singAndTranslationInMoreSheet = value) } }
+            }
+        }
+        item {
+            Group(tr("player_display_power", "显示与功耗")) {
+                SwitchPreference(
+                    title = tr("player_immersive_low_power", "沉浸歌词低功耗"),
+                    summary = tr("player_immersive_low_power_summary", "开启后沉浸歌词降亮度并限制到 30Hz，关闭歌词模糊、发光、逐字动效与背景模糊、封面动效；关闭则恢复完整动效并按下方刷新率档位运行"),
+                    checked = state.immersiveLowPower,
+                ) { value -> store.update { it.copy(immersiveLowPower = value) } }
+                GlassDropdownPreference(
+                    title = tr("player_immersive_refresh_rate", "沉浸歌词刷新率（AOD/低功耗优先）"),
+                    items = IMMERSIVE_REFRESH_RATE_OPTIONS.map { "${it}Hz" },
+                    selectedIndex = IMMERSIVE_REFRESH_RATE_OPTIONS.indexOf(state.immersiveRefreshRateHz).coerceAtLeast(0),
+                    backdrop = LocalToolbarBackdrop.current,
+                ) { index ->
+                    store.update { it.copy(immersiveRefreshRateHz = IMMERSIVE_REFRESH_RATE_OPTIONS[index]) }
+                }
+                SwitchPreference(
+                    title = tr("player_simulated_aod", "模拟 AOD"),
+                    summary = tr("player_simulated_aod_summary", "歌词、封面、列表模式静置 15 秒后进入纯黑低亮显示：降低亮度与刷新，歌词按行静态刷新，触摸立即退出"),
+                    checked = state.simulatedAod,
+                ) { value -> store.update { it.copy(simulatedAod = value) } }
             }
         }
         item {
@@ -282,13 +339,30 @@ fun NowPlayingSettingsPage(padding: PaddingValues, open: (String) -> Unit = {}) 
                         store.update { it.copy(tokyoSceneLandmark = TokyoSceneLandmark.entries[index]) }
                     }
                 }
+                SwitchPreference(
+                    title = tr("player_bluetooth_lyrics", "蓝牙歌词"),
+                    summary = tr("player_bluetooth_lyrics_summary", "把当前歌词行发送到蓝牙耳机/车机的歌曲标题上，艺术家保留「歌手 - 歌名」"),
+                    checked = state.bluetoothLyrics,
+                ) { value -> store.update { it.copy(bluetoothLyrics = value) } }
+                SwitchPreference(
+                    title = tr("player_coloros_lyrics", "ColorOS 锁屏歌词"),
+                    summary = tr("player_coloros_lyrics_summary", "把完整歌词时间轴发布到媒体会话，ColorOS 锁屏与流体云可直接显示逐字歌词；只在切歌/歌词变化时写入一次，不随播放进度刷新"),
+                    checked = state.colorOsLyrics,
+                ) { value -> store.update { it.copy(colorOsLyrics = value) } }
                 SwitchPreference(tr("player_lyrics_awake", "显示歌词时屏幕常亮"), checked = state.keepLyricsAwake) { value -> store.update { it.copy(keepLyricsAwake = value) } }
                 SwitchPreference(tr("player_lyrics_immersive", "歌词自动沉浸"), checked = state.immersiveLyrics) { value -> store.update { it.copy(immersiveLyrics = value) } }
+                SwitchPreference(
+                    title = tr("player_lyric_double_tap_seek", "双击歌词跳转"),
+                    summary = tr("player_lyric_double_tap_seek_summary", "开启后需连续双击歌词才跳转播放；关闭时单击歌词直接跳转"),
+                    checked = state.lyricDoubleTapSeek,
+                ) { value -> store.update { it.copy(lyricDoubleTapSeek = value) } }
                 immersion.AnimatedVisibility(visible = { it }, enter = fadeIn(tween(220)) + expandVertically(tween(220)),
                     exit = fadeOut(tween(220)) + shrinkVertically(tween(220))) {
                     Box(Modifier.blur(immersionBlur.dp)) {
-                        SliderPreference(tr("player_immersive_delay", "沉浸等待时间"), state.immersiveSeconds.toFloat(), 0f..30f,
-                            "${state.immersiveSeconds} s", steps = 29, defaultValue = 5f) { value -> store.update { it.copy(immersiveSeconds = value.roundToInt()) } }
+                        Column {
+                            SliderPreference(tr("player_immersive_delay", "沉浸等待时间"), state.immersiveSeconds.toFloat(), 0f..30f,
+                                "${state.immersiveSeconds} s", steps = 29, defaultValue = 5f) { value -> store.update { it.copy(immersiveSeconds = value.roundToInt()) } }
+                        }
                     }
                 }
                 SliderPreference(

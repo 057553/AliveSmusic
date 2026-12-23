@@ -8,7 +8,6 @@ import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -25,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +53,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import btm.m.auraplayer.ui.LocalAdvancedMaterialEnabled
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.drawBackdrop
@@ -102,6 +104,30 @@ internal data class AliveNode(
 internal class AliveFusionRegistry {
     val nodes = mutableStateMapOf<Any, AliveNode>()
     var coordinates: LayoutCoordinates? by mutableStateOf(null)
+        private set
+
+    /** Bumped on geometry/tint changes so draw passes can reuse one resolved/sorted frame. */
+    var geometryVersion: Long = 0L
+        private set
+    private var cachedVersion: Long = -1L
+    private var cachedNodes: List<AliveNode> = emptyList()
+    private var neckVersion: Long = -1L
+    private var neckPolicyKey: Long = 0L
+    private var cachedNecks: FloatArray = FloatArray(0)
+
+    fun updateNode(id: Any, node: AliveNode) {
+        nodes[id] = node
+        geometryVersion++
+    }
+
+    fun removeNode(id: Any) {
+        if (nodes.remove(id) != null) geometryVersion++
+    }
+
+    fun updateCoordinates(value: LayoutCoordinates?) {
+        coordinates = value
+        geometryVersion++
+    }
 
     private fun resolve(node: AliveNode, scope: LayoutCoordinates): AliveNode {
         val bounds = scope.localBoundingBoxOf(node.coordinates)
@@ -111,10 +137,11 @@ internal class AliveFusionRegistry {
         )
     }
 
-    /** 绘制顺序：容器必须是 0 号节点，其余按角色稳定排序。 */
+    /** 绘制顺序：容器必须是 0 号节点，其余按角色稳定排序；同一几何版本只解析/排序一次。 */
     fun renderOrder(): List<AliveNode> {
         val scope = coordinates ?: return emptyList()
-        return nodes.values
+        if (cachedVersion == geometryVersion && cachedNodes.isNotEmpty()) return cachedNodes
+        val resolved = nodes.values
             .filter { it.role != AliveRole.Content && it.coordinates.isAttached }
             .map { resolve(it, scope) }
             .filter { it.bounds.width > 0f && it.bounds.height > 0f }
@@ -123,6 +150,26 @@ internal class AliveFusionRegistry {
                     .thenBy { it.role.ordinal }
                     .thenBy { it.id.hashCode() },
             )
+        cachedNodes = resolved
+        cachedVersion = geometryVersion
+        return resolved
+    }
+
+    /** Cached per-geometry/policy neck widths shared by shadow/mask/material passes. */
+    fun necksFor(nodes: List<AliveNode>, policy: AliveFusionPolicy, density: Float): FloatArray {
+        val policyKey = policy.range.value.hashCode().toLong() * 31 +
+            policy.maxNeck.value.hashCode() * 17 +
+            policy.contactRange.value.hashCode().toLong() * 13 +
+            policy.selectionNeck.value.hashCode() * 7 +
+            density.toBits().toLong()
+        if (neckVersion == geometryVersion && neckPolicyKey == policyKey &&
+            cachedNecks.size == nodes.size
+        ) return cachedNecks
+        val computed = computeNecks(nodes, policy, density)
+        cachedNecks = computed
+        neckVersion = geometryVersion
+        neckPolicyKey = policyKey
+        return computed
     }
 
     /** 命中优先选中胶囊与按钮，最后才落到容器。 */
@@ -227,21 +274,21 @@ internal fun Modifier.aliveNode(
     val fusion = LocalAliveFusion.current ?: return this
     val density = LocalDensity.current
     DisposableEffect(id, fusion) {
-        onDispose { fusion.registry.nodes.remove(id) }
+        onDispose { fusion.registry.removeNode(id) }
     }
     SideEffect {
         fusion.registry.nodes[id]?.let { node ->
-            fusion.registry.nodes[id] = node.copy(
+            fusion.registry.updateNode(id, node.copy(
                 tint = tint,
                 affinity = affinity,
                 inflate = with(density) { inflate.toPx() },
                 pressGrowth = pressGrowth,
                 stretchFactor = stretchFactor,
-            )
+            ))
         }
     }
     return this.onGloballyPositioned { coords ->
-        fusion.registry.nodes[id] = AliveNode(
+        fusion.registry.updateNode(id, AliveNode(
             id = id,
             role = role,
             elevation = elevation,
@@ -252,7 +299,7 @@ internal fun Modifier.aliveNode(
             inflate = with(density) { inflate.toPx() },
             pressGrowth = pressGrowth,
             stretchFactor = stretchFactor,
-        )
+        ))
     }
 }
 
@@ -332,15 +379,20 @@ fun AliveFusionScope(
             }
         }
     }
-    // 呼吸在绘制期读取，只触发重绘，不触发整棵重组。
-    val breathState = if (material.breathing) {
-        rememberInfiniteTransition(label = "alive-breathing").animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(4000, easing = LinearEasing), RepeatMode.Restart),
-            label = "alive-breathing-phase",
-        )
-    } else null
+    // 呼吸在绘制期读取；以约 20fps 更新相位即可（4s 周期），避免 120Hz 永久无效重绘。
+    val breathPhase = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(material.breathing) {
+        if (!material.breathing) {
+            breathPhase.floatValue = 0f
+            return@LaunchedEffect
+        }
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        while (isActive) {
+            val elapsed = (android.os.SystemClock.elapsedRealtime() - startedAt) / 4000f
+            breathPhase.floatValue = elapsed - kotlin.math.floor(elapsed)
+            delay(48L)
+        }
+    }
 
     val blurPx = with(density) { material.blur.toPx() }
     val glowWidthPx = with(density) { material.glowWidth.toPx() }
@@ -355,7 +407,7 @@ fun AliveFusionScope(
     fun DrawScope.prepare(mode: Int) {
         val nodes = registry.renderOrder().take(AliveShader.MAX_NODES)
         if (nodes.isEmpty()) return
-        val necks = computeNecks(nodes, policy, density.density)
+        val necks = registry.necksFor(nodes, policy, density.density)
         binding.begin(mode)
         binding.setNodeCount(nodes.size)
         val pressValue = state.press.value
@@ -384,7 +436,7 @@ fun AliveFusionScope(
         }
         val press = pressValue
         val touch = state.touch.value
-        val breath = (breathState?.value ?: 0f).let { sin(it * 2f * PI.toFloat()) * 0.015f }
+        val breath = if (material.breathing) sin(breathPhase.floatValue * 2f * PI.toFloat()) * 0.015f else 0f
         val glowAlpha = (material.glowAlpha + breath * (1f - press))
             .coerceAtLeast(0f)
             .let { resting -> resting + (material.glowPressedAlpha - resting) * press }
@@ -429,7 +481,7 @@ fun AliveFusionScope(
         Box(
             modifier
                 .fillMaxSize()
-                .onGloballyPositioned { registry.coordinates = it }
+                .onGloballyPositioned { registry.updateCoordinates(it) }
                 .pointerInput(registry, state) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -478,7 +530,10 @@ fun AliveFusionScope(
                                 if (brush != null) {
                                     prepare(AliveShader.MODE_MASK)
                                     drawRect(brush, blendMode = BlendMode.DstIn)
-                                    prepare(AliveShader.MODE_MATERIAL)
+                                    binding.selectMode(
+                                        AliveShader.MODE_MATERIAL,
+                                        nodes.size.coerceAtMost(AliveShader.MAX_NODES),
+                                    )
                                     drawRect(brush, blendMode = BlendMode.SrcOver)
                                 }
                             }
@@ -508,6 +563,8 @@ internal fun Modifier.aliveSurface(
     val advanced = LocalAdvancedMaterialEnabled.current && isRuntimeShaderSupported()
     val binding = remember { AliveShaderBinding() }
     val state = remember { AliveInteractionState() }
+    val glowColor = remember { aliveGlowColor() }
+    val lightColor = remember(dark) { aliveLightColor(dark) }
     val rimColor = remember(dark) { aliveRimColor(dark) }
     val blurPx = with(density) { material.blur.toPx() }
     val glowWidthPx = with(density) { material.glowWidth.toPx() }
@@ -553,11 +610,11 @@ internal fun Modifier.aliveSurface(
         val touch = state.touch.value
         val glowAlpha = material.glowAlpha + (material.glowPressedAlpha - material.glowAlpha) * press
         binding.setOptics(
-            glowColor = aliveGlowColor(),
+            glowColor = glowColor,
             glowAlpha = glowAlpha,
             glowWidth = glowWidthPx * (1f + 0.4f * press),
             glowFalloff = material.glowFalloff,
-            lightColor = aliveLightColor(dark),
+            lightColor = lightColor,
             lightRadius = lightRadiusPx * (0.8f + 0.2f * press),
             lightIntensity = material.lightIntensity * press,
             rimColor = rimColor,

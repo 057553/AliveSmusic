@@ -194,14 +194,15 @@ class QqMusicApi(
         subKey: String,
         ttlMs: Long,
         refresh: Boolean = false,
+        accept: (JSONObject) -> Boolean = { true },
         fetch: () -> JSONObject,
     ): JSONObject {
         val fullKey = "${cacheScope()}/$subKey"
         if (!refresh) {
-            metadataCache?.read(fullKey, ttlMs)?.let { return it }
+            metadataCache?.read(fullKey, ttlMs)?.let { if (accept(it)) return it }
         }
         return try {
-            fetch().also { metadataCache?.write(fullKey, it) }
+            fetch().also { if (accept(it)) metadataCache?.write(fullKey, it) }
         } catch (e: IOException) {
             if (e !is CloudApiException) {
                 metadataCache?.read(fullKey, ttlMs, stale = true)?.let { return it }
@@ -538,7 +539,11 @@ class QqMusicApi(
 
     suspend fun playlistSongs(id: Long, offset: Int = 0, refresh: Boolean = false): CloudPage<Song> = withContext(Dispatchers.IO) {
         if (!usingCustomEndpoint) return@withContext official.playlistSongs(id, offset, ::parseSongs)
-        val data = cachedJson("songlist/$id", CloudMetadataCache.FRESH_MS, refresh) {
+        val data = cachedJson("songlist/$id", CloudMetadataCache.FRESH_MS, refresh, accept = { json ->
+            // 空 songlist 不缓存也不命中缓存：刷新可重新拿到完整歌单。
+            val rows = json.optJSONObject("data")?.optJSONArray("songlist")
+            rows != null && rows.length() > 0
+        }) {
             requestBlocking("songlist", mapOf("id" to "$id"))
         }.optJSONObject("data")
         val songs = parseSongs(data?.optJSONArray("songlist") ?: JSONArray()).distinctBy { it.key }
@@ -655,6 +660,25 @@ class QqMusicApi(
         emptyList()
     }
 
+    /**
+     * 按 songmid 拉歌曲详情（歌手 / 专辑信息），用于「更多 → 艺术家 / 专辑」跳转前的元数据自愈：
+     * 旧数据或早期换源遗留的歌曲可能带着别的音源的歌手 id / 专辑 id，必须回 QQ 侧拿真实 singermid / albummid。
+     */
+    suspend fun songDetail(songmid: String): Song? = withContext(Dispatchers.IO) {
+        if (songmid.isBlank()) return@withContext null
+        val customTrack = if (usingCustomEndpoint) {
+            runCatching {
+                requestBlocking("song", mapOf("songmid" to songmid))
+                    .optJSONObject("data")?.optJSONObject("track_info")
+            }.getOrNull()
+        } else null
+        val track = customTrack ?: runCatching { official.fetchTrackJson(songmid) }.getOrNull() ?: return@withContext null
+        runCatching { parseSongs(JSONArray().put(track)).firstOrNull() }.getOrNull()
+    }
+
+    /** 按歌曲 songmid 解析 QQ 歌手列表（含 singermid）；失败返回空列表。 */
+    suspend fun songArtists(songmid: String): List<SongArtist> = songDetail(songmid)?.artists.orEmpty()
+
     fun resolveBlocking(songmid: String, level: String = "standard"): String {
         val urlKey = "${cacheScope()}:$songmid:$level"
         val now = System.currentTimeMillis()
@@ -696,6 +720,19 @@ class QqMusicApi(
             resolvedUrlCache[urlKey] = CachedQqUrl(resolved, streamInfo, now + 8L * 60 * 1000)
         }
         return resolved
+    }
+
+    /** 播放失败（403/416/解码异常）时清掉 QQ 直链缓存，避免 8 分钟内反复使用过期 URL。 */
+    fun invalidateResolvedUrl(songmid: String, level: String? = null) {
+        val prefix = "${cacheScope()}:$songmid:"
+        synchronized(resolvedUrlCache) {
+            if (level == null) {
+                val keys = resolvedUrlCache.keys.filter { it.startsWith(prefix) }
+                keys.forEach { resolvedUrlCache.remove(it) }
+            } else {
+                resolvedUrlCache.remove(prefix + level)
+            }
+        }
     }
 
     internal fun parseAlbumTracks(json: JSONObject): List<Song> {

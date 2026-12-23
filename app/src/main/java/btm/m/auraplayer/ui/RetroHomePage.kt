@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -141,8 +142,20 @@ internal fun HomePage(
     val immersiveBanner = (settings.localBannerStyle == LocalBannerStyle.IMMERSIVE ||
         settings.localBannerStyle == LocalBannerStyle.IMMERSIVE_GLASS) && immersiveTopPadding > 0.dp
     val pageMargin = LocalAuraLayout.current.pageMargin
-    val itemHorizontalPadding = if (immersiveBanner) pageMargin else 0.dp
-    val rowContentPadding = if (immersiveBanner) PaddingValues(horizontal = pageMargin) else PaddingValues(0.dp)
+    val railBleed = LocalRailContentInset.current
+    val layoutDirection = LocalLayoutDirection.current
+    // 横屏 Rail 模式：列表整体左出血，每项自行让出 Rail 宽度，避免横幅/用户信息被悬浮胶囊遮挡。
+    val pagePadding = if (railBleed <= 0.dp) padding else PaddingValues(
+        start = 0.dp,
+        top = padding.calculateTopPadding(),
+        end = padding.calculateEndPadding(layoutDirection),
+        bottom = padding.calculateBottomPadding(),
+    )
+    val itemHorizontalPadding = (if (immersiveBanner) pageMargin else 0.dp) + railBleed
+    val rowContentPadding = PaddingValues(
+        start = (if (immersiveBanner) pageMargin else 0.dp) + railBleed,
+        end = if (immersiveBanner) pageMargin else 0.dp,
+    )
     val avatarUri = settings.localAvatarPath.ifBlank { if (model.cloudEnabled) model.account?.avatar.orEmpty() else "" }
     val displayName = settings.localUserName.ifBlank { if (model.cloudEnabled) model.account?.nickname.orEmpty() else "" }
     val styleConfig = settings.bannerStyleConfig(settings.localBannerStyle)
@@ -151,9 +164,9 @@ internal fun HomePage(
     val isBlurBg = styleConfig.backgroundStyle == HomeBackgroundStyle.COLOR_BLUR
     val activeHomeTheme = if (coloredHomeBg) rememberHomeBannerTheme(settings.localBannerPath).takeIf { it.isCustom } else null
     val immersivePull = rememberImmersiveHomePullState(enabled = immersiveBanner)
-    LazyColumn(
+    WheelLazyColumn(
         modifier = pageContentModifier(),
-        contentPadding = padding,
+        contentPadding = pagePadding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
         overscrollEffect = immersivePull?.overscrollEffect ?: rememberOverscrollEffect(),
     ) {
@@ -168,6 +181,7 @@ internal fun HomePage(
                 motionPlayMode = settings.localBannerMotionPlayMode,
                 immersiveTopPadding = immersiveTopPadding,
                 pageMargin = pageMargin,
+                contentStartInset = railBleed,
                 pullState = immersivePull,
             )
         }
@@ -231,14 +245,14 @@ internal fun HomePage(
                             fontWeight = FontWeight.Bold, fontSize = if (uiStyle != AppUiStyle.HYPER) 22.sp else 24.sp)
                     }
                     Column(Modifier.width(small), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SuggestionCover(suggestions[0], { model.play(suggestions, 0) }, Modifier.fillMaxWidth().aspectRatio(1f))
-                        SuggestionCover(suggestions[2], { model.play(suggestions, 2) }, Modifier.fillMaxWidth().aspectRatio(1f))
+                        SuggestionCover(suggestions[0], { model.playFromListTap(suggestions, 0) }, Modifier.fillMaxWidth().aspectRatio(1f))
+                        SuggestionCover(suggestions[2], { model.playFromListTap(suggestions, 2) }, Modifier.fillMaxWidth().aspectRatio(1f))
                     }
-                    SuggestionCover(suggestions[1], { model.play(suggestions, 1) }, Modifier.size(large))
+                    SuggestionCover(suggestions[1], { model.playFromListTap(suggestions, 1) }, Modifier.size(large))
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     suggestions.drop(3).forEachIndexed { offset, song ->
-                        SuggestionCover(song, { model.play(suggestions, 3 + offset) }, Modifier.size(small))
+                        SuggestionCover(song, { model.playFromListTap(suggestions, 3 + offset) }, Modifier.size(small))
                     }
                 }
                 }
@@ -259,7 +273,7 @@ internal fun HomePage(
             item("favorites_content") {
                 LazyRow(contentPadding = rowContentPadding, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     items(library.favorites, key = { it.key }) { song ->
-                        Column(Modifier.width(LocalAuraLayout.current.homeTileWidth).clip(RoundedCornerShape(14.dp)).clickable { model.play(library.favorites, library.favorites.indexOf(song)) }) {
+                        Column(Modifier.width(LocalAuraLayout.current.homeTileWidth).clip(RoundedCornerShape(14.dp)).clickable { model.playFromListTap(library.favorites, library.favorites.indexOf(song)) }) {
                             Artwork(song.artwork, Modifier.fillMaxWidth().aspectRatio(.82f))
                             Text(song.title, Modifier.padding(12.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MiuixTheme.textStyles.body1)
                         }
@@ -312,6 +326,7 @@ internal fun HomeProfileHeader(
     styleConfig: LocalBannerStyleConfig,
     immersiveTopPadding: Dp,
     pageMargin: Dp,
+    contentStartInset: Dp = 0.dp,
     motionPlayMode: BannerMotionPlayMode = BannerMotionPlayMode.LOOP,
     pullState: ImmersiveHomePullState? = null,
     /** 0 = 完全展开，1 = 已收进顶部小胶囊；只读不触发重组，交给 graphicsLayer 消费。 */
@@ -360,13 +375,14 @@ internal fun HomeProfileHeader(
             avatarUri = avatarUri,
             displayName = displayName,
             signature = signature,
-            modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp).then(clickModifier),
+            modifier = Modifier.fillMaxWidth().padding(start = contentStartInset).padding(top = 16.dp, bottom = 8.dp).then(clickModifier),
         )
         LocalBannerStyle.ROUNDED_CARD -> {
             val darkBanner = bannerUri.isNotBlank()
             Box(
                 Modifier
                     .fillMaxWidth()
+                    .padding(start = contentStartInset)
                     .padding(top = 8.dp, bottom = 4.dp)
                     .heightIn(min = adaptiveHeight)
                     .clip(RoundedCornerShape(22.5.dp))
@@ -411,6 +427,7 @@ internal fun HomeProfileHeader(
         LocalBannerStyle.IMMERSIVE -> {
             val topPad = if (immersiveTopPadding > 0.dp) immersiveTopPadding + 10.dp else 18.dp
             val horizontalPad = if (immersiveTopPadding > 0.dp) pageMargin else 0.dp
+            val startPad = horizontalPad + contentStartInset
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -437,7 +454,7 @@ internal fun HomeProfileHeader(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .padding(top = topPad, start = horizontalPad, end = horizontalPad, bottom = 26.dp),
+                        .padding(top = topPad, start = startPad, end = horizontalPad, bottom = 26.dp),
                 )
             }
         }
@@ -447,6 +464,7 @@ internal fun HomeProfileHeader(
             val glassBackdrop = rememberLayerBackdrop { drawRect(surface); drawContent() }
             val topPad = if (immersiveTopPadding > 0.dp) immersiveTopPadding + 14.dp else 18.dp
             val horizontalPad = if (immersiveTopPadding > 0.dp) pageMargin else 0.dp
+            val startPad = horizontalPad + contentStartInset
             val cardShape = RoundedCornerShape(resolveLocalBannerGlassCorner(22.dp, styleConfig.glassCorner))
             Box(
                 Modifier
@@ -466,7 +484,7 @@ internal fun HomeProfileHeader(
                     Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(top = topPad, start = horizontalPad, end = horizontalPad, bottom = 22.dp)
+                        .padding(top = topPad, start = startPad, end = horizontalPad, bottom = 22.dp)
                         .clip(cardShape)
                         .then(
                             homeLiquidGlassModifier(
@@ -499,6 +517,7 @@ internal fun HomeProfileHeader(
             Box(
                 Modifier
                     .fillMaxWidth()
+                    .padding(start = contentStartInset)
                     .padding(top = 8.dp, bottom = 4.dp)
                     .heightIn(min = adaptiveHeight)
                     .clip(RoundedCornerShape(24.dp))
@@ -509,6 +528,8 @@ internal fun HomeProfileHeader(
                         bannerUri = bannerUri,
                         motionPlayMode = motionPlayMode,
                         replayNonce = replayNonce,
+                        // 毛玻璃海报卡片自带圆角裁切与底部玻璃 Dock，不再叠加页面底色的上下收口光带。
+                        edgeColor = Color.Transparent,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -551,6 +572,7 @@ internal fun HomeProfileHeader(
             Box(
                 Modifier
                     .fillMaxWidth()
+                    .padding(start = contentStartInset)
                     .padding(top = 8.dp, bottom = 4.dp)
                     .heightIn(min = adaptiveHeight)
                     .clip(RoundedCornerShape(22.5.dp))
@@ -559,15 +581,18 @@ internal fun HomeProfileHeader(
                 contentAlignment = Alignment.Center,
             ) {
                 if (bannerUri.isNotBlank()) {
-                    AsyncImage(
-                        model = bannerUri,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .matchParentSize()
-                            .graphicsLayer { alpha = if (dark) 0.34f else 0.28f; scaleX = 1.12f; scaleY = 1.12f }
-                            .blur(28.dp),
-                    )
+                    // 预模糊半分辨率纹理替代 28dp 实时 RenderEffect，静态卡片不再持续做全宽模糊。
+                    val auraBlur = rememberBlurredBannerCard(bannerUri)
+                    if (auraBlur != null) {
+                        Image(
+                            bitmap = auraBlur,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .matchParentSize()
+                                .graphicsLayer { alpha = if (dark) 0.34f else 0.28f; scaleX = 1.12f; scaleY = 1.12f },
+                        )
+                    }
                 }
                 Box(
                     Modifier
@@ -1361,7 +1386,7 @@ private fun HomeSectionHeader(title: String, onClick: () -> Unit) {
 private fun HomeCollection(collection: MusicCollection, artists: Boolean, onClick: () -> Unit) {
     val tile = LocalAuraLayout.current.homeTileWidth
     Column(Modifier.width(tile).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)) {
-        Artwork(collection.artwork, Modifier.size(tile), circular = artists)
+        Artwork(collection.artwork, Modifier.size(tile), circular = artists, requestSize = 384)
             Text(collection.title, Modifier.fillMaxWidth().padding(top = 9.dp, start = if (artists) 0.dp else 9.dp, end = if (artists) 0.dp else 9.dp, bottom = 6.dp),
             maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = if (artists) TextAlign.Center else TextAlign.Start, style = MiuixTheme.textStyles.body1)
     }
@@ -1371,7 +1396,7 @@ private fun HomeCollection(collection: MusicCollection, artists: Boolean, onClic
 fun DirectoryPage(model: AuraViewModel, padding: PaddingValues) {
     val directory = model.directory ?: return
     val layout = LocalAuraLayout.current
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         items(directory.collections.chunked(layout.gridColumns)) { pair ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
                 pair.forEach { collection -> HomeCollection(collection, directory.artists) { model.openCollection(collection) } }

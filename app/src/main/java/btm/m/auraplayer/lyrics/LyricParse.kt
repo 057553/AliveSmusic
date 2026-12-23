@@ -28,9 +28,10 @@ object LyricParse {
      */
     @JvmStatic
     fun parse(body: String, translation: String?): List<LyricLine> {
+        val offset = lrcOffset(body)
         val lines = parse(body)
         if (translation.isNullOrBlank() || lines.isEmpty()) return lines
-        val tr = lrc(translation)
+        val tr = lrc(translation, -offset)
         if (tr.isEmpty()) return lines
         val texts = assign(lines, tr, ::translatable)
         val out = ArrayList<LyricLine>(lines.size)
@@ -69,9 +70,10 @@ object LyricParse {
      */
     @JvmStatic
     fun parse(body: String, translation: String?, roma: String?): List<LyricLine> {
+        val offset = lrcOffset(body)
         val lines = parse(body, translation)
         if (roma.isNullOrBlank() || lines.isEmpty()) return lines
-        val ro = lrc(roma)
+        val ro = lrc(roma, -offset)
         if (ro.isEmpty()) return lines
         val best = assign(lines, ro, ::romanisableLine)
         val out = ArrayList<LyricLine>(lines.size)
@@ -289,16 +291,46 @@ object LyricParse {
     private const val TRANSLATION_WINDOW_MS = 1500
 
     /** Timestamped lines of a plain LRC, in time order, with the empty ones left out. */
-    private fun lrc(body: String): List<Pair<Int, String>> {
+    private fun lrc(body: String, shiftMs: Int = 0): List<Pair<Int, String>> {
         val out = ArrayList<Pair<Int, String>>()
         for (raw in body.split('\n')) {
             val m = LRC_TIME.find(raw) ?: continue
             val text = raw.substring(m.range.last + 1).trim()
             if (text.isEmpty()) continue
-            out.add(Pair(ms(m) ?: continue, text))
+            out.add(Pair((ms(m) ?: continue) + shiftMs, text))
         }
         out.sortBy { it.first }
         return out
+    }
+
+    /**
+     * An LRC's [offset:ms] header. The spec's positive value means the whole lyric should show
+     * earlier, so every timestamp is shifted by -offset. lyrics-core strips the header as
+     * metadata without applying it, which left offset files ahead or behind the singing for their
+     * whole length.
+     */
+    private fun lrcOffset(body: String): Int =
+        LRC_OFFSET.find(body)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(-60_000, 60_000) ?: 0
+
+    private val LRC_OFFSET = Regex("(?m)^\\s*\\[offset\\s*:\\s*([+-]?\\d{1,6})\\s*]\\s*$")
+
+    /** The same lines with every timestamp moved by delta milliseconds. */
+    private fun shiftLines(lines: List<LyricLine>, delta: Int): List<LyricLine> =
+        if (delta == 0) lines else lines.map { shiftLine(it, delta) }
+
+    private fun shiftLine(line: LyricLine, delta: Int): LyricLine {
+        val start = (line.start + delta).coerceAtLeast(0)
+        val end = (line.end + delta).coerceAtLeast(start)
+        val starts = line.sylStart?.let { arr -> IntArray(arr.size) { (arr[it] + delta).coerceAtLeast(0) } }
+        val ends = line.sylEnd?.let { arr ->
+            IntArray(arr.size) { idx ->
+                maxOf(starts?.get(idx) ?: 0, (arr[idx] + delta).coerceAtLeast(0))
+            }
+        }
+        val copy = LyricLine(line.text, line.translation, line.roma, start, end, line.opposite,
+            starts, ends, line.charEnd, line.hasRealWordTiming())
+        copy.bg = line.bg?.let { shiftLine(it, delta) }
+        return copy
     }
 
     /** An LRC time tag's minutes, seconds and fraction, in milliseconds. */
@@ -323,7 +355,7 @@ object LyricParse {
     /** The same line carrying a translation it did not come with. */
     private fun withTranslation(line: LyricLine, text: String): LyricLine {
         val copy = LyricLine(line.text, text, line.roma, line.start, line.end, line.opposite,
-            line.sylStart, line.sylEnd, line.charEnd)
+            line.sylStart, line.sylEnd, line.charEnd, line.hasRealWordTiming())
         copy.bg = line.bg
         return copy
     }
@@ -331,7 +363,7 @@ object LyricParse {
     /** The same line carrying a romanisation it did not come with. */
     private fun withRoma(line: LyricLine, roma: String): LyricLine {
         val copy = LyricLine(line.text, line.translation, roma, line.start, line.end,
-            line.opposite, line.sylStart, line.sylEnd, line.charEnd)
+            line.opposite, line.sylStart, line.sylEnd, line.charEnd, line.hasRealWordTiming())
         copy.bg = line.bg
         return copy
     }
@@ -410,7 +442,9 @@ object LyricParse {
             }
         }
         out.sortBy { it.start }
-        return speakers(withLanes(out, prepared.lanes))
+        val arranged = speakers(withLanes(out, prepared.lanes))
+        val offset = lrcOffset(body)
+        return if (offset != 0) shiftLines(arranged, -offset) else arranged
     }
 
     /**
@@ -594,7 +628,8 @@ object LyricParse {
         }
         if (charsOut.isEmpty()) return null
         val copy = LyricLine(head, translation, line.roma, line.start, line.end,
-            line.opposite, startsOut.toIntArray(), endsOut.toIntArray(), charsOut.toIntArray())
+            line.opposite, startsOut.toIntArray(), endsOut.toIntArray(), charsOut.toIntArray(),
+            line.hasRealWordTiming())
         copy.bg = line.bg
         return copy
     }
@@ -969,7 +1004,7 @@ object LyricParse {
         // Whatever was left past the last syllable before is drawn by it now.
         cut[cut.size - 1] = shown.length
         return LyricLine(shown, line.translation, line.roma, line.start, line.end, line.opposite,
-            starts.toIntArray(), ends.toIntArray(), cut.toIntArray())
+            starts.toIntArray(), ends.toIntArray(), cut.toIntArray(), line.hasRealWordTiming())
     }
 
     /**
@@ -1108,7 +1143,7 @@ object LyricParse {
             }
             if (chars.isEmpty()) return null
             LyricLine(text, line.translation, line.roma, line.start, line.end, opposite,
-                starts.toIntArray(), ends.toIntArray(), chars.toIntArray())
+                starts.toIntArray(), ends.toIntArray(), chars.toIntArray(), line.hasRealWordTiming())
         }
         result.bg = line.bg
         return result
@@ -1130,6 +1165,7 @@ object LyricParse {
             line.sylStart,
             line.sylEnd,
             line.charEnd,
+            line.hasRealWordTiming(),
         )
         copy.bg = line.bg
         return copy

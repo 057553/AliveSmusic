@@ -6,6 +6,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -20,6 +21,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -27,21 +29,19 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import btm.m.auraplayer.AuraApplication
+import btm.m.auraplayer.R
 import btm.m.auraplayer.sing.AuraSingMath
 import btm.m.auraplayer.sing.AuraSingTrackState
 import btm.m.auraplayer.ui.tr
-import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.Mic
-import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.roundToInt
 
@@ -63,7 +63,6 @@ internal fun AuraSingControl(
 ) {
     val engine = (LocalContext.current.applicationContext as AuraApplication).auraSing
     val uiState by engine.uiState.collectAsState()
-    if (!uiState.enabled) return
 
     var expanded by remember { mutableStateOf(false) }
     val progress = remember { Animatable(0f) }
@@ -138,17 +137,22 @@ internal fun AuraSingControl(
             ) {
                 Box(
                     modifier = Modifier
-                        .playerMenuMaterial(backdrop, tint, 16.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                        .clip(RoundedCornerShape(16.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .playerMenuMaterial(backdrop, tint, 16.dp)
+                            .clip(RoundedCornerShape(16.dp)),
+                    )
                     Text(
                         statusHint,
                         color = menuInk.copy(alpha = 0.92f),
                         style = MiuixTheme.textStyles.footnote1,
                         textAlign = TextAlign.Center,
                         maxLines = 2,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                     )
                 }
             }
@@ -206,6 +210,7 @@ internal fun AuraSingControl(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
+                if (!engine.settings.value.enabled) engine.setSettingEnabled(true)
                 if (!uiState.activeInPlayer) {
                     engine.activateInPlayer()
                 }
@@ -216,18 +221,28 @@ internal fun AuraSingControl(
         Box(
             Modifier
                 .offset(anchorX, anchorY + buttonSize - height)
-                .size(buttonSize, height)
-                .playerMenuMaterial(backdrop, tint, radius)
-                .clip(shape)
-                .then(pillInteractionModifier)
-                .semantics { contentDescription = tr("aura_sing_title", "Aura Sing") },
+                .size(buttonSize, height),
             contentAlignment = Alignment.BottomCenter,
         ) {
+            // Keep the glass surface behind the foreground layer so icons, fill and progress
+            // always render on top regardless of the active system glass material.
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .playerMenuMaterial(backdrop, tint, radius)
+                    .clip(shape)
+                    .then(pillInteractionModifier)
+                    .semantics { contentDescription = tr("aura_sing_title", "Aura Sing") },
+            )
+            Box(Modifier.matchParentSize().clip(shape), contentAlignment = Alignment.BottomCenter) {
             if (p > 0.01f) {
                 // Expanded capsule fill rising upward proportionally to vocalVolume (0f..1f).
+                // Clip both the blur layer and the fill itself to the capsule radius so the bright
+                // level bar never draws square corners inside/over the glass pill.
                 Box(
                     Modifier
-                        .fillMaxSize()
+                        .matchParentSize()
+                        .clip(shape)
                         .graphicsLayer { alpha = ((p - .12f) / .88f).coerceIn(0f, 1f) }
                         .blur(((1f - p) * 10f).dp),
                     contentAlignment = Alignment.BottomCenter,
@@ -236,6 +251,7 @@ internal fun AuraSingControl(
                         Modifier
                             .fillMaxWidth()
                             .fillMaxHeight(displayedVolume.coerceIn(0f, 1f))
+                            .clip(shape)
                             .background(fillInk.copy(alpha = 0.78f)),
                     )
                 }
@@ -284,12 +300,13 @@ internal fun AuraSingControl(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = MiuixIcons.Symbol.Mic.toImageVector(),
+                Image(
+                    painterResource(R.drawable.ic_player_mic),
                     contentDescription = tr("aura_sing_title", "Aura Sing"),
-                    tint = iconColor,
-                    modifier = Modifier.size(20.dp),
+                    colorFilter = ColorFilter.tint(iconColor),
+                    modifier = Modifier.size(21.dp),
                 )
+            }
             }
         }
     }

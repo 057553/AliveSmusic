@@ -3,4 +3,6 @@
     <cache-path name="presets" path="preset-share/" />
     <cache-path name="lyrics" path="lyric-share/" />
     <cache-path name="posters" path="poster-share/" />
+    <cache-path name="smoothness" path="smoothness-share/" />
+    <cache-path name="auramix" path="auramix-share/" />
 </paths>

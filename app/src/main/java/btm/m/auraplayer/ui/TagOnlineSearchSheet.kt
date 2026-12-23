@@ -422,7 +422,7 @@ internal fun TagOnlineSearchSheet(
                                     )
                                 }
                                 else -> {
-                                    LazyColumn(
+                                    WheelLazyColumn(
                                         Modifier.fillMaxSize(),
                                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -494,7 +494,7 @@ internal fun TagOnlineSearchSheet(
                             }
                         }
 
-                        LazyColumn(
+                        WheelLazyColumn(
                             Modifier.weight(1f).fillMaxWidth(),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),

@@ -91,6 +91,12 @@ object NavigationMaterialSettings {
         // HyperOS 底部接管柔光玻璃：沿用原柔光玻璃的选中块浓度。
         NavigationStyle.HYPER_OS -> NavigationMaterial(selectionOpacity = 169)
         // ColorOS 胶囊：比 HyperOS 悬浮更实一点、高光更弱，选中块更明显
+        // 流畅材质：固定纯色半透明配方，关闭模糊、折射、高光、内晕光、跟手光与阴影。
+        NavigationStyle.SMOOTH -> NavigationMaterial(
+            blur = 0, opacity = 100, refraction = 0, thickness = 0, highlight = 0,
+            selectionOpacity = 100, pressBoost = 0, innerGlow = 0, innerGlowRange = 0,
+            followLight = 0, shadow = 0,
+        )
         NavigationStyle.COUI -> NavigationMaterial(
             blur = 200, opacity = 70, refraction = 40, thickness = 90,
             highlight = 120, selectionOpacity = 190, dispersion = false,

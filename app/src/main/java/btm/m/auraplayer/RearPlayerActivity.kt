@@ -32,6 +32,7 @@ import btm.m.auraplayer.rear.RearColorMode
 import btm.m.auraplayer.rear.RearScreenLauncher
 import btm.m.auraplayer.ui.AppUiStyle
 import btm.m.auraplayer.ui.LocalAppUiStyle
+import btm.m.auraplayer.ui.player.PlayerRefreshRateController
 import btm.m.auraplayer.ui.player.RearPlayerScreen
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
@@ -176,12 +177,14 @@ class RearPlayerActivity : ComponentActivity() {
         super.onResume()
         configureRearWindow()
         updateAodState()
+        PlayerRefreshRateController.reapply(this)
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         configureRearWindow()
         updateAodState()
+        PlayerRefreshRateController.reapply(this)
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {

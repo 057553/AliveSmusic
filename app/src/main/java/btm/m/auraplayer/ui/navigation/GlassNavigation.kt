@@ -545,6 +545,11 @@ private fun TrailingActionButton(
         } else {
             Color(0xFFF5F5F5).copy(alpha = 0.48f)
         }
+        NavigationStyle.SMOOTH -> if (isDarkTheme) {
+            Color(0xFF1E1E1E).copy(alpha = 0.84f)
+        } else {
+            Color(0xFFF7F7F7).copy(alpha = 0.88f)
+        }
         NavigationStyle.HYPER_OS -> if (isDarkTheme) {
             Color(0xFF242424).copy(alpha = 0.88f)
         } else {

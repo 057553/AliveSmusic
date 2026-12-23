@@ -14,17 +14,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.AuraApplication
+import btm.m.auraplayer.R
 import btm.m.auraplayer.data.creditedArtists
 import btm.m.auraplayer.data.isKugou
 import btm.m.auraplayer.data.isQq
 import btm.m.auraplayer.data.netease
 import btm.m.auraplayer.lyrics.LyricSize
 import btm.m.auraplayer.playback.*
+import btm.m.auraplayer.sing.AuraSingTrackState
 import btm.m.auraplayer.ui.*
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -43,6 +46,8 @@ import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 internal fun PlayerActionsSheet(
@@ -50,7 +55,9 @@ internal fun PlayerActionsSheet(
     show: Boolean,
     menuBackdrop: com.kyant.backdrop.Backdrop,
     lyricSizeInMoreSheet: Boolean,
+    singAndTranslationInMoreSheet: Boolean,
     onAddToPlaylist: () -> Unit = {},
+    onAudioOutput: () -> Unit = {},
     dismiss: () -> Unit,
     openPage: (String) -> Unit,
     closePlayer: () -> Unit,
@@ -61,8 +68,11 @@ internal fun PlayerActionsSheet(
         LocalAuraExpressiveScheme.current?.toPlayerExpressiveColors()
     } else null
     val song = model.current ?: return
-    val effects = (LocalContext.current.applicationContext as AuraApplication).effects
+    val appContext = LocalContext.current.applicationContext as AuraApplication
+    val effects = appContext.effects
     val effectsState by effects.state.collectAsState()
+    val singEngine = appContext.auraSing
+    val singState by singEngine.uiState.collectAsState()
     // Both menus include the actual stream when the catalogue has not arrived yet.
     val levels = model.qualityDetails.ifEmpty { streamQuality(model.streamInfo)?.let(::listOf).orEmpty() }
     var artists by remember(song.key) { mutableStateOf(song.creditedArtists()) }
@@ -154,6 +164,13 @@ internal fun PlayerActionsSheet(
             }
             divider()
             Column(group1Modifier, verticalArrangement = Arrangement.spacedBy(if (effectiveExpressive != null) 2.dp else 0.dp)) {
+                val outputName = rememberActiveAudioOutputName(show)
+                action(MiuixIcons.Symbol.SearchDevice.toImageVector(), tr("audio_output", "音频输出"), outputName, position = SheetItemPosition.SINGLE) {
+                    onAudioOutput()
+                }
+            }
+            divider()
+            Column(group1Modifier, verticalArrangement = Arrangement.spacedBy(if (effectiveExpressive != null) 2.dp else 0.dp)) {
                 action(MiuixIcons.Symbol.Playlist.toImageVector(), tr("add_to_playlist", "收藏到歌单"), position = SheetItemPosition.SINGLE) {
                     dismiss()
                     onAddToPlaylist()
@@ -183,7 +200,8 @@ internal fun PlayerActionsSheet(
                                 onClick = { openCollectionFromSheet { model.openSongArtist(song, artist) } })
                         }), expressive = effectiveExpressive, position = artistPos)
                 } else action(MiuixIcons.Symbol.ContactsCircle.toImageVector(), tr("artist", "艺术家"), song.artist, !song.cloud || song.artistId > 0, position = artistPos) {
-                    openCollectionFromSheet { model.openSongArtist(song) }
+                    // 单歌手也走带歌手信息的分支：用已解析出的歌手条目（含当前音源歌手 id），旧数据/换源遗留可自愈。
+                    openCollectionFromSheet { artists.firstOrNull()?.let { artist -> model.openSongArtist(song, artist) } ?: model.openSongArtist(song) }
                 }
                 if (song.cloud) {
                     action(
@@ -211,12 +229,14 @@ internal fun PlayerActionsSheet(
                 val timerRunning = model.sleepRemaining > 0
                 val albumEnd = tr("sleep_timer_album_end", "当前专辑播完")
                 val queueEnd = tr("sleep_timer_queue_end", "当前队列播完")
+                val trackEnd = tr("sleep_timer_track_end", "播完当前曲")
                 SheetDropdown(
                     icon = MiuixIcons.Symbol.Timer.toImageVector(),
                     title = tr("sleep_timer", "定时关闭"),
                     summary = when (timerEnd) {
                         SleepTimerEnd.ALBUM -> albumEnd
                         SleepTimerEnd.QUEUE -> queueEnd
+                        SleepTimerEnd.TRACK -> trackEnd
                         null -> if (timerRunning) timerText(model.sleepRemaining) else tr("timer_off", "未开启")
                     },
                     backdrop = menuBackdrop,
@@ -227,6 +247,8 @@ internal fun PlayerActionsSheet(
                             onClick = { model.setSleepTimerEnd(SleepTimerEnd.ALBUM) }))
                         add(DropdownItem(queueEnd, selected = timerEnd == SleepTimerEnd.QUEUE,
                             onClick = { model.setSleepTimerEnd(SleepTimerEnd.QUEUE) }))
+                        add(DropdownItem(trackEnd, selected = timerEnd == SleepTimerEnd.TRACK,
+                            onClick = { model.setSleepTimerEnd(SleepTimerEnd.TRACK) }))
                         for (minutes in listOf(5, 10, 15, 30, 45, 60, 90, 120)) {
                             add(DropdownItem("$minutes ${tr("minutes", "分钟")}",
                                 selected = timerRunning && model.playbackPreferences.sleepMinutes == minutes,
@@ -236,12 +258,111 @@ internal fun PlayerActionsSheet(
                     expressive = effectiveExpressive,
                     position = SheetItemPosition.TOP,
                 )
+                val showLyricSizeInMore = lyricSizeInMoreSheet || singAndTranslationInMoreSheet
                 val speeds = listOf(.5f, .75f, 1f, 1.5f, 2f, 3f)
                 SheetDropdown(MiuixIcons.Symbol.SearchDevice.toImageVector(), tr("playback_speed", "倍速播放"), speedText(model.playbackSpeed), menuBackdrop,
                     DropdownEntry(speeds.map { speed -> DropdownItem(speedText(speed), selected = speed == model.playbackSpeed, onClick = { model.changePlaybackSpeed(speed) }) }),
                     expressive = effectiveExpressive,
-                    position = if (lyricSizeInMoreSheet) SheetItemPosition.MIDDLE else SheetItemPosition.BOTTOM)
-                if (lyricSizeInMoreSheet) {
+                    position = if (showLyricSizeInMore) SheetItemPosition.MIDDLE else SheetItemPosition.BOTTOM)
+                if (singAndTranslationInMoreSheet) {
+                    val translateIcon = ImageVector.vectorResource(R.drawable.ic_player_translate)
+                    val micIcon = ImageVector.vectorResource(R.drawable.ic_player_mic)
+                    val translationSummary = when {
+                        model.showTranslation && model.showPronunciation -> tr("translation_summary_both", "翻译与发音已显示")
+                        model.showTranslation -> tr("translation_summary_translation", "翻译已显示")
+                        model.showPronunciation -> tr("translation_summary_pronunciation", "发音已显示")
+                        else -> tr("translation_summary_off", "翻译与发音已关闭")
+                    }
+                    val translationItems = buildList {
+                        add(DropdownItem(
+                            if (model.showTranslation) tr("hide_translation", "隐藏翻译") else tr("show_translation", "显示翻译"),
+                            selected = model.showTranslation,
+                            onClick = { model.lyricsOptions(!model.showTranslation, model.showPronunciation) },
+                        ))
+                        add(DropdownItem(
+                            if (model.showPronunciation) tr("hide_pronunciation", "隐藏发音") else tr("show_pronunciation", "显示发音"),
+                            selected = model.showPronunciation,
+                            onClick = { model.lyricsOptions(model.showTranslation, !model.showPronunciation) },
+                        ))
+                        if (model.hasDualTranslationSources) {
+                            add(DropdownItem(
+                                tr("translation_source_llm", "大模型翻译"),
+                                selected = model.lyricTranslationSource == LyricTranslationSource.LLM,
+                                onClick = { model.changeLyricTranslationSource(LyricTranslationSource.LLM) },
+                            ))
+                            add(DropdownItem(
+                                tr("translation_source_network", "网络检索"),
+                                selected = model.lyricTranslationSource == LyricTranslationSource.NETWORK,
+                                onClick = { model.changeLyricTranslationSource(LyricTranslationSource.NETWORK) },
+                            ))
+                        }
+                    }
+                    SheetDropdown(
+                        icon = translateIcon,
+                        title = tr("lyric_translation_options", "翻译与发音"),
+                        summary = translationSummary,
+                        backdrop = menuBackdrop,
+                        entry = DropdownEntry(translationItems),
+                        expressive = effectiveExpressive,
+                        position = SheetItemPosition.MIDDLE,
+                    )
+                    val singSummary = when {
+                        singState.trackState is AuraSingTrackState.Separating -> {
+                            val pct = ((singState.trackState as AuraSingTrackState.Separating).progress * 100f)
+                                .roundToInt().coerceIn(0, 100)
+                            tr("aura_sing_player_separating", "音轨分离中 %d%%").format(pct)
+                        }
+                        singState.trackState is AuraSingTrackState.MissingModels ->
+                            tr("aura_sing_player_missing_model", "请先在 设置-音频-Aura Sing 下载模型")
+                        singState.trackState is AuraSingTrackState.Failed ->
+                            tr("aura_sing_player_failed", "音轨分离失败")
+                        singState.activeInPlayer ->
+                            tr("aura_sing_summary_on", "已开启 · 人声 %d%%")
+                                .format((singState.vocalVolume * 100f).roundToInt().coerceIn(0, 100))
+                        else -> tr("aura_sing_summary_off", "未开启")
+                    }
+                    val singItems = buildList {
+                        add(DropdownItem(
+                            if (singState.activeInPlayer) tr("aura_sing_disable", "关闭伴奏分离")
+                            else tr("aura_sing_enable", "开启伴奏分离"),
+                            selected = singState.activeInPlayer,
+                            onClick = {
+                                if (singState.activeInPlayer) {
+                                    singEngine.deactivateInPlayer()
+                                } else {
+                                    if (!singEngine.settings.value.enabled) singEngine.setSettingEnabled(true)
+                                    singEngine.activateInPlayer()
+                                }
+                            },
+                        ))
+                        if (singState.activeInPlayer) {
+                            listOf(0, 25, 50, 75).forEach { pct ->
+                                val target = pct / 100f
+                                add(DropdownItem(
+                                    if (pct == 0) tr("aura_sing_vocal_zero", "纯伴奏（人声 0%）")
+                                    else tr("aura_sing_vocal_volume", "人声 %d%%").format(pct),
+                                    selected = abs(singState.vocalVolume - target) < .03f,
+                                    onClick = { singEngine.setVocalVolume(target) },
+                                ))
+                            }
+                            add(DropdownItem(
+                                tr("aura_sing_vocal_original", "人声 100%（恢复原声）"),
+                                selected = false,
+                                onClick = { singEngine.deactivateInPlayer() },
+                            ))
+                        }
+                    }
+                    SheetDropdown(
+                        icon = micIcon,
+                        title = tr("aura_sing_title", "Aura Sing"),
+                        summary = singSummary,
+                        backdrop = menuBackdrop,
+                        entry = DropdownEntry(singItems),
+                        expressive = effectiveExpressive,
+                        position = if (showLyricSizeInMore) SheetItemPosition.MIDDLE else SheetItemPosition.BOTTOM,
+                    )
+                }
+                if (showLyricSizeInMore) {
                     SheetDropdown(
                         icon = MiuixIcons.Symbol.EditSubtitle.toImageVector(),
                         title = tr("lyrics_size", "歌词大小"),

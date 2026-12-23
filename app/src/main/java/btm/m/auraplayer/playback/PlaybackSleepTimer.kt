@@ -7,10 +7,13 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 
-internal enum class SleepTimerEnd { ALBUM, QUEUE }
+internal enum class SleepTimerEnd { ALBUM, QUEUE, TRACK }
 
 @UnstableApi
-internal class PlaybackSleepTimer(private val player: ExoPlayer) : Player.Listener {
+internal class PlaybackSleepTimer(
+    private val player: Player,
+    private val exoProvider: () -> ExoPlayer?,
+) : Player.Listener {
     var end: SleepTimerEnd? = null
         private set
     private var album: AlbumKey? = null
@@ -54,7 +57,7 @@ internal class PlaybackSleepTimer(private val player: ExoPlayer) : Player.Listen
         album = null
         startWindow = null
         queueWindows = emptySet()
-        player.setPauseAtEndOfMediaItems(false)
+        exoProvider()?.setPauseAtEndOfMediaItems(false)
         if (restoreSingleRepeat) {
             restoreSingleRepeat = false
             if (player.repeatMode == Player.REPEAT_MODE_ALL && player.shuffleModeEnabled == originalShuffle) {
@@ -94,7 +97,7 @@ internal class PlaybackSleepTimer(private val player: ExoPlayer) : Player.Listen
         }
         // Follow the player's shuffle order through the end of this pass, before a repeat wrap.
         val next = timeline.getNextWindowIndex(current, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
-        player.setPauseAtEndOfMediaItems(
+        exoProvider()?.setPauseAtEndOfMediaItems(
             player.repeatMode == Player.REPEAT_MODE_ONE || next == C.INDEX_UNSET || !matches(timeline, next, target),
         )
     }
@@ -104,6 +107,7 @@ internal class PlaybackSleepTimer(private val player: ExoPlayer) : Player.Listen
         return when (target) {
             SleepTimerEnd.ALBUM -> album?.let { item.mediaItem.albumKey() == it } ?: (item.uid == startWindow)
             SleepTimerEnd.QUEUE -> item.uid in queueWindows
+            SleepTimerEnd.TRACK -> item.uid == startWindow
         }
     }
 
@@ -112,6 +116,7 @@ internal class PlaybackSleepTimer(private val player: ExoPlayer) : Player.Listen
     private fun MediaItem.albumKey(): AlbumKey? {
         val source = when {
             mediaId.startsWith("cloud:qq:") -> "qq"
+            mediaId.startsWith("cloud:kugou:") -> "kugou"
             mediaId.startsWith("cloud:") -> "netease"
             else -> "local"
         }

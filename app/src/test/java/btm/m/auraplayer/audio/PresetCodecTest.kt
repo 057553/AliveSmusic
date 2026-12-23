@@ -75,8 +75,8 @@ class PresetCodecTest {
 
     @Test fun effectsStateCodecDefaultsAndRoundTripsNativePreviousBehavior() {
         val defaults = EffectsStateCodec.decode("{}")
-        assertTrue(defaults.nativePreviousBehavior)
-        val disabled = defaults.copy(nativePreviousBehavior = false)
-        assertFalse(EffectsStateCodec.decode(EffectsStateCodec.encode(disabled)).nativePreviousBehavior)
+        assertFalse(defaults.nativePreviousBehavior)
+        val enabled = defaults.copy(nativePreviousBehavior = true)
+        assertTrue(EffectsStateCodec.decode(EffectsStateCodec.encode(enabled)).nativePreviousBehavior)
     }
 }

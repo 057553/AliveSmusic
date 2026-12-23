@@ -122,7 +122,7 @@ internal fun CloudPurchasedPage(
             tr("refresh_completed", "刷新完成"),
         ),
     ) {
-        LazyColumn(
+        WheelLazyColumn(
             pageContentModifier(),
             contentPadding = padding,
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -192,7 +192,7 @@ internal fun CloudPurchasedPage(
                                 PurchasedSongRow(
                                     song = song,
                                     showVipBadge = song.shouldShowVipBadge(settings),
-                                    onClick = { model.play(songs, index) },
+                                    onClick = { model.playFromListTap(songs, index) },
                                 )
                                 if (index < songs.lastIndex) {
                                     Box(

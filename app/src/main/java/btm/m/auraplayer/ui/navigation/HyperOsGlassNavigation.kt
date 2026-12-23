@@ -232,6 +232,29 @@ internal fun HyperOsGlassNavigation(
                 }
             },
     ) {
+        if (!transparentSurface) {
+            // 底栏胶囊投影：用少量静态圆角矩形叠出柔和落影，随材质面板的“阴影”强度缩放。
+            // 不再依赖会随可透明玻璃层一起被裁掉的内部阴影，也不会在页面滚动时重复触发 RenderEffect。
+            val shadowScale = recipe.shadowScale()
+            if (shadowScale > .01f) {
+                Canvas(Modifier.matchParentSize().clearAndSetSemantics {}) {
+                    val maxSpread = 7.dp.toPx() * (.68f + .32f * shadowScale.coerceIn(0f, 2f))
+                    val baseAlpha = (if (dark) .22f else .10f) * shadowScale.coerceIn(0f, 1.4f)
+                    val yOffset = 1.5.dp.toPx()
+                    val steps = 6
+                    for (i in steps downTo 1) {
+                        val t = i / steps.toFloat()
+                        val spread = maxSpread * t
+                        drawRoundRect(
+                            color = Color.Black.copy(alpha = baseAlpha * ((1f - t) * .32f + .03f)),
+                            topLeft = Offset(-spread, -spread + yOffset),
+                            size = Size(size.width + spread * 2f, size.height + spread * 2f),
+                            cornerRadius = CornerRadius(size.height / 2f + spread),
+                        )
+                    }
+                }
+            }
+        }
         GlassNavigationBar(
             items = items,
             selectedIndex = selectedIndex,
@@ -258,8 +281,8 @@ internal fun HyperOsGlassNavigation(
             stroke = if (transparentSurface) null else GlassNavigationBarDefaults.stroke().withNavigationHighlight(recipe),
             selectedColor = Color.Transparent,
             unselectedColor = Color.Transparent,
-            shadow = if (transparentSurface) null
-            else GlassShadows.Float.takeIf { backdrop != null }?.withMaterialShadow(recipe.shadowScale()),
+            // 阴影改由上面的 sibling Canvas 统一绘制，避免和内部阴影重复叠加或受透明图层裁切。
+            shadow = null,
         )
 
         // Restore the inner rim light that the Miuix bar does not know about.

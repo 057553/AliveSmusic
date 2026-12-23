@@ -10,16 +10,24 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- 息屏/后台流式播放时保持 CPU 与网络唤醒，避免音频管线停滞后突然无声。 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <queries>
         <package android:name="com.xiaomi.xmsf" />
         <package android:name="moe.shizuku.privileged.api" />
     </queries>
     <application android:name=".AuraApplication" android:allowBackup="false"
-        android:label="AliveSmusic" android:icon="@mipmap/ic_launcher"
+        android:label="${appLabel}" android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true" android:theme="@style/Theme.Aura"
         android:enableOnBackInvokedCallback="true" android:usesCleartextTraffic="true">
+        <!-- 允许 Macrobenchmark 在真机采集启动/滑动性能与生成 Baseline Profile（不开放调试）。 -->
+        <profileable android:shell="true" />
+        <!-- HyperOS 背屏准入：应用级与 Activity 级都必须声明 1，否则发往背屏的启动会被系统中止。 -->
+        <meta-data android:name="miui.rear.policy" android:value="1" />
+        <!-- 让 Shizuku 在已授权应用列表中显示本应用，便于管理授权。 -->
+        <meta-data android:name="moe.shizuku.client.V3_SUPPORT" android:value="true" />
         <meta-data android:name="lyricon_module" android:value="true" />
         <meta-data android:name="lyricon_module_author" android:value="btm_m" />
         <meta-data
@@ -39,7 +47,7 @@
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Aura" />
         <activity android:name=".RearPlayerActivity"
-            android:exported="false"
+            android:exported="true"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
             android:taskAffinity="${applicationId}.rear"

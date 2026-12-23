@@ -69,6 +69,17 @@ internal data class AuraLayoutInfo(
     val homeTileWidth get() = ((width - pageMargin.value * 2 - 24) / if (tablet || landscape) 4.3f else 2.3f).coerceIn(112f, 156f).dp
 }
 
+/** 三模导航：手机底栏 / 手机横屏侧栏 / 平板宽屏侧栏，所有页面用同一判定收口。 */
+internal enum class AuraNavigationMode { BOTTOM_BAR, PHONE_LANDSCAPE_RAIL, TABLET_RAIL }
+
+internal fun AuraLayoutInfo.navigationMode(orientationLandscape: Boolean = landscape): AuraNavigationMode = when {
+    tablet && landscape -> AuraNavigationMode.TABLET_RAIL
+    wide && orientationLandscape -> AuraNavigationMode.PHONE_LANDSCAPE_RAIL
+    else -> AuraNavigationMode.BOTTOM_BAR
+}
+
+internal val AuraLayoutInfo.railNavigation get() = navigationMode() != AuraNavigationMode.BOTTOM_BAR
+
 internal val LocalAuraLayout = staticCompositionLocalOf { AuraLayoutInfo() }
 internal val CompactPreferencePadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
 

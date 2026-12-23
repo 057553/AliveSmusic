@@ -2,6 +2,7 @@
 package btm.m.auraplayer.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import btm.m.auraplayer.data.SearchSettingsConfig
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -9,7 +10,10 @@ import org.junit.Test
 class HomeSearchBackdropTest {
     @Test
     fun darkeningRangesFromTheOriginalTintToOpaqueBlack() {
-        assertEquals(Color.White.copy(alpha = .26f), searchBackgroundTint(Color.White, SearchSettingsConfig()))
+        assertEquals(
+            Color.Black.copy(alpha = 30 / 100f).compositeOver(Color.White.copy(alpha = .26f)),
+            searchBackgroundTint(Color.White, SearchSettingsConfig()),
+        )
         val clearBackground = SearchSettingsConfig(fullScreenOpacityPercent = -100)
         assertEquals(
             Color.Black.copy(alpha = .5f),

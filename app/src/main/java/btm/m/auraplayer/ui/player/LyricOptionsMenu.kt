@@ -18,10 +18,20 @@ import androidx.compose.ui.unit.*
 import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.R
 import btm.m.auraplayer.lyrics.LyricSize
+import btm.m.auraplayer.lyrics.LyricsMatchSource
 import btm.m.auraplayer.playback.LyricTranslationSource
 import btm.m.auraplayer.ui.tr
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
+
+internal fun lyricsMatchSourceLabel(source: LyricsMatchSource): String = when (source) {
+    LyricsMatchSource.AUTO -> tr("lyrics_match_auto", "自动匹配（失败自动回退）")
+    LyricsMatchSource.QQ -> tr("lyrics_source_qq", "QQ 音乐")
+    LyricsMatchSource.NETEASE -> tr("lyrics_source_netease", "网易云音乐")
+    LyricsMatchSource.KUGOU -> tr("lyrics_source_kugou", "酷狗音乐")
+    LyricsMatchSource.KUWO -> tr("lyrics_source_kuwo", "酷我音乐")
+    LyricsMatchSource.LRCLIB -> tr("lyrics_source_lrclib", "LrcLib")
+}
 
 internal fun lyricSizeLabel(size: LyricSize): String = when (size) {
     LyricSize.EXTRA_SMALL -> tr("lyrics_size_extra_small", "极小")
@@ -60,7 +70,8 @@ internal fun LyricOptionsMenu(
     val availableWidth = if (expandDown) anchorX + buttonSize - expandLeftTo else screenWidth - anchorX - 16.dp
     val menuWidth = (minOf(260.dp, availableWidth) * .9f).coerceAtLeast(buttonSize)
     val baseMenuHeight = (if (showLyricSize) 348.dp else 92.dp) +
-        (if (model.hasDualTranslationSources) 120.dp else 0.dp)
+        (if (model.hasDualTranslationSources) 120.dp else 0.dp) +
+        300.dp // 歌词匹配来源（自动 + 5 个来源）
     val availableHeight = if (expandDownTo != null) expandDownTo - anchorY else anchorY + buttonSize - topInset
     val menuHeight = minOf(baseMenuHeight, availableHeight.coerceAtLeast(buttonSize))
     val width = buttonSize + (menuWidth - buttonSize) * p
@@ -72,14 +83,23 @@ internal fun LyricOptionsMenu(
         if (expanded || p > 0f) Box(Modifier.fillMaxSize()
             .clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                 indication = null) { expanded = false })
-        Box(
-            Modifier.offset(menuX, menuY).size(width, height)
-                .playerMenuMaterial(backdrop, tint, 22.dp + 4.dp * p)
-                .clip(shape)
-                .clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                    indication = null, enabled = !expanded, onClick = { expanded = true }),
-            contentAlignment = Alignment.Center,
-        ) {
+        Box(Modifier.offset(menuX, menuY).size(width, height)) {
+            // Glass sits behind its content so the translate icon and option rows never get
+            // covered by shader/material layers on some ROM glass implementations.
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .playerMenuMaterial(backdrop, tint, 22.dp + 4.dp * p)
+                    .clip(shape),
+            )
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .clip(shape)
+                    .clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null, enabled = !expanded, onClick = { expanded = true }),
+                contentAlignment = Alignment.Center,
+            ) {
             // Keep the menu measured at its final size while the enclosing glass changes shape.
             Box(Modifier.matchParentSize().clip(shape)) {
                 if (p > 0f) Column(Modifier.width(menuWidth).heightIn(max = menuHeight)
@@ -94,6 +114,18 @@ internal fun LyricOptionsMenu(
                         if (model.showTranslation) tr("hide_translation", "隐藏翻译") else tr("show_translation", "显示翻译"),
                         model.showTranslation, enabled = expanded, inkColor = menuInk,
                     ) { model.lyricsOptions(!model.showTranslation, model.showPronunciation) }
+                    Box(Modifier.padding(horizontal = 16.dp, vertical = 7.dp).fillMaxWidth()
+                        .height(1.dp).background(menuInk.copy(alpha = .16f)))
+                    Text(tr("lyrics_match_source", "歌词匹配来源"), color = menuInk.copy(alpha = .65f), fontSize = 12.sp,
+                        modifier = Modifier.padding(start = 18.dp, bottom = 4.dp))
+                    LyricsMatchSource.entries.forEach { source ->
+                        OptionRow(
+                            lyricsMatchSourceLabel(source),
+                            model.lyricsMatchSource == source,
+                            enabled = expanded,
+                            inkColor = menuInk,
+                        ) { model.changeLyricsMatchSource(source) }
+                    }
                     if (model.hasDualTranslationSources) {
                         Box(Modifier.padding(horizontal = 16.dp, vertical = 7.dp).fillMaxWidth()
                             .height(1.dp).background(menuInk.copy(alpha = .16f)))
@@ -128,6 +160,7 @@ internal fun LyricOptionsMenu(
                         .size(buttonSize).padding(if (expandDown) 6.dp else 10.dp)
                         .graphicsLayer { alpha = iconAlpha }.blur((p * 16).dp),
                     colorFilter = ColorFilter.tint(menuInk))
+            }
             }
         }
     }

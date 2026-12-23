@@ -34,7 +34,7 @@ fun LlmAutoLanguageRulesPage(padding: PaddingValues) {
     var pendingDeleteRule by remember { mutableStateOf<LlmLanguageRule?>(null) }
     val languageLabels = LlmTargetLanguage.entries.map(::targetLanguageLabel)
 
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),

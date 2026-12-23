@@ -55,7 +55,7 @@ internal fun AliveMaterialPage(model: AuraViewModel, padding: PaddingValues) {
     var confirmReset by remember { mutableStateOf(false) }
     DisposableEffect(store) { onDispose { store.save() } }
 
-    LazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    WheelLazyColumn(pageContentModifier(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item(key = "alive-preview") {
             AliveFusionPreview(settings)
         }

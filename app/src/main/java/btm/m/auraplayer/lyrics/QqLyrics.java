@@ -74,10 +74,10 @@ final class QqLyrics {
             Xp.w("[" + TAG + "] failed: " + t);
             answered[0] = false;
         }
-        // A miss is remembered only when the search actually answered.
-        if (got != null || answered[0]) {
+        // 只缓存命中的歌词；miss 不常驻缓存，避免一次临时失败让这首歌本次进程内一直没歌词。
+        if (got != null) {
             synchronized (CACHE) {
-                CACHE.put(key, got == null ? NONE : got);
+                CACHE.put(key, got);
             }
         }
         return got;

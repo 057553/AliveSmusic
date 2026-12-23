@@ -285,16 +285,21 @@ internal class OfficialNeteaseClient(
                 .put("level", value("level", "standard")).put("immerseType", "c51"), authenticated, eapi = true, androidClient = value("level") == "vivid")
             "playlist/track/all" -> {
                 val key = playlistKey(value("id"))
-                val index = metadataCache?.read(key) ?: run {
+                val cachedIndex = metadataCache?.read(key)?.takeIf { (it.optJSONArray("trackIds")?.length() ?: 0) > 0 }
+                val index = cachedIndex ?: run {
                     // Fetch the lightweight ordered ID index once, not thousands of full tracks.
                     val detail = try {
                         call("/api/v6/playlist/detail", JSONObject().put("id", value("id")).put("n", 0).put("s", 0), authenticated)
                     } catch (e: IOException) {
-                        if (e !is CloudApiException) metadataCache?.read(key, stale = true)?.let { return@run it }
+                        if (e !is CloudApiException) metadataCache?.read(key, stale = true)
+                            ?.takeIf { (it.optJSONArray("trackIds")?.length() ?: 0) > 0 }?.let { return@run it }
                         throw e
                     }
-                    val ids = detail.optJSONObject("playlist")?.optJSONArray("trackIds") ?: throw IOException("INVALID_PLAYLIST")
-                    JSONObject().put("trackIds", ids).also { metadataCache?.write(key, it) }
+                    val playlist = detail.optJSONObject("playlist") ?: throw IOException("INVALID_PLAYLIST")
+                    val ids = playlist.optJSONArray("trackIds") ?: throw IOException("INVALID_PLAYLIST")
+                    // 不应把空 trackIds 写进缓存：上游偶发只返回基础信息，会让歌单一直显示 0 首。
+                    if (ids.length() == 0 && playlist.optInt("trackCount", 0) > 0) throw IOException("EMPTY_PLAYLIST_INDEX")
+                    JSONObject().put("trackIds", ids).also { if (ids.length() > 0) metadataCache?.write(key, it) }
                 }
                 val ids = index.getJSONArray("trackIds")
                 val offset = value("offset", "0").toInt()
@@ -332,6 +337,9 @@ internal class OfficialNeteaseClient(
             "login/cellphone" -> call("/api/w/login/cellphone", JSONObject().put("type", "1").put("https", "true")
                 .put("phone", value("phone")).put("countrycode", value("countrycode", "86")).put("captcha", value("captcha"))
                 .put("remember", "true"), false)
+            "login/qr/key" -> call("/api/login/qrcode/unikey", JSONObject().put("type", "1"), false)
+            "login/qr/check" -> call("/api/login/qrcode/client/login",
+                JSONObject().put("key", value("key")).put("type", "1"), false, acceptAnyStatus = true)
             "logout" -> call("/api/logout", JSONObject(), authenticated)
             else -> throw IOException("UNSUPPORTED_OFFICIAL_ROUTE")
         }
@@ -420,11 +428,19 @@ internal class OfficialNeteaseClient(
         androidClient: Boolean = false,
         osxClient: Boolean = false,
         originOverride: String? = null,
+        acceptAnyStatus: Boolean = false,
     ): JSONObject {
         val request = buildRequest(path, data, authenticated, eapi, androidClient, osxClient, originOverride)
         client.newCall(request).execute().use { response ->
-            val json = response.readNeteaseJson()
-            if (path == "/api/w/login/cellphone") {
+            val json = if (acceptAnyStatus) {
+                if (!response.isSuccessful) throw CloudApiException(response.code, "HTTP ${response.code}")
+                try {
+                    JSONObject(response.body?.string().orEmpty())
+                } catch (e: org.json.JSONException) {
+                    throw IOException("INVALID_RESPONSE", e)
+                }
+            } else response.readNeteaseJson()
+            if (path == "/api/w/login/cellphone" || path == "/api/login/qrcode/client/login") {
                 json.put("cookie", response.headers("Set-Cookie").mapNotNull { Cookie.parse(response.request.url, it) }
                     .joinToString("; ") { "${it.name}=${it.value}" })
             }

@@ -22,6 +22,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -549,6 +550,27 @@ object SpatialCoverManager {
     private val generationMutex = Mutex()
     private val memoryCache = LruCache<String, SpatialCoverAssets>(4)
     private const val MAX_DISK_CACHE_DIRS = 32
+    private val inferenceCircuit = btm.m.auraplayer.data.ResilientCircuitBreaker(
+        failureThreshold = 3,
+        openMs = 45_000L,
+        maxOpenMs = 180_000L,
+        clock = { android.os.SystemClock.elapsedRealtime() },
+    )
+    private const val GENERATION_TIMEOUT_MS = 75_000L
+
+    fun trimMemory() {
+        memoryCache.evictAll()
+    }
+
+    suspend fun pruneOrphanEntries(context: Context) = withContext(Dispatchers.IO) {
+        val root = cacheDir(context.applicationContext)
+        root.listFiles()?.filter { it.isDirectory }?.forEach { dir ->
+            if (!File(dir, "meta.json").isFile || !File(dir, "source.png").isFile) {
+                runCatching { dir.deleteRecursively() }
+            }
+        }
+        trimCache(root)
+    }
 
     private fun cacheDir(context: Context): File =
         File(context.filesDir, "spatial_cover_cache").apply { if (!isDirectory) mkdirs() }
@@ -732,9 +754,14 @@ object SpatialCoverManager {
             onState(SpatialCoverResolveState.MissingModels)
             return
         }
+        if (!inferenceCircuit.allow()) {
+            val waitSec = (inferenceCircuit.remainingBlockedMs() + 999L) / 1000L
+            onState(SpatialCoverResolveState.Failed("空间封面推理连续失败，已暂停 ${waitSec.coerceAtLeast(1L)} 秒"))
+            return
+        }
         onState(SpatialCoverResolveState.Generating(0.04f))
         try {
-            val assets = generationMutex.withLock {
+            val assets = withTimeoutOrNull(GENERATION_TIMEOUT_MS) { generationMutex.withLock {
                 memoryCache.get(key)?.let { return@withLock it }
                 val decoded = withContext(Dispatchers.IO) {
                     val result = SingletonImageLoader.get(appContext).execute(
@@ -818,12 +845,14 @@ object SpatialCoverManager {
                         built
                     }
                 }
-            }
+            } } ?: throw IllegalStateException("空间封面生成超时，已中止本次任务")
+            inferenceCircuit.recordSuccess()
             memoryCache.put(key, assets)
             onState(SpatialCoverResolveState.Ready(assets))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
+            inferenceCircuit.recordFailure()
             onState(SpatialCoverResolveState.Failed(error.message ?: "生成空间封面失败"))
         }
     }

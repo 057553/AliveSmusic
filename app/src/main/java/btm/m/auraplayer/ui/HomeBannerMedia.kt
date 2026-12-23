@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
@@ -107,6 +107,10 @@ internal fun HomeBannerBackdrop(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val seamlessBusy = LocalSeamlessAnimationActive.current.value
+    val homeCovered = LocalHomeCovered.current.value
+    val playerOverlay = LocalPlayerOverlayActive.current.value
+    val mediaActive = isResumed && !seamlessBusy && !homeCovered && !playerOverlay
     val stillRequest = remember(bannerUri, context) {
         ImageRequest.Builder(context)
             .data(bannerUri)
@@ -157,7 +161,7 @@ internal fun HomeBannerBackdrop(
                         if (motionPlayMode == BannerMotionPlayMode.REVERSE) {
                             BannerReverseFramePlayer(
                                 videoFile = resolvedVideo,
-                                isResumed = isResumed,
+                                isResumed = mediaActive,
                                 replayNonce = replayNonce,
                                 modifier = Modifier.matchParentSize(),
                             )
@@ -165,7 +169,7 @@ internal fun HomeBannerBackdrop(
                             BannerExoMotionVideo(
                                 videoPath = resolvedVideo.absolutePath,
                                 playMode = motionPlayMode,
-                                isResumed = isResumed,
+                                isResumed = mediaActive,
                                 replayNonce = replayNonce,
                                 modifier = Modifier.matchParentSize(),
                             )
@@ -176,7 +180,7 @@ internal fun HomeBannerBackdrop(
                     BannerAnimatedRasterLayer(
                         bannerUri = bannerUri,
                         playMode = motionPlayMode,
-                        isResumed = isResumed,
+                        isResumed = mediaActive,
                         replayNonce = replayNonce,
                         modifier = Modifier.matchParentSize(),
                     )
@@ -481,7 +485,6 @@ internal fun HomeBannerPageBackground(
 ) {
     val surface = MiuixTheme.colorScheme.surface
     val dark = surface.luminance() < 0.5f
-    val context = LocalContext.current
 
     when (styleConfig.backgroundStyle) {
         HomeBackgroundStyle.DEFAULT -> {
@@ -492,33 +495,49 @@ internal fun HomeBannerPageBackground(
         }
         HomeBackgroundStyle.COLOR_BLUR -> {
             // Keep the wallpaper's blur independent of the scrolling content and its backdrop reads.
+            // 实时 RenderEffect 替换为磁盘/内存缓存的预模糊纹理 + 缓存主色渐变。
             val wallpaperLayer = if (usesMochiGlass()) {
                 Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             } else Modifier
             Box(modifier.then(wallpaperLayer).clipToBounds().background(theme.surfaceColor)) {
                 if (bannerUri.isNotBlank() && LocalAdvancedMaterialEnabled.current) {
-                    val blurRequest = remember(bannerUri, context) {
-                        ImageRequest.Builder(context)
-                            .data(bannerUri)
-                            .size(384)
-                            .build()
+                    val blurred = rememberBlurredPageBackground(bannerUri, styleConfig.backgroundBlurDp.toFloat())
+                    if (blurred != null) {
+                        Image(
+                            bitmap = blurred,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .matchParentSize()
+                                .graphicsLayer {
+                                    scaleX = 1.06f
+                                    scaleY = 1.06f
+                                },
+                        )
                     }
-                    AsyncImage(
-                        model = blurRequest,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .matchParentSize()
-                            .graphicsLayer {
-                                scaleX = 1.16f
-                                scaleY = 1.16f
-                            }
-                            .blur(styleConfig.backgroundBlurDp.dp),
-                    )
                     Box(
                         Modifier
                             .matchParentSize()
-                            .background(theme.surfaceColor.copy(alpha = if (dark) 0.62f else 0.70f)),
+                            .drawWithCache {
+                                val surfaceOverlay = theme.surfaceColor.copy(alpha = if (dark) 0.62f else 0.70f)
+                                val brush = Brush.verticalGradient(
+                                    0f to theme.auraStart.copy(alpha = 0.24f),
+                                    0.52f to surfaceOverlay,
+                                    1f to theme.auraEnd.copy(alpha = 0.34f),
+                                )
+                                onDrawBehind { drawRect(brush) }
+                            },
+                    )
+                } else {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .drawWithCache {
+                                val brush = Brush.verticalGradient(
+                                    listOf(theme.auraStart, theme.surfaceColor, theme.auraEnd),
+                                )
+                                onDrawBehind { drawRect(brush) }
+                            },
                     )
                 }
             }

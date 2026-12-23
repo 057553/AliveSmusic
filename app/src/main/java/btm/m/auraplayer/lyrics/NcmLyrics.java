@@ -57,22 +57,40 @@ public final class NcmLyrics {
          * by the id, no search: the search is where QQ's renamed songs got lost (QqLyrics).
          */
         final String qqId;
+        /** KuGou's 32-hex recording hash from the song URI, or null. */
+        final String kugouHash;
+        /** KuGou's own "id,accesskey" lyric reference from the song URI, or null. */
+        final String kugouRef;
 
         Query(String title, String artist, String album, long durationMs) {
-            this(title, artist, album, durationMs, null);
+            this(title, artist, album, durationMs, null, null, null);
         }
 
         Query(String title, String artist, String album, long durationMs, String qqId) {
+            this(title, artist, album, durationMs, qqId, null, null);
+        }
+
+        Query(String title, String artist, String album, long durationMs, String qqId,
+              String kugouHash, String kugouRef) {
             this.title = title;
             this.artist = artist;
             this.album = album;
             this.durationMs = durationMs;
-            this.qqId = qqId;
+            this.qqId = blankToNull(qqId);
+            this.kugouHash = blankToNull(kugouHash);
+            this.kugouRef = blankToNull(kugouRef);
+        }
+
+        private static String blankToNull(String value) {
+            if (value == null) return null;
+            String s = value.trim();
+            return s.isEmpty() ? null : s;
         }
 
         /** Stable across a track's lifetime, so it can key a cache. */
         String key() {
-            return title + '|' + artist + '|' + album + '|' + durationMs + '|' + qqId;
+            return title + '|' + artist + '|' + album + '|' + durationMs + '|' + qqId
+                    + '|' + kugouHash + '|' + kugouRef;
         }
 
         @Override
@@ -150,6 +168,18 @@ public final class NcmLyrics {
             return null;
         }
         return new Query(title, artist, album, dur);
+    }
+
+    /**
+     * The same cleaned query, carrying the player's own ids when it has them. With an id the
+     * matching catalogue's own recording is asked for by id instead of being searched for.
+     */
+    public static Query build(String title, String artist, String album, long dur,
+                              String qqId, String kugouHash, String kugouRef) {
+        Query base = build(title, artist, album, dur);
+        if (base == null) return null;
+        return new Query(base.title, base.artist, base.album, base.durationMs, qqId,
+                kugouHash, kugouRef);
     }
 
     private static String str(MediaMetadata md, String key) {
@@ -243,17 +273,7 @@ public final class NcmLyrics {
         // disguise - it looks exactly like an honest miss from here, and costs the song its
         // lyrics for the whole play. One extra request, once every half minute at most, buys
         // the difference. See searchIsHonest().
-        if (networkFailed) {
-            return null;
-        }
-        if (!searchIsHonest()) {
-            Xp.log("[MCNcm] not remembering the miss for " + q + ": the search is not answering "
-                    + "honestly right now");
-            return null;
-        }
-        synchronized (CACHE) {
-            CACHE.put(key, NONE);
-        }
+        // 不缓存“查不到”：网络抖动/上游临时返回错歌时若记住 miss，这首歌会一直是没歌词。
         return got;
     }
 

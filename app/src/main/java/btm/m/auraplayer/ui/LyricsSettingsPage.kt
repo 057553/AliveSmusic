@@ -61,7 +61,7 @@ fun LyricsSettingsPage(
         }
     }
 
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         state = listState,
         contentPadding = padding,

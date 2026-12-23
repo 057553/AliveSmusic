@@ -210,4 +210,25 @@ class PlayerLayoutGeometryTest {
         assertTrue(landscapeImm.coverWidth >= landscape.rightPaneX)
         assertTrue(landscapeImm.coverWidth.value <= 860f * 0.60f + 0.01f)
     }
+    @Test fun expansionTimelineUnifiesDragSwipeAndClamp() {
+        assertEquals(0.25f, playerExpansionProgress(0.25f, null, 0f, 100f), 0.0001f)
+        // 跟手拖拽进度优先于基础弹簧进度。
+        assertEquals(0.6f, playerExpansionProgress(0.2f, 0.6f, 0f, 100f), 0.0001f)
+        // 返回下滑位移按范围折算，并夹在 0..1。
+        assertEquals(0.5f, playerExpansionProgress(1f, null, 200f, 400f), 0.0001f)
+        assertEquals(0f, playerExpansionProgress(0.1f, null, 500f, 400f), 0.0001f)
+        assertEquals(1f, playerExpansionProgress(1.2f, 1.4f, 0f, 0f), 0.0001f)
+    }
+    @Test fun chromeWaveCascadesAndReversesWithExpansion() {
+        assertEquals(0f, playerChromeWaveAlpha(0.24f, 0f), 0.0001f)
+        assertEquals(1f, playerChromeWaveAlpha(1f, 0f), 0.0001f)
+        // 同一展开进度下，延迟越大的控件组透明度越低，形成波浪级联。
+        val e = 0.62f
+        val p = playerChromeWaveAlpha(e, 0f)
+        val t = playerChromeWaveAlpha(e, .06f)
+        val a = playerChromeWaveAlpha(e, .18f)
+        assertTrue(p > t && t > a)
+        // 收起时同一纯函数自然反序，无需第二套隐藏动画。
+        assertTrue(playerChromeWaveAlpha(0.40f, .18f) < playerChromeWaveAlpha(0.40f, 0f))
+    }
 }

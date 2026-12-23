@@ -27,6 +27,16 @@ internal fun String.kugouUrl(): String {
     }
 }
 
+/**
+ * 播放页等大图场景用的高清封面：酷狗接口给的封面模板统一被 [kugouUrl] 换成了 400 档，
+ * 播放页按 1600 请求放大 4 倍会发虚。CDN 的 stdmusic/{size}/ 支持 240/400/480/720/960/1000/1024/1600
+ * 等档位，仅在播放页取图时升到 1024；列表缩略图仍走 400，不影响流量与流畅度。
+ */
+internal fun String.kugouArtworkAt(size: Int = 1024): String {
+    if (isEmpty() || !contains("kugou.com") || !contains("stdmusic/")) return this
+    return replace(Regex("(/stdmusic/)\\d{2,4}(/)"), "$1$size$2")
+}
+
 /** 只接受绝对地址：歌手专辑接口的 cover/pic 有时是裸文件名，直接用会加载失败。 */
 internal fun JSONObject.kugouImage(vararg keys: String): String {
     for (key in keys) {
@@ -54,9 +64,13 @@ data class KugouPlaylist(
 ) {
     /** 收藏的专辑会混在用户歌单列表里（type=1 且 source=2）。 */
     val isCollectedAlbum: Boolean get() = type == 1 && source == 2
-    val isOwn: Boolean get() = type == 0 && source == 0
-    val isLiked: Boolean get() = isDef == 2 || name == "我喜欢" ||
-        (isOwn && (name.contains("喜欢") || name.contains("收藏")))
+    // 对齐 md3Music：能否加歌只看 type == 0（自建）。source 不能参与判断：
+    // 新建歌单请求本身带 source=1，若服务端原样回显，source==0 会把刚建的歌单也排除掉。
+    val isOwn: Boolean get() = type == 0
+    // 只认上游明确标记（is_def == 2）或系统默认名。"名字里带「喜欢/收藏」就算我喜欢"的
+    // 宽松规则会把用户自建的「我喜欢的歌单 2026…」「收藏夹」误判成「我喜欢」，
+    // 于是打开「我喜欢的音乐」实际加载的是另一个空歌单（歌曲像全没了一样）。
+    val isLiked: Boolean get() = isDef == 2 || name.trim().let { it == "我喜欢" || it == "我喜欢的音乐" }
 
     fun toCloudPlaylist(): CloudPlaylist = CloudPlaylist(
         id = KugouIds.numeric(globalCollectionId.ifBlank { listId }),

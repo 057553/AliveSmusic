@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -40,7 +41,11 @@ import androidx.compose.ui.unit.dp
 import btm.m.auraplayer.AuraViewModel
 import btm.m.auraplayer.R
 import btm.m.auraplayer.data.AppGlassMaterial
+import btm.m.auraplayer.data.DEFAULT_SEAMLESS_DIM
 import btm.m.auraplayer.data.DEFAULT_UI_SCALE_PERCENT
+import btm.m.auraplayer.data.NotificationButtonAction
+import btm.m.auraplayer.data.SEAMLESS_DIM_RANGE
+import btm.m.auraplayer.data.SEAMLESS_SPEED_RANGE
 import btm.m.auraplayer.data.UI_SCALE_PERCENT_HUNDREDTHS_RANGE
 import btm.m.auraplayer.data.UiScalePreset
 import btm.m.auraplayer.ui.navigation.NavigationMaterialSettings
@@ -75,11 +80,13 @@ fun AppearanceSettingsPage(
             "alive_material", "alive_material_nav",
             -> 2
             "predictive_back", "back_maximum", "adapt_irregular_covers", "select_language", "ui_scale" -> 3
+            "seamless_animation_enabled", "seamless_backdrop_blur", "seamless_tilt", "seamless_speed", "seamless_dim", "limit_idle_refresh60" -> 4
+            "notification_button_left", "notification_button_right" -> 5
             else -> null
         }
     }
 
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         state = listState,
         contentPadding = padding,
@@ -163,6 +170,152 @@ fun AppearanceSettingsPage(
                 SettingsHighlightItem("ui_scale") { UiScalePreference(model) }
             }
         }
+        item(key = "appearance_seamless") {
+            Group(tr("seamless_animation", "一镜展开动画")) {
+                SeamlessAnimationControls(model)
+            }
+        }
+        item(key = "appearance_notification_buttons") {
+            Group(tr("notification_buttons_title", "媒体通知按钮")) {
+                NotificationButtonPreference(
+                    highlightId = "notification_button_left",
+                    title = tr("notification_button_left", "左侧按钮"),
+                    selected = value.notificationLeftButton,
+                ) { action -> model.updateSettings { it.copy(notificationLeftButton = action) } }
+                NotificationButtonPreference(
+                    highlightId = "notification_button_right",
+                    title = tr("notification_button_right", "右侧按钮"),
+                    selected = value.notificationRightButton,
+                ) { action -> model.updateSettings { it.copy(notificationRightButton = action) } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationButtonPreference(
+    highlightId: String,
+    title: String,
+    selected: NotificationButtonAction,
+    onSelected: (NotificationButtonAction) -> Unit,
+) {
+    val actions = NotificationButtonAction.entries
+    val labels = actions.map { action ->
+        when (action) {
+            NotificationButtonAction.NONE -> tr("notification_action_none", "无")
+            NotificationButtonAction.FAVORITE -> tr("notification_action_favorite", "收藏")
+            NotificationButtonAction.PLAYBACK_MODE -> tr("notification_action_playback_mode", "播放模式")
+            NotificationButtonAction.FLOATING_LYRICS -> tr("notification_action_floating_lyrics", "悬浮歌词")
+            NotificationButtonAction.SLEEP_TIMER -> tr("notification_action_sleep_timer", "定时关闭")
+            NotificationButtonAction.SHARE -> tr("notification_action_share", "分享")
+        }
+    }
+    SettingsHighlightItem(highlightId) {
+        GlassDropdownPreference(
+            title = title,
+            items = labels,
+            selectedIndex = actions.indexOf(selected).coerceAtLeast(0),
+            backdrop = LocalToolbarBackdrop.current,
+        ) { index -> onSelected(actions[index]) }
+    }
+}
+
+@Composable
+private fun SeamlessAnimationControls(model: AuraViewModel) {
+    val settings = model.settings.value
+    SettingsHighlightItem("seamless_animation_enabled") {
+        SeamlessCard(
+            Modifier.fillMaxWidth(),
+            cornerRadius = 22.5.dp,
+            insideMargin = PaddingValues(0.dp),
+        ) {
+            SwitchPreference(
+                title = tr("seamless_animation_enabled", "一镜展开动画"),
+                summary = tr("seamless_animation_enabled_summary", "关闭后页面切换恢复为滑动 + 淡入的经典效果"),
+                checked = settings.seamlessAnimationEnabled,
+                onCheckedChange = { checked ->
+                    model.updateSettings { it.copy(seamlessAnimationEnabled = checked) }
+                },
+            )
+        }
+    }
+    SettingsHighlightItem("seamless_backdrop_blur") {
+        SeamlessCard(
+            Modifier.fillMaxWidth(),
+            cornerRadius = 22.5.dp,
+            insideMargin = PaddingValues(0.dp),
+        ) {
+            SwitchPreference(
+                title = tr("seamless_backdrop_blur", "展开背景模糊"),
+                summary = tr("seamless_backdrop_blur_summary", "一镜展开/收起时对底层页面做渐变模糊；关闭可降低绘制负载"),
+                checked = settings.seamlessBackdropBlur,
+                onCheckedChange = { checked ->
+                    model.updateSettings { it.copy(seamlessBackdropBlur = checked) }
+                },
+            )
+        }
+    }
+    SettingsHighlightItem("limit_idle_refresh60") {
+        SeamlessCard(
+            Modifier.fillMaxWidth(),
+            cornerRadius = 22.5.dp,
+            insideMargin = PaddingValues(0.dp),
+        ) {
+            SwitchPreference(
+                title = tr("limit_idle_refresh60", "静止时限制 60Hz"),
+                summary = tr("limit_idle_refresh60_summary", "仅一镜转场期间使用高刷，转场结束立即释放；开启后其余时间限制为 60Hz 省电，关闭则跟随系统"),
+                checked = settings.limitIdleRefresh60,
+                onCheckedChange = { checked -> model.updateSettings { it.copy(limitIdleRefresh60 = checked) } },
+            )
+        }
+    }
+    SettingsHighlightItem("seamless_tilt") {
+        SeamlessCard(
+            Modifier.fillMaxWidth(),
+            cornerRadius = 22.5.dp,
+            insideMargin = PaddingValues(0.dp),
+        ) {
+            SwitchPreference(
+                title = tr("seamless_tilt", "3D 透视倾斜"),
+                summary = tr("seamless_tilt_summary", "展开/收起时卡片带轻量 3D 倾斜；关闭可进一步降低绘制负载"),
+                checked = settings.seamlessTilt,
+                onCheckedChange = { checked -> model.updateSettings { it.copy(seamlessTilt = checked) } },
+            )
+        }
+    }
+    SettingsHighlightItem("seamless_speed") {
+        var draftSpeed by remember(settings.seamlessSpeed) { mutableFloatStateOf(settings.seamlessSpeed) }
+        EditableSliderPreference(
+            title = tr("seamless_speed", "动画速率"),
+            value = draftSpeed,
+            valueText = String.format(Locale.US, "%.2fx", draftSpeed),
+            valueRange = SEAMLESS_SPEED_RANGE,
+            steps = 0,
+            defaultValue = 1f,
+            onValueChange = { draftSpeed = (it * 20f).roundToInt() / 20f },
+            onValueChangeFinished = {
+                if (draftSpeed != settings.seamlessSpeed) {
+                    model.updateSettings { it.copy(seamlessSpeed = draftSpeed) }
+                }
+            },
+        )
+    }
+    SettingsHighlightItem("seamless_dim") {
+        var draftDim by remember(settings.seamlessDim) { mutableFloatStateOf(settings.seamlessDim) }
+        EditableSliderPreference(
+            title = tr("seamless_dim", "背景压暗"),
+            value = draftDim,
+            valueText = "${(draftDim * 100f).roundToInt()}%",
+            valueRange = SEAMLESS_DIM_RANGE,
+            steps = 0,
+            defaultValue = DEFAULT_SEAMLESS_DIM,
+            onValueChange = { draftDim = (it * 100f).roundToInt() / 100f },
+            onValueChangeFinished = {
+                if (draftDim != settings.seamlessDim) {
+                    model.updateSettings { it.copy(seamlessDim = draftDim) }
+                }
+            },
+        )
     }
 }
 

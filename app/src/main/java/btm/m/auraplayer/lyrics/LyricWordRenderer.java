@@ -47,7 +47,10 @@ final class LyricWordRenderer {
                 float xb = ch + 1 < re ? xs[ch + 1] : lay.getLineRight(r);
                 p.setColor(0xFFFFFFFF);
                 rowAt = xa + (xb - xa) * f;
-                p.setShader(gradient(colors.ink(sungA, e, backing), colors.ink(unsungA, 0f, backing), rowAt, feather,
+                // 羽化渐变从当前进度边界向后展开（边界处刚好是已唱满色），不再越过边界提前
+                // 照亮下一个字：此前以边界为中心两侧各 0.45em，下一个字还没开始唱就已经亮了一半，
+                // 看起来逐字歌词比音频快了将近一个字。
+                p.setShader(gradient(colors.ink(sungA, e, backing), colors.ink(unsungA, 0f, backing), rowAt + feather, feather,
                         gradSlot));
             }
             rowFeather = feather;
@@ -105,7 +108,7 @@ final class LyricWordRenderer {
                             p.setColor(colors.white(rowSungA, g));
                         }
                     } else {
-                        p.setShader(gradient(colors.white(rowSungA, g), colors.ink(rowUnsungA, 0f), rowAt,
+                        p.setShader(gradient(colors.white(rowSungA, g), colors.ink(rowUnsungA, 0f), rowAt + rowFeather,
                                 rowFeather, 2));
                     }
                 }

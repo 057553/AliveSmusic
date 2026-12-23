@@ -33,7 +33,7 @@ data class SongCreditsData(
 internal object SongCreditsParser {
     private val orpheusArtistIdRegex = Regex("""[?&]id=(\d+)""")
     private val plainCreditRegex = Regex(
-        """^(?:\[\d{1,3}:\d{2}(?:\.\d{1,3})?]\s*)*(作词|词|作曲|曲|编曲|编曲人|制作人|音乐制作人|联合制作人|Lyricist|Lyrics|Composer|Arranger|Producer)\s*[:：]\s*(.+)$""",
+        """^(?:(?:\[\d{1,3}:\d{2}(?:\.\d{1,3})?]|\[\d+,\d+]|<[^>]*>)\s*)*(作词人?|词|作曲人?|曲|编曲人?|制作人|音乐制作人|联合制作人|制作|Lyricist|Lyrics|Composer|Arranger|Producer)\s*[:：]\s*(.+)$""",
         RegexOption.IGNORE_CASE,
     )
     private val plainSplitRegex = Regex("""\s*(?:/|,|，|、|&)\s*""")
@@ -176,10 +176,10 @@ internal object SongCreditsParser {
     private fun mapRole(raw: String): SongCreditRole? {
         val key = raw.trim().lowercase()
         return when {
-            key == "作词" || key == "词" || key == "lyricist" || key == "lyrics" -> SongCreditRole.LYRICIST
-            key == "作曲" || key == "曲" || key == "composer" -> SongCreditRole.COMPOSER
+            key == "作词" || key == "作词人" || key == "词" || key == "lyricist" || key == "lyrics" -> SongCreditRole.LYRICIST
+            key == "作曲" || key == "作曲人" || key == "曲" || key == "composer" -> SongCreditRole.COMPOSER
             key == "编曲" || key == "编曲人" || key == "arranger" -> SongCreditRole.ARRANGER
-            key == "制作人" || key == "音乐制作人" || key == "联合制作人" || key == "producer" || key == "co-producer" ->
+            key == "制作人" || key == "音乐制作人" || key == "联合制作人" || key == "制作" || key == "producer" || key == "co-producer" ->
                 SongCreditRole.PRODUCER
             else -> null
         }

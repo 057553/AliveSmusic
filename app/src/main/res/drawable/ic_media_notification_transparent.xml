@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    媒体通知小图标：全透明占位。
+
+    澎湃OS 的通知栏/控制中心媒体控件会把 Notification.smallIcon 原样画在封面右下角当作来源角标，
+    Media3 默认的 media3_icon_circular_play（黑色圆环 + 播放三角）在浅色封面上会形成一个黑标。
+    换成这张全透明图标后角标不再可见；代价是状态栏也不再显示该通知的小图标。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M0,0h24v24h-24z" />
+</vector>

@@ -211,7 +211,7 @@ fun LlmTranslationSettingsPage(model: AuraViewModel, padding: PaddingValues, ope
         it != LlmSourceLanguage.AUTO && it.code == state.targetLanguage.code
     }.takeIf { it >= 0 }?.let(::setOf) ?: emptySet()
 
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),

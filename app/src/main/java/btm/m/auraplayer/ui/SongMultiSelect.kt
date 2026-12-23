@@ -62,6 +62,7 @@ import btm.m.auraplayer.data.CloudPlaylistContent
 import btm.m.auraplayer.data.Song
 import btm.m.auraplayer.data.SongSort
 import btm.m.auraplayer.data.netease
+import btm.m.auraplayer.data.isKugou
 import btm.m.auraplayer.download.MusicDownloads
 import btm.m.auraplayer.playback.CloudQuality
 import btm.m.auraplayer.playback.StreamQuality
@@ -505,8 +506,12 @@ internal fun BatchPlaylistPickerSheet(
     val localSongs = remember(songs) { songs.filter { !it.cloud } }
     val cloudSongs = remember(songs) { songs.filter { it.cloud } }
     val neteaseCloudSongs = remember(cloudSongs) { cloudSongs.filter { it.netease && it.id > 0L } }
+    val kugouCloudSongs = remember(cloudSongs) { cloudSongs.filter { it.isKugou } }
+    val allKugouCloud = cloudSongs.isNotEmpty() && kugouCloudSongs.size == cloudSongs.size
+    val allNeteaseCloud = cloudSongs.isNotEmpty() && neteaseCloudSongs.size == cloudSongs.size
     val isCloudMode = cloudSongs.isNotEmpty() && localSongs.isEmpty()
     val ownedCloudPlaylists = model.cloudPlaylists.filter { it.creatorId == model.account?.userId && it.specialType != 5 }
+    val kugouOwnPlaylists = model.kugouPlaylists.filter { model.isKugouOwnPlaylist(it) && it.specialType != 5 }
 
     val expressive = if (LocalAppUiStyle.current == AppUiStyle.MATERIAL) {
         LocalAuraExpressiveScheme.current?.toPlayerExpressiveColors()
@@ -538,64 +543,115 @@ internal fun BatchPlaylistPickerSheet(
         ) {
             if (isCloudMode) {
                 when {
-                    model.account == null -> {
-                        Text(
-                            tr("login_required", "请先登录网易云音乐"),
-                            Modifier.padding(20.dp),
-                            color = foreground,
-                        )
+                    allKugouCloud -> {
+                        if (!model.kugouLoggedIn) {
+                            Text(
+                                tr("kugou_login_required", "请先登录酷狗概念版"),
+                                Modifier.padding(20.dp),
+                                color = foreground,
+                            )
+                        } else {
+                            kugouOwnPlaylists.forEach { playlist ->
+                                BasicComponent(
+                                    title = playlist.name,
+                                    summary = tr("cloud_playlist", "云端歌单"),
+                                    titleColor = BasicComponentColors(foreground, foreground.copy(alpha = .35f)),
+                                    summaryColor = BasicComponentColors(foreground.copy(alpha = .68f), foreground.copy(alpha = .3f)),
+                                    enabled = !busy,
+                                    startAction = {
+                                        Artwork(
+                                            playlist.artwork,
+                                            Modifier.padding(end = 12.dp).size(44.dp),
+                                            cornerRadius = ListArtworkCornerRadius,
+                                        )
+                                    },
+                                    onClick = {
+                                        busy = true
+                                        failed = false
+                                        model.kugouAddSongsToPlaylist(playlist, kugouCloudSongs) { success ->
+                                            busy = false
+                                            failed = !success
+                                            if (success) {
+                                                Toast.makeText(
+                                                    context,
+                                                    tr("added_to_playlist_count", "已添加到歌单（%d 首）").format(kugouCloudSongs.size),
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                                onCompleted()
+                                                dismiss()
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                            if (kugouOwnPlaylists.isEmpty() && !model.kugouPlaylistBusy) {
+                                Text(
+                                    tr("no_playlists", "暂无可用歌单"),
+                                    Modifier.padding(20.dp),
+                                    color = foreground.copy(alpha = .68f),
+                                )
+                            }
+                        }
                     }
-                    neteaseCloudSongs.isEmpty() -> {
+                    allNeteaseCloud -> {
+                        if (model.account == null) {
+                            Text(
+                                tr("login_required", "请先登录网易云音乐"),
+                                Modifier.padding(20.dp),
+                                color = foreground,
+                            )
+                        } else {
+                            ownedCloudPlaylists.forEach { playlist ->
+                                BasicComponent(
+                                    title = playlist.name,
+                                    summary = tr("cloud_playlist", "云端歌单"),
+                                    titleColor = BasicComponentColors(foreground, foreground.copy(alpha = .35f)),
+                                    summaryColor = BasicComponentColors(foreground.copy(alpha = .68f), foreground.copy(alpha = .3f)),
+                                    enabled = !busy,
+                                    startAction = {
+                                        Artwork(
+                                            playlist.artwork,
+                                            Modifier.padding(end = 12.dp).size(44.dp),
+                                            cornerRadius = ListArtworkCornerRadius,
+                                        )
+                                    },
+                                    onClick = {
+                                        busy = true
+                                        failed = false
+                                        model.addSongsToCloudPlaylist(playlist, neteaseCloudSongs) { success ->
+                                            busy = false
+                                            failed = !success
+                                            if (success) {
+                                                Toast.makeText(
+                                                    context,
+                                                    tr("added_to_playlist_count", "已添加到歌单（%d 首）").format(neteaseCloudSongs.size),
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                                onCompleted()
+                                                dismiss()
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                            if (model.cloudPlaylistsHasMore || model.cloudPlaylistsLoading || model.cloudPlaylistsFailed) {
+                                CloudPagingFooter(model.cloudPlaylistsLoading, model.cloudPlaylistsFailed, model::loadMoreCloudPlaylists)
+                            }
+                            if (ownedCloudPlaylists.isEmpty() && !model.cloudPlaylistsLoading) {
+                                Text(
+                                    tr("no_playlists", "暂无可用歌单"),
+                                    Modifier.padding(20.dp),
+                                    color = foreground.copy(alpha = .68f),
+                                )
+                            }
+                        }
+                    }
+                    else -> {
                         Text(
-                            tr("cloud_playlist_add_unsupported", "当前仅支持将网易云音乐收藏到云端歌单"),
+                            tr("cloud_playlist_add_unsupported", "当前歌曲所属音源暂不支持批量收藏到歌单"),
                             Modifier.padding(20.dp),
                             color = foreground.copy(alpha = .68f),
                         )
-                    }
-                    else -> {
-                        ownedCloudPlaylists.forEach { playlist ->
-                            BasicComponent(
-                                title = playlist.name,
-                                summary = tr("cloud_playlist", "云端歌单"),
-                                titleColor = BasicComponentColors(foreground, foreground.copy(alpha = .35f)),
-                                summaryColor = BasicComponentColors(foreground.copy(alpha = .68f), foreground.copy(alpha = .3f)),
-                                enabled = !busy,
-                                startAction = {
-                                    Artwork(
-                                        playlist.artwork,
-                                        Modifier.padding(end = 12.dp).size(44.dp),
-                                        cornerRadius = ListArtworkCornerRadius,
-                                    )
-                                },
-                                onClick = {
-                                    busy = true
-                                    failed = false
-                                    model.addSongsToCloudPlaylist(playlist, neteaseCloudSongs) { success ->
-                                        busy = false
-                                        failed = !success
-                                        if (success) {
-                                            Toast.makeText(
-                                                context,
-                                                tr("added_to_playlist_count", "已添加到歌单（%d 首）").format(neteaseCloudSongs.size),
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                            onCompleted()
-                                            dismiss()
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                        if (model.cloudPlaylistsHasMore || model.cloudPlaylistsLoading || model.cloudPlaylistsFailed) {
-                            CloudPagingFooter(model.cloudPlaylistsLoading, model.cloudPlaylistsFailed, model::loadMoreCloudPlaylists)
-                        }
-                        if (ownedCloudPlaylists.isEmpty() && !model.cloudPlaylistsLoading) {
-                            Text(
-                                tr("no_playlists", "暂无可用歌单"),
-                                Modifier.padding(20.dp),
-                                color = foreground.copy(alpha = .68f),
-                            )
-                        }
                     }
                 }
             } else {

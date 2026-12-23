@@ -180,9 +180,9 @@ class RearScreenTest {
         assertTrue(cmd.contains("am force-stop"))
         assertTrue(cmd.contains("com.xiaomi.subscreencenter"))
         assertFalse(cmd.contains(RearScreenLauncher.SUBSCREEN_LAUNCHER_COMPONENT))
-        assertTrue(cmd.indexOf("am force-stop") < cmd.indexOf("0x10000000"))
+        assertTrue(cmd.indexOf("am force-stop") < cmd.indexOf("OK_DIRECT_AFTER_RESTART"))
         assertTrue(cmd.contains("--display"))
-        assertTrue(cmd.contains("service call activity_task 50"))
+        assertFalse(cmd.contains("service call activity_task 50"))
         assertTrue(cmd.contains("am display move-stack"))
         assertTrue(cmd.contains("RootTask"))
         assertTrue(cmd.contains("awk"))
@@ -196,11 +196,11 @@ class RearScreenTest {
             targetDisplayId = 1,
             restartSubscreenBeforeCast = false,
         )
-        assertFalse(directCmd.contains("am force-stop"))
+        assertTrue(directCmd.contains("restart_subscreen=0"))
         assertFalse(directCmd.contains(RearScreenLauncher.SUBSCREEN_LAUNCHER_COMPONENT))
         assertTrue(directCmd.contains("0x10000000"))
         assertTrue(directCmd.contains("--display"))
-        assertTrue(directCmd.contains("service call activity_task 50"))
+        assertFalse(directCmd.contains("service call activity_task 50"))
 
         val stackList = """
             RootTask id=42 bounds=[0,0][1200,2670] displayId=0

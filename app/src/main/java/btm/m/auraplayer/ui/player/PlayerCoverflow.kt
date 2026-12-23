@@ -275,6 +275,7 @@ internal fun PlayerQueueCounterBadge(
     expressive: PlayerExpressiveColors?,
     oneUi: PlayerOneUiColors?,
     modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
 ) {
     if (totalCount <= 1) return
     val pillShape = RoundedCornerShape(50)
@@ -293,8 +294,19 @@ internal fun PlayerQueueCounterBadge(
         oneUi != null -> oneUi.text
         else -> if (menuTint.luminance() >= 0.5f) Color(0xFF1A1A1E) else Color.White
     }
+    val badgeClickModifier = if (onClick != null) {
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+    } else {
+        Modifier
+    }
     Box(
-        modifier = modifier,
+        modifier = modifier.then(badgeClickModifier),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(
@@ -811,6 +823,8 @@ internal data class CoverThemeStageParams(
     val onQualityMenuExpanded: (Boolean) -> Unit,
     val onDragActiveChange: (Boolean) -> Unit = {},
     val onCoverLongPress: () -> Unit = {},
+    val onCoverflowExit: () -> Unit = {},
+    val headerBackVisible: Boolean = true,
 )
 
 @Composable
@@ -1116,6 +1130,7 @@ internal fun PlayerCoverflowStage(
     )
     val latestTargetIndex by rememberUpdatedState(targetIndex)
     val latestStageVisible by rememberUpdatedState(params.stageVisible)
+    val latestStageActive by rememberUpdatedState(params.active)
     var syncingExternalTarget by remember { mutableStateOf(false) }
 
     LaunchedEffect(targetIndex, tracks.size) {
@@ -1124,7 +1139,8 @@ internal fun PlayerCoverflowStage(
         if (pagerState.currentPage != clamped || pagerState.settledPage != clamped) {
             syncingExternalTarget = true
             try {
-                if (latestStageVisible && abs(pagerState.currentPage - clamped) <= 3) {
+                // 封面 AOD 下 active=false：直接跳页，不播封面滑动/回弹动效。
+                if (latestStageVisible && latestStageActive && abs(pagerState.currentPage - clamped) <= 3) {
                     pagerState.animateScrollToPage(clamped)
                 } else {
                     pagerState.scrollToPage(clamped)
@@ -1185,9 +1201,13 @@ internal fun PlayerCoverflowStage(
             menuTint = menuTint,
             expressive = expressive,
             oneUi = oneUi,
+            onClick = params.onCoverflowExit,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = leftInset + 72.dp, top = topInset + params.headerTopPadding)
+                .padding(
+                    start = leftInset + if (params.headerBackVisible) 72.dp else 10.dp,
+                    top = topInset + params.headerTopPadding,
+                )
                 .height(CoverThemeHeaderTouchHeight),
         )
 
@@ -1360,6 +1380,7 @@ internal fun PlayerCoverflowStage(
                             modifier = Modifier.fillMaxSize(),
                             radius = cornerRadius,
                             onClick = cardClick,
+                            onLongClick = { params.onCoverLongPress() },
                             animation = if (isActiveTrack) appearance.coverAnimation else CoverAnimation.DEFAULT,
                             animate = isActiveTrack && active,
                             transitionKey = track.key,

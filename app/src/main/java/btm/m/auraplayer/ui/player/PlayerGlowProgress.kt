@@ -3,7 +3,9 @@ package btm.m.auraplayer.ui.player
 
 import android.graphics.BlurMaskFilter
 import android.graphics.LinearGradient
+import android.graphics.RuntimeShader
 import android.graphics.Shader
+import android.os.Build
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -18,11 +20,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -71,6 +73,7 @@ internal fun vibrantCoverGlowColor(palette: CorePalettes, isLightSurface: Boolea
     return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
+@Composable
 internal fun Modifier.playerScrubGesture(
     enabled: Boolean,
     displayedValue: Float,
@@ -78,36 +81,50 @@ internal fun Modifier.playerScrubGesture(
     onDragStateChange: (Boolean) -> Unit,
     onChange: (Float) -> Unit,
     onFinished: () -> Unit,
-): Modifier = semantics {
-    contentDescription = label
-    progressBarRangeInfo = ProgressBarRangeInfo(displayedValue.coerceIn(0f, 1f), 0f..1f)
-    if (enabled) {
-        setProgress { target ->
-            val clamped = target.coerceIn(0f, 1f)
-            onChange(clamped)
-            onFinished()
-            true
+    onCancelled: () -> Unit = onFinished,
+): Modifier {
+    // pointerInput(enabled) 只在 enabled 变化时重启协程，回调必须通过 rememberUpdatedState
+    // 在协程内部读取，否则切歌后仍会调用上一首歌组合时捕获的 finish 闭包。
+    val dragStateChangeState by rememberUpdatedState(onDragStateChange)
+    val changeState by rememberUpdatedState(onChange)
+    val finishState by rememberUpdatedState(onFinished)
+    val cancelState by rememberUpdatedState(onCancelled)
+    return semantics {
+        contentDescription = label
+        progressBarRangeInfo = ProgressBarRangeInfo(displayedValue.coerceIn(0f, 1f), 0f..1f)
+        if (enabled) {
+            setProgress { target ->
+                val clamped = target.coerceIn(0f, 1f)
+                changeState(clamped)
+                finishState()
+                true
+            }
+        } else {
+            disabled()
         }
-    } else {
-        disabled()
-    }
-}.pointerInput(enabled) {
-    if (!enabled) return@pointerInput
-    awaitEachGesture {
-        val down = awaitFirstDown()
-        down.consume()
-        onDragStateChange(true)
-        onChange((down.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f))
-        var pressed = true
-        while (pressed) {
-            val event = awaitPointerEvent()
-            val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
-            pointer.consume()
-            onChange((pointer.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f))
-            pressed = pointer.pressed
+    }.pointerInput(enabled) {
+        if (!enabled) return@pointerInput
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            down.consume()
+            dragStateChangeState(true)
+            var released = false
+            try {
+                changeState((down.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f))
+                var pressed = true
+                while (pressed) {
+                    val event = awaitPointerEvent()
+                    val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                    pointer.consume()
+                    changeState((pointer.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f))
+                    pressed = pointer.pressed
+                    if (!pressed) released = true
+                }
+            } finally {
+                dragStateChangeState(false)
+                if (released) finishState() else cancelState()
+            }
         }
-        onDragStateChange(false)
-        onFinished()
     }
 }
 
@@ -130,10 +147,10 @@ internal fun GlowProgressSlider(
     modifier: Modifier = Modifier,
     onChange: (Float) -> Unit,
     onFinished: () -> Unit,
+    onCancelled: () -> Unit = onFinished,
     enabled: Boolean = true,
+    buffered: Float = 0f,
 ) {
-    val onChangeState by rememberUpdatedState(onChange)
-    val onFinishedState by rememberUpdatedState(onFinished)
     val valueState by rememberUpdatedState(value.coerceIn(0f, 1f))
     val haptics = LocalHapticFeedback.current
     var dragging by remember { mutableStateOf(false) }
@@ -150,47 +167,45 @@ internal fun GlowProgressSlider(
     }
 
     val animateWave = style == GlowProgressStyle.ONE && active && playing && !dragging && enabled
-    LaunchedEffect(style, active, playing, dragging, enabled, waveform) {
+    LaunchedEffect(style, active) {
         if (style != GlowProgressStyle.ONE || !active) {
             smoothedBands.fill(0f)
             hasSpectrum = false
             avgEnergy = 0f
-            return@LaunchedEffect
         }
+    }
+    val wavePulseEnabled = style == GlowProgressStyle.ONE && active && (animateWave || hasSpectrum)
+    var waveFrameAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(wavePulseEnabled) {
+        if (!wavePulseEnabled) waveFrameAt = 0L
+    }
+    PlayerFrameEffect(enabled = wavePulseEnabled, fps = PLAYER_FRAME_30_FPS) { nowMs ->
         val tau = 2f * PI.toFloat()
-        var lastNanos = 0L
-        while (isActive) {
-            var shouldContinue = animateWave
-            withFrameNanos { nanos ->
-                val dt = if (lastNanos != 0L) ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f) else 0f
-                lastNanos = nanos
-                val snapshot = waveform?.snapshot
-                val fresh = animateWave &&
-                    snapshot != null &&
-                    snapshot.spectrum.size == smoothedBands.size &&
-                    (System.nanoTime() - snapshot.updatedNanos) < 280_000_000L
-                hasSpectrum = fresh
-                var sum = 0f
-                var maxBand = 0f
-                for (i in smoothedBands.indices) {
-                    val target = if (fresh) snapshot.spectrum[i] else 0f
-                    val rate = if (target > smoothedBands[i]) 0.30f else 0.12f
-                    smoothedBands[i] += (target - smoothedBands[i]) * rate
-                    if (smoothedBands[i] < 0.001f && target == 0f) smoothedBands[i] = 0f
-                    sum += smoothedBands[i]
-                    if (smoothedBands[i] > maxBand) maxBand = smoothedBands[i]
-                }
-                val mean = sum / smoothedBands.size
-                avgEnergy = mean
-                if (animateWave) {
-                    val flowSpeed = if (fresh) (1.35f + mean * 1.45f) else 1.75f
-                    phasePrimary = (phasePrimary + dt * flowSpeed) % tau
-                    phaseSecondary = (phaseSecondary + dt * flowSpeed * 1.65f) % tau
-                } else {
-                    shouldContinue = maxBand > 0.002f
-                }
-            }
-            if (!shouldContinue) break
+        val last = waveFrameAt
+        waveFrameAt = nowMs
+        val dt = if (last != 0L) ((nowMs - last) / 1000f).coerceIn(0f, 0.05f) else 0f
+        val snapshot = waveform?.snapshot
+        val fresh = animateWave &&
+            snapshot != null &&
+            snapshot.spectrum.size == smoothedBands.size &&
+            (System.nanoTime() - snapshot.updatedNanos) < 280_000_000L
+        var sum = 0f
+        var maxBand = 0f
+        for (i in smoothedBands.indices) {
+            val target = if (fresh) snapshot.spectrum[i] else 0f
+            val rate = if (target > smoothedBands[i]) 0.30f else 0.12f
+            smoothedBands[i] += (target - smoothedBands[i]) * rate
+            if (smoothedBands[i] < 0.001f && target == 0f) smoothedBands[i] = 0f
+            sum += smoothedBands[i]
+            if (smoothedBands[i] > maxBand) maxBand = smoothedBands[i]
+        }
+        val mean = sum / smoothedBands.size
+        avgEnergy = mean
+        hasSpectrum = fresh || maxBand > 0.002f
+        if (animateWave) {
+            val flowSpeed = if (fresh) (1.35f + mean * 1.45f) else 1.75f
+            phasePrimary = (phasePrimary + dt * flowSpeed) % tau
+            phaseSecondary = (phaseSecondary + dt * flowSpeed * 1.65f) % tau
         }
     }
 
@@ -225,20 +240,35 @@ internal fun GlowProgressSlider(
             },
             onChange = { next ->
                 dragFraction = next
-                onChangeState(next)
+                onChange(next)
             },
-            onFinished = onFinishedState,
+            onFinished = onFinished,
+            onCancelled = onCancelled,
         ),
     ) {
         when (style) {
-            GlowProgressStyle.HYPER -> drawHyperGlowProgress(
-                fraction = displayed,
-                dragging = dragging,
-                thicknessPx = hyperThickness.toPx().coerceAtMost(size.height),
-                accentColor = accentColor,
-                trackColor = trackColor,
-                isLightSurface = isLightSurface,
-            )
+            GlowProgressStyle.HYPER -> {
+                drawHyperGlowProgress(
+                    fraction = displayed,
+                    dragging = dragging,
+                    thicknessPx = hyperThickness.toPx().coerceAtMost(size.height),
+                    accentColor = accentColor,
+                    trackColor = trackColor,
+                    isLightSurface = isLightSurface,
+                )
+                // 缓冲段：在未播放的轨道上叠一层淡强调色（画在整段填充之后，只覆盖已缓冲未播放区间）。
+                val bufferedEndX = size.width * buffered.coerceIn(0f, 1f)
+                val playedEndX = size.width * displayed.coerceIn(0f, 1f)
+                if (bufferedEndX > playedEndX + 1f) {
+                    val th = hyperThickness.toPx().coerceAtMost(size.height)
+                    drawRoundRect(
+                        color = accentColor.copy(alpha = if (isLightSurface) .24f else .30f),
+                        topLeft = Offset(playedEndX, size.height / 2f - th / 2f),
+                        size = Size(bufferedEndX - playedEndX, th),
+                        cornerRadius = CornerRadius(th / 2f, th / 2f),
+                    )
+                }
+            }
             GlowProgressStyle.ONE -> drawOneGlowProgress(
                 fraction = displayed,
                 phasePrimary = phasePrimary,
@@ -251,6 +281,7 @@ internal fun GlowProgressSlider(
                 accentColor = accentColor,
                 trackColor = trackColor,
                 isLightSurface = isLightSurface,
+                buffered = buffered,
             )
             GlowProgressStyle.OFF -> Unit
         }
@@ -287,6 +318,117 @@ internal fun HyperGlowDragOverlay(
     }
 }
 
+private const val HYPER_GLOW_AGSL = """
+uniform float2 uResolution;
+uniform float uFraction;
+uniform float uThickness;
+uniform float uDragging;
+uniform float uBlurPx;
+uniform float4 uTrack;
+uniform float4 uAuraStart;
+uniform float4 uAuraEnd;
+uniform float4 uHaloColor;
+uniform float4 uCoreStart;
+uniform float4 uCoreEnd;
+
+float sdRoundRect(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - halfSize + float2(r);
+    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+float4 over(float4 src, float4 dst) {
+    float a = src.a + dst.a * (1.0 - src.a);
+    float3 rgb = (src.rgb * src.a + dst.rgb * dst.a * (1.0 - src.a)) / max(a, 0.0001);
+    return float4(rgb, a);
+}
+
+half4 main(float2 fragCoord) {
+    float2 res = max(uResolution, float2(1.0));
+    float cy = res.y * 0.5;
+    float th = clamp(uThickness, 1.0, res.y);
+    float radius = th * 0.5;
+    float4 outCol = float4(0.0);
+    float dTrack = sdRoundRect(fragCoord - float2(res.x * 0.5, cy), float2(res.x * 0.5, th * 0.5), radius);
+    float trackA = (1.0 - smoothstep(-0.7, 0.7, dTrack)) * uTrack.a;
+    outCol = over(float4(uTrack.rgb, trackA), outCol);
+
+    float rawFill = clamp(res.x * clamp(uFraction, 0.0, 1.0), 0.0, res.x);
+    if (rawFill > 0.5) {
+        float fillW = clamp(rawFill, th, res.x);
+        float headX = clamp(rawFill - th * 0.25, th * 0.5, res.x);
+        float drag = step(0.5, uDragging);
+        float expand = th * mix(0.17, 0.235, drag);
+        float dGlow = sdRoundRect(fragCoord - float2(fillW * 0.5, cy), float2(fillW * 0.5, th * 0.5 + expand), radius + expand);
+        float sigma = max(uBlurPx, 1.0);
+        float glowA = 1.0 - smoothstep(-sigma * 0.75, sigma * 1.85, dGlow);
+        float frac = clamp(fragCoord.x / max(fillW, 1.0), 0.0, 1.0);
+        float3 auraRGB = mix(uAuraStart.rgb, uAuraEnd.rgb, frac);
+        float auraA = mix(uAuraStart.a, uAuraEnd.a, frac);
+        outCol = over(float4(auraRGB, glowA * auraA), outCol);
+
+        float haloRadius = max(th * mix(2.85, 3.38, drag), 1.0);
+        float2 hp = float2((fragCoord.x - headX) / (haloRadius * 1.45), (fragCoord.y - cy) / (haloRadius * 0.616));
+        float hd = length(hp);
+        float haloAlpha = pow(clamp(1.0 - hd, 0.0, 1.0), 1.55) * mix(0.58, 0.72, drag) * uHaloColor.a;
+        outCol = over(float4(uHaloColor.rgb, haloAlpha), outCol);
+
+        float dFill = sdRoundRect(fragCoord - float2(fillW * 0.5, cy), float2(fillW * 0.5, th * 0.5), radius);
+        float fillA = 1.0 - smoothstep(-0.7, 0.7, dFill);
+        float3 coreRGB = mix(uCoreStart.rgb, uCoreEnd.rgb, frac);
+        float coreA = mix(uCoreStart.a, uCoreEnd.a, frac);
+        outCol = over(float4(coreRGB, fillA * coreA), outCol);
+    }
+    return half4(half3(outCol.rgb * outCol.a), half(outCol.a));
+}
+"""
+
+private object HyperGlowShaderRenderer {
+    private val shader = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        runCatching { RuntimeShader(HYPER_GLOW_AGSL) }.getOrNull()
+    } else {
+        null
+    }
+    private val paint = shader?.let { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.DITHER_FLAG).apply { this.shader = it } }
+
+    fun draw(
+        scope: DrawScope,
+        fraction: Float,
+        dragging: Boolean,
+        thicknessPx: Float,
+        blurPx: Float,
+        track: Color,
+        auraStart: Color,
+        auraEnd: Color,
+        halo: Color,
+        coreStart: Color,
+        coreEnd: Color,
+    ): Boolean {
+        val activeShader = shader ?: return false
+        val activePaint = paint ?: return false
+        val w = scope.size.width.coerceAtLeast(1f)
+        val h = scope.size.height.coerceAtLeast(1f)
+        // RuntimeShader 只能在硬件加速 Canvas 上使用；任何 uniform/编译异常都回退旧 Canvas 实现。
+        if (scope.drawContext.canvas.nativeCanvas.isHardwareAccelerated.not()) return false
+        return runCatching {
+            activeShader.setFloatUniform("uResolution", w, h)
+            activeShader.setFloatUniform("uFraction", fraction.coerceIn(0f, 1f))
+            activeShader.setFloatUniform("uThickness", thicknessPx.coerceAtLeast(1f))
+            activeShader.setFloatUniform("uDragging", if (dragging) 1f else 0f)
+            activeShader.setFloatUniform("uBlurPx", blurPx.coerceAtLeast(1f))
+            activeShader.setFloatUniform("uTrack", track.red, track.green, track.blue, track.alpha)
+            activeShader.setFloatUniform("uAuraStart", auraStart.red, auraStart.green, auraStart.blue, auraStart.alpha)
+            activeShader.setFloatUniform("uAuraEnd", auraEnd.red, auraEnd.green, auraEnd.blue, auraEnd.alpha)
+            activeShader.setFloatUniform("uHaloColor", halo.red, halo.green, halo.blue, halo.alpha)
+            activeShader.setFloatUniform("uCoreStart", coreStart.red, coreStart.green, coreStart.blue, coreStart.alpha)
+            activeShader.setFloatUniform("uCoreEnd", coreEnd.red, coreEnd.green, coreEnd.blue, coreEnd.alpha)
+            scope.drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.drawRect(0f, 0f, w, h, activePaint)
+            }
+            true
+        }.getOrDefault(false)
+    }
+}
+
 internal fun DrawScope.drawHyperGlowProgress(    fraction: Float,
     dragging: Boolean,
     thicknessPx: Float,
@@ -316,6 +458,23 @@ internal fun DrawScope.drawHyperGlowProgress(    fraction: Float,
 
     val auraStart = if (isLightSurface) accentColor.copy(alpha = 0.28f) else lerp(Color.White, accentColor, 0.35f).copy(alpha = 0.22f)
     val auraEnd = if (isLightSurface) accentColor.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.72f)
+    val haloColor = if (isLightSurface) accentColor else Color.White
+    val coreStart = if (isLightSurface) lerp(accentColor, Color.White, 0.16f) else lerp(Color.White, accentColor, 0.18f).copy(alpha = 0.86f)
+    val coreEnd = if (isLightSurface) lerp(accentColor, Color.White, 0.62f) else Color.White
+    if (HyperGlowShaderRenderer.draw(
+            scope = this,
+            fraction = fraction,
+            dragging = dragging,
+            thicknessPx = thicknessPx,
+            blurPx = blurPx,
+            track = trackColor,
+            auraStart = auraStart,
+            auraEnd = auraEnd,
+            halo = haloColor,
+            coreStart = coreStart,
+            coreEnd = coreEnd,
+        )
+    ) return
 
     drawIntoCanvas { canvas ->
         val glowPaint = android.graphics.Paint().apply {
@@ -342,7 +501,6 @@ internal fun DrawScope.drawHyperGlowProgress(    fraction: Float,
     val haloRadius = (if (dragging) 22.dp else 18.5.dp).toPx()
     val maxVerticalScale = ((cy - 0.5.dp.toPx()).coerceAtLeast(1f) / haloRadius).coerceIn(0.2f, 1f)
     val haloScaleY = minOf(0.616f, maxVerticalScale)
-    val haloColor = if (isLightSurface) accentColor else Color.White
     withTransform({
         translate(headX, cy)
         scale(1.45f, haloScaleY, pivot = Offset.Zero)
@@ -362,8 +520,6 @@ internal fun DrawScope.drawHyperGlowProgress(    fraction: Float,
         )
     }
 
-    val coreStart = if (isLightSurface) lerp(accentColor, Color.White, 0.16f) else lerp(Color.White, accentColor, 0.18f).copy(alpha = 0.86f)
-    val coreEnd = if (isLightSurface) lerp(accentColor, Color.White, 0.62f) else Color.White
     drawRoundRect(
         brush = Brush.horizontalGradient(
             colors = listOf(coreStart, coreEnd),
@@ -388,6 +544,7 @@ private fun DrawScope.drawOneGlowProgress(
     accentColor: Color,
     trackColor: Color,
     isLightSurface: Boolean,
+    buffered: Float = 0f,
 ) {
     val trackStroke = 4.5.dp.toPx().coerceAtMost(size.height * 0.3f)
     val trackY = (size.height * 0.72f).coerceIn(thumbRadiusPx + 2.dp.toPx(), (size.height - thumbRadiusPx).coerceAtLeast(size.height * 0.5f))
@@ -403,6 +560,17 @@ private fun DrawScope.drawOneGlowProgress(
         strokeWidth = trackStroke,
         cap = StrokeCap.Round,
     )
+    // 缓冲段：未播放轨道上已缓冲到的部分叠一层淡强调色。
+    val bufferedX = minX + (maxX - minX) * buffered.coerceIn(0f, 1f)
+    if (bufferedX > thumbX + 1f) {
+        drawLine(
+            color = accentColor.copy(alpha = 0.30f),
+            start = Offset(thumbX, trackY),
+            end = Offset(bufferedX, trackY),
+            strokeWidth = trackStroke,
+            cap = StrokeCap.Round,
+        )
+    }
 
     // Glowing hill/wave silhouette driven by live post-DSP spectrum above the active track.
     val waveStart = 1.5.dp.toPx()

@@ -53,17 +53,7 @@ class CloudMetadataCache(
     }
 
     private fun readEntryKey(file: File): String? = runCatching {
-        JsonReader(file.bufferedReader()).use { reader ->
-            reader.beginObject()
-            while (reader.hasNext()) {
-                if (reader.nextName() == "key") {
-                    return@runCatching reader.nextString()
-                } else {
-                    reader.skipValue()
-                }
-            }
-            null
-        }
+        JSONObject(file.readText()).optString("key").takeIf { it.isNotBlank() }
     }.getOrNull()
 
     @Synchronized

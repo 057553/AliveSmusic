@@ -137,18 +137,20 @@ class AuraSingCache(private val rootDir: File) {
         }
     }
 
-    private fun trimToBudget() {
+    fun trimToLimit(maxBytes: Long = MAX_CACHE_BYTES) {
         var total = totalCacheBytes()
-        if (total <= MAX_CACHE_BYTES) return
+        if (total <= maxBytes) return
         val oldestFirst = listEntries().sortedBy { it.lastUsedAtMs }
         for (entry in oldestFirst) {
-            if (total <= MAX_CACHE_BYTES) break
+            if (total <= maxBytes) break
             val bytes = entry.totalBytes
             if (deleteEntry(entry.id)) {
                 total = (total - bytes).coerceAtLeast(0L)
             }
         }
     }
+
+    private fun trimToBudget() = trimToLimit(MAX_CACHE_BYTES)
 
     private fun readMeta(id: String): AuraSingCacheEntry? {
         val file = metaFile(id)

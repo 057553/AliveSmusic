@@ -40,4 +40,13 @@ class AuraAdaptiveLayoutTest {
         assertFalse(shouldHideBottomChrome(listOf("settings", "about", "license"), -1))
         assertTrue(shouldHideBottomChrome(listOf("settings", "about", "license"), 2))
     }
+    @Test fun navigationResolvesToThreeModesConsistently() {
+        assertEquals(AuraNavigationMode.BOTTOM_BAR, AuraLayoutInfo(393f, 873f).navigationMode())
+        assertEquals(AuraNavigationMode.BOTTOM_BAR, AuraLayoutInfo(800f, 1000f).navigationMode())
+        assertEquals(AuraNavigationMode.PHONE_LANDSCAPE_RAIL, AuraLayoutInfo(873f, 393f).navigationMode())
+        assertEquals(AuraNavigationMode.PHONE_LANDSCAPE_RAIL, AuraLayoutInfo(873f, 393f).navigationMode(orientationLandscape = true))
+        assertEquals(AuraNavigationMode.TABLET_RAIL, AuraLayoutInfo(1200f, 800f).navigationMode())
+        assertFalse(AuraLayoutInfo(393f, 873f).railNavigation)
+        assertTrue(AuraLayoutInfo(1200f, 800f).railNavigation)
+    }
 }

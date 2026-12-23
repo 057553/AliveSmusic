@@ -257,7 +257,7 @@ fun SoftwareUpdatePage(
         downloadId = context.getSystemService(DownloadManager::class.java)?.enqueue(request)
     }
 
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -462,7 +462,7 @@ fun UpdateLogPage(padding: PaddingValues) {
         note = loaded
         failed = loaded == null
     }
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(12.dp),

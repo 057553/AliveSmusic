@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package btm.m.auraplayer.ui.player
 
+import btm.m.auraplayer.ui.AuraMotion
+
+import btm.m.auraplayer.ui.WheelLazyColumn
+
 import btm.m.auraplayer.ui.AuraMoreHorizontalIcon
 import android.media.AudioManager
 import android.widget.Toast
@@ -57,6 +61,7 @@ import btm.m.auraplayer.audio.usb.UsbExclusiveStatus
 import btm.m.auraplayer.data.AppleMusicMotionCoverManager
 import btm.m.auraplayer.data.isKugou
 import btm.m.auraplayer.data.isQq
+import btm.m.auraplayer.data.kugouArtworkAt
 import btm.m.auraplayer.lyrics.PlayerLyricView
 import btm.m.auraplayer.lyrics.rememberSpatialGyroTilt
 import btm.m.auraplayer.lyrics.scaleSpatialParallaxTilt
@@ -71,6 +76,7 @@ import btm.m.auraplayer.playback.StreamQuality
 import btm.m.auraplayer.playback.NowPlayingConfig
 import btm.m.auraplayer.playback.PlayerTheme
 import btm.m.auraplayer.playback.GlowProgressStyle
+import btm.m.auraplayer.playback.PlayerWeather
 import btm.m.auraplayer.playback.CoverAnimation
 import btm.m.auraplayer.playback.CoverTheme
 import btm.m.auraplayer.ui.*
@@ -90,6 +96,7 @@ import com.kyant.backdrop.highlight.Highlight
 import com.materialkolor.palettes.CorePalettes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -108,10 +115,12 @@ import top.yukonga.miuix.kmp.blur.ProgressiveBlur
 import top.yukonga.miuix.kmp.blur.progressiveTextureBlur
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop as rememberMiuixBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop as miuixLayerBackdrop
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import kotlin.math.*
 
 private const val PlayerPaddingScale = 1.15f
-private const val PlayerChromeRevealStart = .12f
+// 全屏控件从 24% 才开始显现，错开封面/几何形变与控件淡入的峰值；表面玻璃本身仍贯穿全程。
+private const val PlayerChromeRevealStart = .24f
 internal const val PlayerIconScale = .85f
 
 @Immutable
@@ -130,6 +139,12 @@ private fun GraphicsLayerScope.setPlayerLayerBlur(radius: Dp) {
     renderEffect = if (clip) BlurEffect(pixels, pixels, TileMode.Clamp) else null
 }
 
+/** 在图层阶段解析动态形状并读取状态，避免共享封面圆角在展开时停留在初始轮廓。 */
+private fun Modifier.playerDynamicClip(shape: () -> Shape): Modifier = graphicsLayer {
+    this.shape = shape()
+    clip = true
+}
+
 /** Shared geometry for the floating navigation + search envelope and its mini player. */
 internal object PlayerNavigationGeometry {
     val outerInset = 14.dp
@@ -141,15 +156,200 @@ internal object PlayerNavigationGeometry {
     fun bodyWidth(width: Dp) = width - outerInset * 2 - barHeight - searchGap
 }
 
+/**
+ * Dock-driven mini player geometry. Kept as a stable provider so PlayerHost's per-frame dock
+ * progress is read only by the two small layers that actually need it instead of recomposing
+ * the whole FullPlayer tree (metrics, chrome, lyrics, queue overlays) every spring frame.
+ */
+@Stable
+private class PlayerMiniMetrics(
+    private val rootWidth: Dp,
+    private val dockWidth: Dp,
+    private val rootHeight: Dp,
+    private val dockHeight: Dp,
+    private val fixedWidth: Dp?,
+    private val fixedHeight: Dp?,
+    private val dockProgress: () -> Float,
+) {
+    private val dock: Float get() = dockProgress().coerceIn(0f, 1f)
+    val width: Dp get() = fixedWidth ?: rootWidth + (dockWidth - rootWidth) * dock
+    val height: Dp get() = fixedHeight ?: rootHeight + (dockHeight - rootHeight) * dock
+    val controlClearance: Dp get() = 110.dp - 50.dp * dock
+    val scale: Float get() = height / PlayerNavigationGeometry.miniHeight
+    val coverSize: Dp get() = 44.dp * scale
+    val coverX: Dp get() = 12.dp * scale
+    val coverY: Dp get() = (height - coverSize) / 2
+    /**
+     * 迷你态歌名/歌词列起点：始终由封面几何推出（封面右缘 + 10dp 间距），
+     * 不再写死 66dp —— 任何宽度/停靠进度下文字都不会压到封面上。
+     */
+    val textX: Dp get() = coverX + coverSize + 10.dp * scale
+    /** 迷你态歌名/歌词列可用宽度：迷你条实际宽度 − 文字起点 − 右侧按钮区。 */
+    val textWidth: Dp get() = (width - textX - controlClearance).coerceAtLeast(24.dp)
+}
+
 /** 迷你播放器上滑展开的提交阈值：跟手滑过 22% 高度才算展开。 */
 private const val MINI_EXPAND_COMMIT = 0.22f
-/** 拖到这条线就算不松手也直接吸附展开，手感上"过了就是它"。 */
-private const val MINI_EXPAND_AUTO = 0.55f
+
+/**
+ * 玻璃表面贯穿一镜展开全程，只有完全展开（>=0.999）后才交给不透明播放器底色：
+ * 前段 [MORPH_LIVE_GLASS_END]（24%）内使用实时 AGSL/模糊玻璃，随后到 [MORPH_GLASS_MAX_PROGRESS]
+ * 由轻量采样玻璃接续（保留真实背景采样、色洗、高光与边缘光），不会切回纯色表面。
+ */
+private const val MORPH_GLASS_MAX_PROGRESS = 0.999f
+
+/** 横屏普通播放页无操作后降低窗口刷新率的等待时间。 */
+private const val PLAYER_IDLE_REFRESH_DELAY_MS = 10_000L
+
+/** 歌词页无触摸后等待片刻再降到 60Hz，避免甩动尾声被切帧。 */
+private const val PLAYER_LYRICS_IDLE_DELAY_MS = 1_400L
+
+
+private data class PlayerMorphSurfaceGeometry(
+    val width: Dp,
+    val height: Dp,
+    val left: Dp,
+    val top: Dp,
+)
+
+@Composable
+private fun PlayerMorphLiquidGlassBackdrop(
+    progress: State<Float>,
+    backdrop: Backdrop,
+    style: String,
+    geometryFor: (Float) -> PlayerMorphSurfaceGeometry,
+    onBackdrop: (Backdrop) -> Unit,
+) {
+    val e = progress.value
+    val geometry = geometryFor(e)
+    val resolved = NavigationBlurredBackdrop(
+        backdrop,
+        rememberModuleNavigationMaterial(style).blur,
+        geometry.width,
+        geometry.height,
+        Modifier.offset(geometry.left, geometry.top),
+    )
+    SideEffect { onBackdrop(resolved) }
+}
+
+/** 只在该节点内部读取连续 morph 进度，避免整页壳层随逐帧动画重组。 */
+@Composable
+private fun PlayerMorphGlassBackdropSource(
+    progress: State<Float>,
+    backdrop: Backdrop,
+    style: String,
+    geometryFor: (Float) -> PlayerMorphSurfaceGeometry,
+    onBackdrop: (Backdrop) -> Unit,
+) {
+    val mochiAvailable = usesMochiGlass(followAppGlassMaterial = false)
+    val liquidActive by remember(progress, style, mochiAvailable) {
+        derivedStateOf {
+            progress.value < MORPH_LIVE_GLASS_END &&
+                style == NavigationStyle.LIQUID_GLASS.preferenceValue &&
+                mochiAvailable
+        }
+    }
+    if (liquidActive) {
+        PlayerMorphLiquidGlassBackdrop(progress, backdrop, style, geometryFor, onBackdrop)
+    } else {
+        SideEffect { onBackdrop(backdrop) }
+    }
+}
+
+/**
+ * 前段实时玻璃：只在前 24% 的紧凑尺寸内运行 AGSL 折射/模糊，最后 7% 与轻量玻璃交叉淡出。
+ * 与 V3 一样，非交叉窗口不挂 graphicsLayer 透明度层，避免把重型玻璃表面额外做一次离屏合成。
+ */
+@Composable
+private fun PlayerMorphGlassSurface(
+    progress: State<Float>,
+    backdrop: State<Backdrop>,
+    style: String,
+    shapeProvider: () -> Shape,
+    settledBaseColor: Color,
+    navigationBackdrop: MiuixBackdrop?,
+    modifier: Modifier = Modifier,
+) {
+    val e = progress.value.coerceIn(0f, 1f)
+    val fading by remember(progress) {
+        derivedStateOf { progress.value > MORPH_LITE_GLASS_START }
+    }
+    val fadeModifier = if (fading) {
+        Modifier.graphicsLayer {
+            val p = progress.value.coerceIn(0f, 1f)
+            alpha = (1f - ((p - MORPH_LITE_GLASS_START) / (MORPH_LIVE_GLASS_END - MORPH_LITE_GLASS_START))
+                .coerceIn(0f, 1f))
+        }
+    } else Modifier
+    Box(
+        modifier.then(fadeModifier).then(
+            Modifier.miniPlayerMaterial(
+                backdrop = backdrop.value,
+                style = style,
+                shape = shapeProvider(),
+                expansion = e,
+                settledBaseColor = settledBaseColor,
+                navigationBackdrop = navigationBackdrop,
+            ),
+        ),
+    )
+}
+
+/** 尺寸在 layout 阶段读取，迷你控制层高度随 dock 连续变化时不重组父级。 */
+private fun Modifier.playerMiniHeight(height: Density.() -> Dp): Modifier = layout { measurable, constraints ->
+    val target = height().roundToPx().coerceIn(constraints.minHeight, constraints.maxHeight)
+    val placeable = measurable.measure(
+        Constraints(
+            minWidth = constraints.minWidth,
+            maxWidth = constraints.maxWidth,
+            minHeight = target,
+            maxHeight = target,
+        ),
+    )
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
+
+/** 将当前屏幕刷新率注入共享帧驱动，避免 60Hz 屏上按 120fps 调度；离开播放器后恢复不限制。 */
+@Composable
+private fun PlayerFrameRateCapEffect() {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val displayManager = view.context.getSystemService(android.hardware.display.DisplayManager::class.java)
+        fun applyDisplayRate() {
+            val hz = runCatching { view.display?.refreshRate ?: 0f }.getOrDefault(0f)
+            PlayerFrameDriver.updateDisplayRefreshRate(hz)
+        }
+        val listener = object : android.hardware.display.DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = applyDisplayRate()
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (view.display?.displayId == displayId) applyDisplayRate()
+            }
+        }
+        val attachListener = object : android.view.View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: android.view.View) = applyDisplayRate()
+            override fun onViewDetachedFromWindow(v: android.view.View) = Unit
+        }
+        view.addOnAttachStateChangeListener(attachListener)
+        if (view.isAttachedToWindow) applyDisplayRate()
+        runCatching {
+            displayManager?.registerDisplayListener(
+                listener,
+                android.os.Handler(android.os.Looper.getMainLooper()),
+            )
+        }
+        onDispose {
+            runCatching { view.removeOnAttachStateChangeListener(attachListener) }
+            runCatching { displayManager?.unregisterDisplayListener(listener) }
+            PlayerFrameDriver.updateDisplayRefreshRate(0f)
+        }
+    }
+}
 
 @Composable
 internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: Boolean,
                         navigationBackdrop: MiuixBackdrop?,
-                        secondaryProgress: Float = 0f,
+                        secondaryProgress: () -> Float = { 0f },
                         chromeExitProgress: Float = 0f,
                         restoreLyricsRequest: Int = 0,
                         onExpansionProgress: (Float) -> Unit,
@@ -158,12 +358,24 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                         railStartRect: Rect = Rect.Zero,
                         railMorph: Boolean = false,
                         railInset: Dp = 0.dp) {
+    PlayerFrameRateCapEffect()
     val liveSong = model.current
     var retainedSong by remember { mutableStateOf(liveSong) }
     var hostWindowRect by remember { mutableStateOf(Rect.Zero) }
     if (liveSong != null) retainedSong = liveSong
     val song = liveSong ?: retainedSong ?: return
-    val appearance by model.app.nowPlaying.state.collectAsState()
+    val rawAppearance by model.app.nowPlaying.state.collectAsState()
+    // 全局动效预算：流畅材质下统一关闭高成本连续动效（切歌翻面/转场、视差、天气粒子），
+    // 保留静态色彩与布局，避免逐个页面重复判断。
+    val smoothMotionBudget = !btm.m.auraplayer.ui.LocalAdvancedMaterialEnabled.current
+    val appearance = remember(rawAppearance, smoothMotionBudget) {
+        if (!smoothMotionBudget) rawAppearance else rawAppearance.copy(
+            coverAnimation = CoverAnimation.DEFAULT,
+            coverflowParallax = false,
+            tiledParallax = false,
+            weather = PlayerWeather.NONE,
+        )
+    }
     val context = LocalContext.current
     val mixVisual by model.app.auraMix.visual.collectAsState()
     var foreground by remember { mutableStateOf(false) }
@@ -184,11 +396,22 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
     var gesturing by remember { mutableStateOf(false) }
     var playerSwipeGesturing by remember { mutableStateOf(false) }
     var backExiting by remember { mutableStateOf(false) }
+    var playerImmersiveState by remember { mutableStateOf(false) }
+    var playerSimulatedAodState by remember { mutableStateOf(false) }
+    DisposableEffect(open, foreground, playerSimulatedAodState) {
+        model.playerPageVisible = open && foreground
+        model.playerAodPolling = playerSimulatedAodState
+        onDispose {
+            model.playerPageVisible = false
+            model.playerAodPolling = false
+        }
+    }
     var swipeDistance by remember { mutableFloatStateOf(0f) }
     var settlingSwipe by remember { mutableStateOf(false) }
     var lyricMenuOpen by remember { mutableStateOf(false) }
     var actionsOpen by remember { mutableStateOf(false) }
     var playlistPickerOpen by remember { mutableStateOf(false) }
+    var audioOutputOpen by remember { mutableStateOf(false) }
     var actionsBusy by remember { mutableStateOf(false) }
     var shareOpening by remember { mutableStateOf(false) }
     val lyricShareTransition = LocalLyricShareTransition.current
@@ -201,13 +424,29 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
     // 平板上同时挂着两层封面（沉浸层 + 共享层），一次长按会被两层手势各收一次，
     // 直接取反就会出现「按下去先开 Coverflow 又立刻关掉」的空转，所以加一道时间窗去重。
     var coverLongPressAt by remember { mutableLongStateOf(0L) }
+    val railMorphNow by rememberUpdatedState(railMorph)
+    // 退出 Coverflow：平板横屏回到歌词页；手机/竖屏回到普通封面，不默认开歌词或队列。
+    val exitCoverflow: () -> Unit = remember {
+        {
+            coverflowForced = false
+            if (railMorphNow) {
+                lyricsOpen = true
+                queueOpen = false
+            } else {
+                lyricsOpen = false
+                queueOpen = false
+            }
+        }
+    }
     val onCoverLongPress: () -> Unit = remember {
         {
             val now = android.os.SystemClock.uptimeMillis()
             if (now - coverLongPressAt <= 400L) return@remember
             coverLongPressAt = now
-            coverflowForced = !coverflowForced
             if (coverflowForced) {
+                exitCoverflow()
+            } else {
+                coverflowForced = true
                 lyricsOpen = false
                 queueOpen = false
             }
@@ -418,13 +657,13 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
             appearance.landscapeAutoCoverflow,
         )
     }
-    val stageGyroParallaxActive = open && foreground && !compactOpen && !shareActive && (
+    val stageGyroParallaxActive = open && foreground && !compactOpen && !shareActive && !playerSimulatedAodState && (
         (hostActiveCoverTheme == CoverTheme.COVERFLOW && appearance.coverflowParallax) ||
             (hostActiveCoverTheme == CoverTheme.TILED && appearance.tiledParallax)
         )
-    val spatialLyricsActive = appearance.spatialLyrics && open && foreground && lyricsOpen && !queueOpen && !shareActive
+    val spatialLyricsActive = appearance.spatialLyrics && open && foreground && lyricsOpen && !queueOpen && !shareActive && !playerSimulatedAodState
     val spatialCoverActive = spatialCoverEligible && spatialCoverRequested &&
-        spatialCoverState is SpatialCoverResolveState.Ready && open && foreground && !compactOpen && !shareActive
+        spatialCoverState is SpatialCoverResolveState.Ready && open && foreground && !compactOpen && !shareActive && !playerSimulatedAodState
     val spatialActive = spatialLyricsActive || spatialCoverActive || stageGyroParallaxActive
     val spatialTilt = rememberSpatialGyroTilt(enabled = spatialActive)
     val canPrepareBackground = foreground && miniVisible && !open
@@ -442,7 +681,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         val exit = chromeExitProgress * (1f - expansion.value)
         alpha = hostAlpha * (1f - exit)
         translationY = (1f - hostAlpha) * 18.dp.toPx() + exit * chromeExitDistance.toPx()
-        val radius = (exit * 10f).dp.toPx()
+        val radius = (exit * 6f).dp.toPx()
         renderEffect = if (radius > .01f) BlurEffect(radius, radius, TileMode.Clamp) else null
     }) {
         val screenWidth = maxWidth; val screenHeight = maxHeight
@@ -453,37 +692,97 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
         val densityScale = density.density
         val screenWidthPx = with(density) { screenWidth.toPx() }
         val miniThresholdPx = with(density) { 42.dp.toPx() }
-        val dock = secondaryProgress.coerceIn(0f, 1f)
-        val miniHeight = lerp(metrics.miniHeight, metrics.barHeight, dock)
-        val miniWidth = lerp(screenWidth - metrics.outerInset * 2, metrics.bodyWidth(screenWidth), dock)
+        val dockNow: () -> Float = { secondaryProgress().coerceIn(0f, 1f) }
+        fun miniHeightAt(dock: Float) = lerp(metrics.miniHeight, metrics.barHeight, dock)
+        fun miniWidthAt(dock: Float) = lerp(screenWidth - metrics.outerInset * 2, metrics.bodyWidth(screenWidth), dock)
         val railSource = railMorph && railStartRect.width > 0f && hostWindowRect.width > 0f
         val sourceLeft = if (railSource) with(density) { (railStartRect.left - hostWindowRect.left).toDp() } else 0.dp
         val sourceTop = if (railSource) with(density) { (railStartRect.top - hostWindowRect.top).toDp() } else 0.dp
-        val morphMiniWidth = if (railSource) with(density) { railStartRect.width.toDp() } else miniWidth
-        val morphMiniHeight = if (railSource) with(density) { railStartRect.height.toDp() } else miniHeight
+        fun morphMiniWidthAt(dock: Float) = if (railSource) with(density) { railStartRect.width.toDp() } else miniWidthAt(dock)
+        fun morphMiniHeightAt(dock: Float) = if (railSource) with(density) { railStartRect.height.toDp() } else miniHeightAt(dock)
+        val miniMetrics = remember(screenWidth, railSource, railStartRect, secondaryProgress) {
+            PlayerMiniMetrics(
+                rootWidth = screenWidth - metrics.outerInset * 2,
+                dockWidth = metrics.bodyWidth(screenWidth),
+                rootHeight = metrics.miniHeight,
+                dockHeight = metrics.barHeight,
+                fixedWidth = if (railSource) with(density) { railStartRect.width.toDp() } else null,
+                fixedHeight = if (railSource) with(density) { railStartRect.height.toDp() } else null,
+                dockProgress = secondaryProgress,
+            )
+        }
         val settledOpen = open && !gesturing && !settlingSwipe && !playerSwipeGesturing && !backExiting &&
             !expansion.isRunning && miniDrag.axis != MiniPlayerDragAxis.EXPAND
         val rootMiniY = screenHeight - nav - metrics.bottomSpacing - metrics.barHeight - metrics.miniGap - metrics.miniHeight
         val dockMiniY = screenHeight - nav - metrics.bottomSpacing - metrics.barHeight
-        val miniY = lerp(rootMiniY, dockMiniY, dock) - model.settings.value.navigationOffsetDp.dp
-        val swipeRange = with(LocalDensity.current) { miniY.toPx().coerceAtLeast(1f) }
-        val morphProgress = remember(swipeRange) {
+        val navigationOffset = model.settings.value.navigationOffsetDp.dp
+        fun miniYAt(dock: Float) = lerp(rootMiniY, dockMiniY, dock) - navigationOffset
+        fun swipeRangeFor(dock: Float) = with(density) {
+            (miniYAt(dock) - miniHeightAt(dock) / 2).toPx().coerceAtLeast(1f)
+        }
+        fun surfaceGeometryAt(e: Float): PlayerMorphSurfaceGeometry {
+            val dock = dockNow()
+            val miniWidth = miniWidthAt(dock)
+            val miniHeight = miniHeightAt(dock)
+            val miniY = miniYAt(dock)
+            val morphMiniWidth = morphMiniWidthAt(dock)
+            val morphMiniHeight = morphMiniHeightAt(dock)
+            val left = when {
+                // 起点在左栏胶囊，终点铺满屏幕。左右/上下都要跟着 e 一起插值：
+                // 只插值宽高会让整块始终贴着胶囊左上角，长到全屏时再猛地归零，看起来就是“顿一下才全屏”。
+                railSource -> lerp(sourceLeft, 0.dp, e)
+                !railSource -> metrics.outerInset * (1f - e)
+                else -> 0.dp
+            }
+            val top = when {
+                railSource -> lerp(sourceTop, 0.dp, e)
+                !railSource -> miniY * (1f - e)
+                else -> 0.dp
+            }
+            val width = when {
+                railSource -> lerp(morphMiniWidth, screenWidth, e)
+                !railSource -> lerp(miniWidth, screenWidth, e)
+                else -> screenWidth
+            }
+            val height = when {
+                railSource -> lerp(morphMiniHeight, screenHeight, e)
+                !railSource -> lerp(miniHeight, screenHeight, e)
+                else -> screenHeight
+            }
+            return PlayerMorphSurfaceGeometry(width, height, left, top)
+        }
+        val swipeRangeNow: () -> Float = { swipeRangeFor(dockNow()) }
+        val morphProgress = remember(railSource, railStartRect, screenWidth, screenHeight, navigationOffset, densityScale, secondaryProgress) {
             derivedStateOf {
-                val gestureExpansion = if (miniDrag.axis == MiniPlayerDragAxis.EXPAND) miniDrag.progress else expansion.value
-                (gestureExpansion - swipeDistance / swipeRange).coerceIn(0f, 1f)
+                val range = swipeRangeFor(dockNow())
+                val dragProgress = if (miniDrag.axis == MiniPlayerDragAxis.EXPAND) miniDrag.progress else null
+                // 迷你播放器、跟手拖拽与返回下滑共用同一条展开时间轴。
+                playerExpansionProgress(expansion.value, dragProgress, swipeDistance, range)
             }
         }
-        val e = morphProgress.value
-        val backgroundVisible = e > 0f
+        // 只把跨阈值布尔值读进组合期；连续 progress 交给 layout/graphicsLayer/composed 修饰符节点读取。
+        val backgroundVisible by remember(morphProgress) { derivedStateOf { morphProgress.value > 0f } }
+        val miniControlLayerVisible by remember(morphProgress, miniSurfaceVisible) {
+            derivedStateOf { miniSurfaceVisible && morphProgress.value < .34f }
+        }
+        val hideWhenCollapsed by remember(expansion, miniSurfaceVisible) {
+            derivedStateOf { !miniSurfaceVisible && expansion.value <= .05f }
+        }
         val backgroundModifier = remember(morphProgress, shareBgAlpha, shareBgBlur, playerBackdrop, miuixBackdrop) {
             Modifier.fillMaxSize().graphicsLayer { alpha = morphProgress.value * shareBgAlpha }
                 .blur(shareBgBlur).layerBackdrop(playerBackdrop).miuixLayerBackdrop(miuixBackdrop)
         }
         // Publish the actual morph, including drag/predictive back and cancelled gestures.
         // The shell blurs its own page layers so shared artwork/metadata stay sharp.
-        SideEffect { onExpansionProgress(e * (1f - shareProgress)) }
+        val latestExpansionProgress by rememberUpdatedState(onExpansionProgress)
+        LaunchedEffect(morphProgress, shareProgress) {
+            snapshotFlow { morphProgress.value }.collect { value ->
+                latestExpansionProgress(value * (1f - shareProgress))
+            }
+        }
         fun settleSwipe(velocity: Float, cancelled: Boolean) {
-            val releaseExpansion = (expansion.value - swipeDistance / swipeRange).coerceIn(0f, 1f)
+            val releaseRange = swipeRangeNow()
+            val releaseExpansion = playerExpansionProgress(expansion.value, null, swipeDistance, releaseRange)
             val dismiss = !cancelled && PlayerDismissGesture.shouldDismiss(swipeDistance / densityScale,
                 velocity / densityScale, screenHeight.value)
             settlingSwipe = true
@@ -500,62 +799,159 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
             appearance.theme, appearance.materialBackground, coverPalette, effectivePlayerDark,
             activeExpressive, activeOneUi, oklabAmbient?.surface,
         )
-        val settledFullScreen = open && !playerSwipeGesturing && !backExiting && !settlingSwipe &&
-            !expansion.isRunning && miniDrag.axis != MiniPlayerDragAxis.EXPAND && e >= .999f
-        val restingCorner by animateDpAsState(if (settledFullScreen) 0.dp else screenCorner,
+        val settledFullScreenState = remember(morphProgress, open, playerSwipeGesturing, backExiting, settlingSwipe, expansion, miniDrag) {
+            derivedStateOf {
+                open && !playerSwipeGesturing && !backExiting && !settlingSwipe &&
+                    !expansion.isRunning && miniDrag.axis != MiniPlayerDragAxis.EXPAND && morphProgress.value >= .999f
+            }
+        }
+        val settledFullScreen by settledFullScreenState
+        val restingCornerState = animateDpAsState(if (settledFullScreen) 0.dp else screenCorner,
             animationSpec = if (settledFullScreen) tween(180, easing = FastOutSlowInEasing) else snap(),
             label = "playerRestingCorner")
-        val radius = if (settledFullScreen) restingCorner else playerMorphCornerRadius(
-            e,
-            // Rail 模式下起点是左栏那颗竖胶囊，起点圆角取胶囊宽度的一半才能无缝接上。
-            if (railSource) morphMiniWidth / 2 else miniHeight / 2,
-            screenCorner,
+        val morphGlassBackdrop = remember { mutableStateOf(backdrop) }
+        PlayerMorphGlassBackdropSource(
+            progress = morphProgress,
+            backdrop = backdrop,
+            style = style,
+            geometryFor = { e -> surfaceGeometryAt(e) },
+            onBackdrop = { morphGlassBackdrop.value = it },
         )
-        val shape = if (radius <= 0.dp) RectangleShape else RoundedCornerShape(radius)
-        val collapsedLeft = when {
-            // 起点在左栏胶囊，终点铺满屏幕。左右/上下都要跟着 e 一起插值：
-            // 只插值宽高会让整块始终贴着胶囊左上角，长到全屏时再猛地归零，看起来就是“顿一下才全屏”。
-            railSource -> androidx.compose.ui.unit.lerp(sourceLeft, 0.dp, e)
-            !railSource -> metrics.outerInset * (1f - e)
-            else -> 0.dp
+        val materialContainer = MiuixTheme.colorScheme.surfaceContainer
+        val advancedMaterial = LocalAdvancedMaterialEnabled.current
+        val shaderSupported = remember { isRuntimeShaderSupported() }
+        val morphSurfaceOptimized = style == NavigationStyle.SMOOTH.preferenceValue ||
+            style == NavigationStyle.SOFT_GLASS.preferenceValue ||
+            style == NavigationStyle.HYPER_OS.preferenceValue ||
+            style == NavigationStyle.LIQUID_GLASS.preferenceValue
+        val morphGlassTier = glassRenderTier(style, advancedMaterial, shaderSupported)
+        val morphGlassEnabled = when (style) {
+            NavigationStyle.SOFT_GLASS.preferenceValue -> morphGlassTier == GlassRenderTier.REALTIME
+            NavigationStyle.HYPER_OS.preferenceValue -> morphGlassTier == GlassRenderTier.REALTIME && navigationBackdrop != null
+            NavigationStyle.LIQUID_GLASS.preferenceValue -> morphGlassTier == GlassRenderTier.REALTIME
+            else -> false
         }
-        val collapsedTop = when {
-            railSource -> androidx.compose.ui.unit.lerp(sourceTop, 0.dp, e)
-            !railSource -> miniY * (1f - e)
-            else -> 0.dp
-        }
-        val surfacePosition = Modifier.offset(collapsedLeft, collapsedTop)
-        val surfaceWidth = when {
-            railSource -> lerp(morphMiniWidth, screenWidth, e)
-            !railSource -> lerp(miniWidth, screenWidth, e)
-            else -> screenWidth
-        }
-        val surfaceHeight = when {
-            railSource -> lerp(morphMiniHeight, screenHeight, e)
-            !railSource -> lerp(miniHeight, screenHeight, e)
-            else -> screenHeight
-        }
-        val glassBackdrop = if (e < .24f && style == NavigationStyle.LIQUID_GLASS.preferenceValue &&
-            usesMochiGlass(followAppGlassMaterial = false)
+        val morphLiteGlassAvailable = morphSurfaceOptimized && morphGlassTier != GlassRenderTier.NONE &&
+            style != NavigationStyle.SMOOTH.preferenceValue
+        val morphLiteGlassStart = if (morphGlassEnabled) MORPH_LITE_GLASS_START else MORPH_LITE_GLASS_FALLBACK_START
+        val morphLiveGlassPhase by remember(
+            morphProgress, morphGlassEnabled, shareActive, miniSurfaceVisible, railSource,
         ) {
-            NavigationBlurredBackdrop(
-                backdrop, rememberModuleNavigationMaterial(style).blur, surfaceWidth, surfaceHeight, surfacePosition,
+            derivedStateOf {
+                if (!morphGlassEnabled) return@derivedStateOf false
+                val e = morphProgress.value
+                val railMorphing = railSource && e > .001f
+                val transparentPhase = !miniSurfaceVisible && !railMorphing && e < .34f
+                e < MORPH_LIVE_GLASS_END && !transparentPhase && !(shareActive && e > .995f)
+            }
+        }
+        val morphLiteGlassPhase by remember(
+            morphProgress, morphLiteGlassAvailable, morphLiteGlassStart, shareActive, miniSurfaceVisible, railSource,
+        ) {
+            derivedStateOf {
+                if (!morphLiteGlassAvailable) return@derivedStateOf false
+                val e = morphProgress.value
+                val railMorphing = railSource && e > .001f
+                val transparentPhase = !miniSurfaceVisible && !railMorphing && e < .34f
+                e >= morphLiteGlassStart && e < MORPH_GLASS_MAX_PROGRESS &&
+                    !transparentPhase && !(shareActive && e > .995f)
+            }
+        }
+        fun surfaceCornerRadius(e: Float): Dp = if (settledFullScreenState.value) {
+            restingCornerState.value
+        } else {
+            val dock = dockNow()
+            playerMorphCornerRadius(
+                e,
+                if (railSource) morphMiniWidthAt(dock) / 2 else miniHeightAt(dock) / 2,
+                screenCorner,
             )
-        } else backdrop
-        // Rail 模式收起时不画自己的迷你面（那一份由左栏胶囊承担）；一旦开始展开就立刻接管玻璃，
-        // 否则左栏胶囊淡出后下面是一块没有材质的透明矩形。
-        val railMorphing = railSource && e > .001f
-        Box(surfacePosition.size(surfaceWidth, surfaceHeight)
-            .then(when {
-                shareActive && e > .995f -> Modifier
-                settledFullScreen -> Modifier.background(playerBaseColor, shape)
-                !miniSurfaceVisible && !railMorphing && e < .34f -> Modifier.background(Color.Transparent)
-                else -> Modifier.miniPlayerMaterial(
-                    glassBackdrop, style, shape, e, playerBaseColor, navigationBackdrop = navigationBackdrop,
+        }
+        val morphShapeProvider: () -> Shape = {
+            val radius = surfaceCornerRadius(morphProgress.value)
+            if (radius <= 0.dp) RectangleShape else RoundedCornerShape(radius)
+        }
+        val surfaceModifier = if (morphSurfaceOptimized) {
+            Modifier
+                .offset {
+                    val geometry = surfaceGeometryAt(morphProgress.value)
+                    IntOffset(geometry.left.roundToPx(), geometry.top.roundToPx())
+                }
+                .layout { measurable, constraints ->
+                    val geometry = surfaceGeometryAt(morphProgress.value)
+                    val targetWidth = geometry.width.roundToPx().coerceAtLeast(1)
+                    val targetHeight = geometry.height.roundToPx().coerceAtLeast(1)
+                    val placeable = measurable.measure(Constraints.fixed(targetWidth, targetHeight))
+                    layout(targetWidth, targetHeight) { placeable.place(0, 0) }
+                }
+                .graphicsLayer {
+                    // 外层图层不裁切：玻璃表面自带的投影需要画到胶囊边界之外。
+                    // 内容裁切下沉到内层 Box，避免把迷你播放器的阴影一起裁掉。
+                    shape = morphShapeProvider()
+                    clip = false
+                }
+                .drawBehind {
+                    val e = morphProgress.value.coerceIn(0f, 1f)
+                    val skipSurface = shareActive && e > .995f
+                    val railMorphing = railSource && e > .001f
+                    val transparentPhase = !miniSurfaceVisible && !railMorphing && e < .34f
+                    if (!skipSurface && !transparentPhase) {
+                        val liteGlassActive = morphLiteGlassAvailable && e >= morphLiteGlassStart &&
+                            e < MORPH_GLASS_MAX_PROGRESS && !transparentPhase && !skipSurface
+                        val color = when {
+                            settledFullScreenState.value -> playerBaseColor
+                            liteGlassActive -> Color.Transparent
+                            !morphGlassEnabled || e >= MORPH_GLASS_MAX_PROGRESS -> {
+                                val base = lerp(materialContainer, playerBaseColor, e)
+                                if (style == NavigationStyle.SMOOTH.preferenceValue) base.copy(alpha = .88f) else base
+                            }
+                            else -> Color.Transparent
+                        }
+                        if (color.alpha > 0f) {
+                            val radius = surfaceCornerRadius(e)
+                            if (radius <= 0.dp) {
+                                drawRect(color)
+                            } else {
+                                drawRoundRect(color = color, cornerRadius = CornerRadius(radius.toPx()))
+                            }
+                        }
+                    }
+                }
+        } else {
+            Modifier.composed {
+                val currentE = morphProgress.value
+                val dock = dockNow()
+                val miniHeight = miniHeightAt(dock)
+                val morphMiniWidth = morphMiniWidthAt(dock)
+                val geometry = surfaceGeometryAt(currentE)
+                val radius = if (settledFullScreen) restingCornerState.value else playerMorphCornerRadius(
+                    currentE,
+                    // Rail 模式下起点是左栏那颗竖胶囊，起点圆角取胶囊宽度的一半才能无缝接上。
+                    if (railSource) morphMiniWidth / 2 else miniHeight / 2,
+                    screenCorner,
                 )
-            })
-            .clip(shape)
-            .playerMiniDragGesture(enabled = miniSurfaceVisible && !open && !settlingSwipe && !shareOpening && e < .34f,
+                val shape = if (radius <= 0.dp) RectangleShape else RoundedCornerShape(radius)
+                val surfaceGlass = morphGlassBackdrop.value
+                // Rail 模式收起时不画自己的迷你面（那一份由左栏胶囊承担）；一旦开始展开就立刻接管玻璃，
+                // 否则左栏胶囊淡出后下面是一块没有材质的透明矩形。
+                val railMorphing = railSource && currentE > .001f
+                Modifier
+                    .offset(geometry.left, geometry.top)
+                    .size(geometry.width, geometry.height)
+                    .then(when {
+                        shareActive && currentE > .995f -> Modifier
+                        settledFullScreen -> Modifier.background(playerBaseColor, shape)
+                        !miniSurfaceVisible && !railMorphing && currentE < .34f -> Modifier.background(Color.Transparent)
+                        else -> Modifier.miniPlayerMaterial(
+                            surfaceGlass, style, shape, currentE, playerBaseColor, navigationBackdrop = navigationBackdrop,
+                        )
+                    })
+                    .clip(shape)
+            }
+        }
+        Box(
+            surfaceModifier
+            .playerMiniDragGesture(enabled = miniSurfaceVisible && !open && !settlingSwipe && !shareOpening,
                 allowTrackSwipe = appearance.swipeTracks,
                 onStart = { axis ->
                     miniDrag.begin(axis, expansion.value)
@@ -563,24 +959,8 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                 },
                 onDelta = { delta ->
                     if (!settlingSwipe) {
-                        miniDrag.update(delta, swipeRange, screenWidthPx)
-                        // 拖过 55% 高度不再等松手，直接吸附展开；否则继续跟手。
-                        if (miniDrag.axis == MiniPlayerDragAxis.EXPAND && miniDrag.progress >= MINI_EXPAND_AUTO) {
-                            val progress = miniDrag.progress
-                            settlingSwipe = true
-                            scope.launch {
-                                try {
-                                    expansion.snapTo(progress)
-                                    miniDrag.reset()
-                                    onOpenChange(true)
-                                    expansion.animateTo(1f, spring(.86f, 440f))
-                                } finally {
-                                    miniDrag.reset()
-                                    settlingSwipe = false
-                                    gesturing = false
-                                }
-                            }
-                        }
+                        // 直接跟手拖到全屏：不设 55% 中途吸附，也不会在 34% 高度被截断回弹。
+                        miniDrag.update(delta, swipeRangeNow(), screenWidthPx)
                     }
                 },
                 onEnd = { released ->
@@ -595,7 +975,10 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                                 miniDrag.reset()
                                 // 跟手拖动要过阈值才展开：滑过约 1/5 高度就吸附到播放器，
                                 // 不到阈值松手回弹成迷你条，避免轻轻一蹭就全屏。
-                                val commit = released && releaseProgress >= MINI_EXPAND_COMMIT
+                                // 默认松手后过 22% 就展开；如果手势被外部中断但已经拖过一半，
+                                // 也按展开处理，避免用户明明拖到一半却突然缩回去。
+                                val commit = releaseProgress >= MINI_EXPAND_COMMIT &&
+                                    (released || releaseProgress >= 0.5f)
                                 if (commit) onOpenChange(true)
                                 // 没过阈值就回弹为迷你条；过了才吸附到全屏，形成"有阻尼的吸附"手感。
                                 expansion.animateTo(if (commit || open) 1f else 0f, spring(.86f, 440f))
@@ -632,16 +1015,50 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                         }
                     }
                 })) {
+            if (morphSurfaceOptimized && morphLiveGlassPhase) {
+                PlayerMorphGlassSurface(
+                    progress = morphProgress,
+                    backdrop = morphGlassBackdrop,
+                    style = style,
+                    shapeProvider = morphShapeProvider,
+                    settledBaseColor = playerBaseColor,
+                    navigationBackdrop = navigationBackdrop,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
+            if (morphSurfaceOptimized && morphLiteGlassPhase) {
+                Box(
+                    Modifier.matchParentSize().morphLiteGlassSurface(
+                        progress = morphProgress,
+                        backdrop = backdrop,
+                        shapeProvider = morphShapeProvider,
+                        settledBaseColor = playerBaseColor,
+                        style = style,
+                        startProgress = morphLiteGlassStart,
+                    ),
+                )
+            }
             // Full content keeps its final measurement during the morph; only the container changes.
+            // 裁切放在内层：外层留给玻璃表面投影，避免迷你播放器阴影被全屏播放器内容层裁掉。
             Box(
                 Modifier
-                    .wrapContentSize(Alignment.TopStart, unbounded = true)
-                    .requiredSize(screenWidth, screenHeight)
-                    .padding(start = if (railSource) railInset else 0.dp)
+                    .matchParentSize()
+                    .graphicsLayer {
+                        shape = morphShapeProvider()
+                        clip = true
+                    }
             ) {
-                Box(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier
+                        .wrapContentSize(Alignment.TopStart, unbounded = true)
+                        .requiredSize(screenWidth, screenHeight)
+                        .padding(start = if (railSource) railInset else 0.dp)
+                ) {
+                    Box(Modifier.fillMaxSize()) {
                     PlayerThemeBackground(song.artwork, coverPalette, appearance, lyricProgress.value.coerceIn(0f, 1f),
-                        animate = open && foreground && !gesturing && !shareActive,
+                        animate = open && foreground && !gesturing && !shareActive &&
+                            !(playerImmersiveState && appearance.immersiveLowPower) && !playerSimulatedAodState,
+                        playing = model.playing,
                         queueBlend = queueBlend.value.coerceIn(0f, 1f),
                         spatialTilt = if (appearance.spatialLyrics && lyricProgress.value > 0f) {
                             scaleSpatialParallaxTilt(spatialTilt.value, appearance.spatialLyricsSensitivity) * lyricProgress.value.coerceIn(0f, 1f)
@@ -656,13 +1073,19 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                         isDark = effectivePlayerDark,
                         useOklab = colorStyle.isOklab,
                         oklabPaletteIndex = colorStyle.palette,
-                        seed = coverSeed)
+                        seed = coverSeed,
+                        lowPower = (playerImmersiveState && appearance.immersiveLowPower) || playerSimulatedAodState,
+                        blackout = playerSimulatedAodState)
                     Box(Modifier.fillMaxSize()) {
                     CompositionLocalProvider(LocalPlayerSurfaceStyle provides surfaceStyle) {
                     FullPlayer(model, lyricProgress.value, expansion = morphProgress, miniColor = miniColor, miniSwipe = miniSwipeOffset.value + miniDrag.horizontalOffset,
                         coverflowForced = coverflowForced, onCoverLongPress = onCoverLongPress,
-                        miniWidth = morphMiniWidth, miniHeight = morphMiniHeight,
-                        miniControlClearance = 110.dp - 50.dp * dock,
+                        onCoverflowExit = exitCoverflow, headerBackVisible = railSource,
+                        onImmersiveStateChanged = { immersed, aod ->
+                            playerImmersiveState = immersed
+                            playerSimulatedAodState = aod
+                        },
+                        miniMetrics = miniMetrics,
                         appearance = appearance, active = open && foreground && !shareActive, controlsUnobscured = !actionsBusy && !lyricMenuOpen && !shareActive,
                         spatialTilt = spatialTilt,
                         mixVisual = mixVisual,
@@ -670,7 +1093,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                         onExpand = { onOpenChange(true) }, onClose = { onOpenChange(false) },
                         swipeEnabled = open && !settlingSwipe && !lyricMenuOpen && !actionsBusy && !shareOpening,
                         onSwipeStart = { gesturing = true; playerSwipeGesturing = true; scope.launch { expansion.stop() } },
-                        onSwipeDelta = { swipeDistance = (swipeDistance + it).coerceIn(0f, swipeRange) },
+                        onSwipeDelta = { swipeDistance = (swipeDistance + it).coerceIn(0f, swipeRangeNow()) },
                         onSwipeRelease = { settleSwipe(it, false) }, onSwipeCancel = { settleSwipe(0f, true) },
                         onLyrics = onLyricsToggle, queueOpen = queueOpen,
                         lyricsOpen = lyricsOpen, queueBlend = queueBlend.value, backdrop = playerBackdrop, menuTint = resolvedMenuTint,
@@ -685,7 +1108,7 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                         motionVideoPath = amMotionPath,
                         motionVideoAllowed = foreground && !shareActive,
                         prepareStage = prepareBackground && foreground && miniVisible,
-                        hideWhenCollapsed = !miniSurfaceVisible && expansion.value <= .05f,
+                        hideWhenCollapsed = hideWhenCollapsed,
                         onQueue = onQueueToggle,
                         openSharePage = { index, rowBounds, viewportBounds ->
                             if (!shareOpening) {
@@ -738,51 +1161,68 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
                     }
                 }
             }
-            val miniAlpha = (1f - e / .34f).coerceIn(0f, 1f)
-            if (miniSurfaceVisible && miniAlpha > 0f) {
+            }
+            if (miniControlLayerVisible) {
                 Box(Modifier.matchParentSize()
                     .clickable(enabled = !open && !shareOpening, interactionSource = remember { MutableInteractionSource() }, indication = null,
                         onClick = { onOpenChange(true) }))
             }
-            if (miniSurfaceVisible && miniAlpha > 0f) Box(Modifier.fillMaxWidth().height(miniHeight)
+            if (miniControlLayerVisible) Box(Modifier.fillMaxWidth().playerMiniHeight { miniHeightAt(dockNow()) }
                 .graphicsLayer {
                     val progress = morphProgress.value
+                    // Fade the compact controls out without creating a per-frame BlurEffect on
+                    // the control layer; the mini-player glass surface itself is untouched.
                     alpha = (1f - progress / .34f).coerceIn(0f, 1f)
-                    setPlayerLayerBlur((progress * 24f).dp)
                 }
                 .padding(end = 10.dp)) {
                 // Share the page morph's progress so interrupted/predictive back reverses both
                 // the play button's movement and the next button's disappearance in place.
-                Box(Modifier.align(Alignment.CenterEnd).offset(x = (-50.dp) * (1f - dock))) {
+                Box(Modifier.align(Alignment.CenterEnd).graphicsLayer {
+                    translationX = (-50.dp * (1f - dockNow())).toPx()
+                }) {
                     PlayerButton(if (model.playbackRequested) R.drawable.ic_player_pause else R.drawable.ic_player_play,
                         if (model.playbackRequested) tr("pause", "暂停") else tr("play", "播放"), miniColor,
                         38.dp * .8f * .92f, 40.dp, model::togglePlayback)
                 }
-                if (dock < .999f) Box(Modifier.align(Alignment.CenterEnd).graphicsLayer {
+                Box(Modifier.align(Alignment.CenterEnd).graphicsLayer {
+                    val dock = dockNow()
                     alpha = 1f - dock
                     scaleX = 1f - dock
                     scaleY = 1f - dock
-                // dock 为 0 时也套 blur 会生成一个独立图层，按压光晕被裁成方块；
-                // 只在真正需要模糊时才加。
-                }.then(if (dock > .001f) Modifier.blur((dock * 12f).dp) else Modifier)) {
+                    // dock 为 0 时也套 blur 会生成一个独立图层，按压光晕被裁成方块；
+                    // 只在真正需要模糊时才加。
+                    val blurPx = (dock * 8f).dp.toPx()
+                    clip = blurPx > .01f
+                    renderEffect = if (clip) BlurEffect(blurPx, blurPx, TileMode.Clamp) else null
+                }) {
                     PlayerButton(R.drawable.ic_player_next, tr("next_track", "下一首"), miniColor,
                         38.dp * .8f * .92f, 40.dp, model::next)
                 }
             }
             // 平板/横屏：展开后左栏导航已隐藏，播放器铺满全屏，左上角补一颗返回键。
+            // 歌词沉浸模式（含模拟 AOD）时一起淡出，触摸唤醒后恢复。
             if (railSource) {
-                val backAlpha = ((e - .62f) / .22f).coerceIn(0f, 1f)
-                if (backAlpha > 0f) {
+                val railBackPresent by remember(morphProgress, railSource) {
+                    derivedStateOf { morphProgress.value > .62f }
+                }
+                val immersiveBackFade by animateFloatAsState(
+                    if (playerImmersiveState || playerSimulatedAodState) 0f else 1f,
+                    tween(260, easing = FastOutSlowInEasing),
+                    label = "immersiveBackFade",
+                )
+                if (railBackPresent && immersiveBackFade > 0.001f) {
                     Box(
                         Modifier
                             .align(Alignment.TopStart)
                             .statusBarsPadding()
                             .padding(start = 10.dp, top = 6.dp)
                             .size(42.dp)
-                            .graphicsLayer { alpha = backAlpha }
+                            .graphicsLayer {
+                                alpha = ((morphProgress.value - .62f) / .22f).coerceIn(0f, 1f) * immersiveBackFade
+                            }
                             .clip(CircleShape)
                             .background(surfaceStyle.activeInk.copy(alpha = .12f))
-                            .clickable { back() },
+                            .clickable(enabled = immersiveBackFade > .5f) { back() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -813,27 +1253,46 @@ internal fun PlayerHost(model: AuraViewModel, backdrop: Backdrop, miniVisible: B
             LocalAuraOneUiPalette provides oneSheetPalette,
         ) {
             PlayerActionsSheet(model, actionsOpen, playerBackdrop, lyricSizeInMoreSheet = appearance.lyricSizeInMoreSheet,
+                singAndTranslationInMoreSheet = appearance.singAndTranslationInMoreSheet,
                 onAddToPlaylist = { actionsOpen = false; playlistPickerOpen = true },
+                onAudioOutput = { actionsOpen = false; audioOutputOpen = true },
                 dismiss = { actionsOpen = false }, openPage = openPage, closePlayer = { onOpenChange(false) },
                 onBusy = { actionsBusy = it }, expressive = activeExpressive)
             if (playlistPickerOpen) model.current?.let { song ->
                 SongPlaylistPicker(model, song, show = true, backdrop = playerBackdrop,
                     dismiss = { playlistPickerOpen = false }, onDismissFinished = { playlistPickerOpen = false })
             }
+            if (audioOutputOpen) AudioOutputSheet(show = true, backdrop = playerBackdrop, dismiss = { audioOutputOpen = false })
         }
     } else {
         CompositionLocalProvider(LocalDialogBackdrop provides playerBackdrop) {
             PlayerActionsSheet(model, actionsOpen, playerBackdrop, lyricSizeInMoreSheet = appearance.lyricSizeInMoreSheet,
+                singAndTranslationInMoreSheet = appearance.singAndTranslationInMoreSheet,
                 onAddToPlaylist = { actionsOpen = false; playlistPickerOpen = true },
+                onAudioOutput = { actionsOpen = false; audioOutputOpen = true },
                 dismiss = { actionsOpen = false }, openPage = openPage, closePlayer = { onOpenChange(false) },
                 onBusy = { actionsBusy = it }, expressive = activeExpressive)
             if (playlistPickerOpen) model.current?.let { song ->
                 SongPlaylistPicker(model, song, show = true, backdrop = playerBackdrop,
                     dismiss = { playlistPickerOpen = false }, onDismissFinished = { playlistPickerOpen = false })
             }
+            if (audioOutputOpen) AudioOutputSheet(show = true, backdrop = playerBackdrop, dismiss = { audioOutputOpen = false })
         }
     }
 }
+
+private const val PLAYER_AOD_BURN_IN_INTERVAL_MS = 60_000L
+/** AOD 防烧屏像素位移序列（8 个方位循环，单位 dp，最大 6dp）。 */
+private val PLAYER_AOD_BURN_IN_SHIFTS = arrayOf(
+    DpOffset(0.dp, 0.dp),
+    DpOffset(5.dp, -3.dp),
+    DpOffset(-4.dp, 4.dp),
+    DpOffset(3.dp, 6.dp),
+    DpOffset(-6.dp, -3.dp),
+    DpOffset(2.dp, -6.dp),
+    DpOffset(-4.dp, 3.dp),
+    DpOffset(6.dp, 2.dp),
+)
 
 @Composable
 private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<Float>,
@@ -841,8 +1300,8 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                        spatialTilt: State<Offset>,
                        mixVisual: btm.m.auraplayer.auramix.AuraMixVisualTransition?,
                        shareTransition: LyricShareTransitionState? = null,
-                       miniColor: Color, miniSwipe: Float, miniWidth: Dp, miniHeight: Dp,
-                       miniControlClearance: Dp, onExpand: () -> Unit,
+                       miniColor: Color, miniSwipe: Float, miniMetrics: PlayerMiniMetrics,
+                       onExpand: () -> Unit,
                        swipeEnabled: Boolean, onSwipeStart: () -> Unit, onSwipeDelta: (Float) -> Unit,
                        onSwipeRelease: (Float) -> Unit, onSwipeCancel: () -> Unit,
                        onClose: () -> Unit, onLyrics: () -> Unit, queueOpen: Boolean,
@@ -861,9 +1320,15 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                        oneUi: PlayerOneUiColors? = null,
                        coverflowForced: Boolean = false,
                        onCoverLongPress: () -> Unit = {},
-                       hideWhenCollapsed: Boolean = false) {
+                       onCoverflowExit: () -> Unit = {},
+                       headerBackVisible: Boolean = false,
+                       hideWhenCollapsed: Boolean = false,
+                       onImmersiveStateChanged: (Boolean, Boolean) -> Unit = { _, _ -> }) {
     val song = model.current ?: return
-    if (hideWhenCollapsed && expansion.value <= .05f) {
+    val hideCollapsed by remember(hideWhenCollapsed, expansion) {
+        derivedStateOf { hideWhenCollapsed && expansion.value <= .05f }
+    }
+    if (hideCollapsed) {
         Box(Modifier.fillMaxSize())
         return
     }
@@ -879,6 +1344,7 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
     val collapsed by remember(expansion) { derivedStateOf { expansion.value == 0f } }
     val chromeVisible by remember(expansion) { derivedStateOf { expansion.value > PlayerChromeRevealStart } }
     val stageVisible by remember(expansion) { derivedStateOf { expansion.value > .05f } }
+    val expansionSettled by remember(expansion) { derivedStateOf { expansion.value >= .999f } }
     val safeDrawing = WindowInsets.safeDrawing.asPaddingValues()
     val status = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -888,11 +1354,21 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
     val effectiveBottomInset = maxOf(nav, safeDrawing.calculateBottomPadding())
     val headerBottom = with(density) { (effectiveStatus + 48.dp * PlayerPaddingScale + 84.dp).toPx() }
     var lastInteraction by remember { mutableLongStateOf(android.os.SystemClock.uptimeMillis()) }
+    var lastTouchEventAt by remember { mutableLongStateOf(android.os.SystemClock.uptimeMillis()) }
     var touching by remember { mutableStateOf(false) }
     var touchPoint by remember { mutableStateOf(Offset.Zero) }
     var immersive by remember { mutableStateOf(false) }
     var qualityMenuOpen by remember { mutableStateOf(false) }
     val immersionEligible = active && lyricsOpen && !queueOpen && appearance.immersiveLyrics && controlsUnobscured && !qualityMenuOpen && p > .999f
+    LaunchedEffect(touching) {
+        // 系统音量条/悬浮窗拦截抬手事件时，pressed 可能永远停在 true；超过 1.2s 没有任何指针事件则自动释放。
+        while (touching) {
+            delay(1000L)
+            if (android.os.SystemClock.uptimeMillis() - lastTouchEventAt > 1200L) {
+                touching = false
+            }
+        }
+    }
     LaunchedEffect(immersionEligible, appearance.immersiveSeconds, lastInteraction, touching) {
         immersive = false
         if (immersionEligible && !touching) {
@@ -902,26 +1378,190 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
             immersive = true
         }
     }
-    LaunchedEffect(lyricsOpen, active) { lastInteraction = if (lyricsOpen && active) 0L else android.os.SystemClock.uptimeMillis() }
-    val controlsVisibility by animateFloatAsState(if (immersive) 0f else 1f, tween(280, easing = FastOutSlowInEasing), label = "immersiveControls")
+    // 展开/收起播放器、切到封面/列表时重置静置计时；歌词页保留“进入后等待沉浸”的语义。
+    LaunchedEffect(active, collapsed, expansionSettled, lyricsOpen, queueOpen) {
+        val now = android.os.SystemClock.uptimeMillis()
+        lastInteraction = if (lyricsOpen && !queueOpen && active) 0L else now
+    }
+    // 模拟 AOD 覆盖歌词、封面、列表三种页面：歌词页沿用沉浸后 15s，封面/列表页静置 15s；
+    // 任何有效触摸都会更新 lastInteraction/touching 并立即退出。
+    var simulatedAod by remember { mutableStateOf(false) }
+    val lyricsMode = lyricsOpen && !queueOpen
+    // 封面模式（既不在歌词页也不在列表页）：AOD 下保留操作按钮与顶部操作栏，只压暗画面。
+    val coverMode = !lyricsOpen && !queueOpen
+    val controlsVisibility by animateFloatAsState(
+        if (immersive || (simulatedAod && !coverMode)) 0f else 1f,
+        tween(280, easing = FastOutSlowInEasing),
+        label = "immersiveControls",
+    )
+    LaunchedEffect(
+        active,
+        expansionSettled,
+        lyricsOpen,
+        queueOpen,
+        appearance.simulatedAod,
+        appearance.immersiveLyrics,
+        immersive,
+        lastInteraction,
+        touching,
+        controlsUnobscured,
+        qualityMenuOpen,
+        p >= .999f,
+    ) {
+        simulatedAod = false
+        if (!active || !appearance.simulatedAod || !expansionSettled || touching ||
+            !controlsUnobscured || qualityMenuOpen
+        ) return@LaunchedEffect
+        val now = android.os.SystemClock.uptimeMillis()
+        val waitMs = if (lyricsMode) {
+            if (p < .999f) return@LaunchedEffect
+            if (appearance.immersiveLyrics) {
+                if (!immersive) return@LaunchedEffect
+                15_000L
+            } else {
+                val idle = if (lastInteraction == 0L) 0L else (now - lastInteraction).coerceAtLeast(0L)
+                (15_000L - idle).coerceAtLeast(0L)
+            }
+        } else {
+            val idle = if (lastInteraction == 0L) 0L else (now - lastInteraction).coerceAtLeast(0L)
+            (15_000L - idle).coerceAtLeast(0L)
+        }
+        if (waitMs > 0L) delay(waitMs)
+        if (appearance.simulatedAod && active && !touching && controlsUnobscured && !qualityMenuOpen &&
+            (!lyricsMode || !appearance.immersiveLyrics || immersive)
+        ) {
+            simulatedAod = true
+        }
+    }
+    LaunchedEffect(immersive, simulatedAod) {
+        onImmersiveStateChanged(immersive, simulatedAod)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onImmersiveStateChanged(false, false) }
+    }
+    val aodProgress by animateFloatAsState(
+        if (simulatedAod) 1f else 0f,
+        tween(450, easing = FastOutSlowInEasing),
+        label = "simulatedAodProgress",
+    )
+    // AOD 防烧屏：进入模拟 AOD 后每 60 秒按 8 个方位循环平移 AOD 前景（最大 6dp），
+    // 黑底保持不动，避免封面、歌词与按钮长时间停在同一像素上。退出 AOD 立即归零。
+    val aodBurnInShift by produceState(DpOffset.Zero, simulatedAod) {
+        if (!simulatedAod) {
+            value = DpOffset.Zero
+            return@produceState
+        }
+        val startMs = android.os.SystemClock.elapsedRealtime()
+        while (true) {
+            val elapsed = android.os.SystemClock.elapsedRealtime() - startMs
+            val index = ((elapsed / PLAYER_AOD_BURN_IN_INTERVAL_MS).toInt()) % PLAYER_AOD_BURN_IN_SHIFTS.size
+            value = PLAYER_AOD_BURN_IN_SHIFTS[index]
+            delay(PLAYER_AOD_BURN_IN_INTERVAL_MS - elapsed % PLAYER_AOD_BURN_IN_INTERVAL_MS)
+        }
+    }
+    val lowPowerLyrics = (immersive && appearance.immersiveLowPower) || simulatedAod
+    // 沉浸低功耗与模拟 AOD 在进入前的当前亮度基础上调暗 50%，并钳制不超过当前亮度，
+    // 避免系统处于低亮度时反而被提亮；只改窗口亮度，不改系统设置。
+    PlayerImmersiveDimEffect(
+        dimFactor = when {
+            simulatedAod -> PlayerImmersiveDimController.DIM_FACTOR
+            immersive && appearance.immersiveLowPower -> PlayerImmersiveDimController.DIM_FACTOR
+            else -> null
+        },
+    )
     val shareActive = shareTransition?.active == true
     val shareP = if (shareActive) shareTransition.progress.coerceIn(0f, 1f) else 0f
     val shareChromeAlpha = if (shareActive) 1f - lyricShareSmoothStep(0f, .82f, shareP) else 1f
     val shareChromeBlur = if (shareActive) (shareP * 24f).dp else 0.dp
     BoxWithConstraints(Modifier.fillMaxSize()
-        .pointerInput(Unit) {
+        .pointerInput(simulatedAod, coverMode) {
             awaitPointerEventScope {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
-                    touching = event.changes.any { it.pressed }
-                    event.changes.firstOrNull { it.pressed }?.let { touchPoint = it.position }
-                    lastInteraction = android.os.SystemClock.uptimeMillis()
+                    val pressed = event.changes.any { it.pressed }
+                    val now = android.os.SystemClock.uptimeMillis()
+                    // 仅按下/拖动/抬起/滚轮算有效交互；平板手写笔、触控板的悬停 Move
+                    // 会持续产生事件，若也算交互会让歌词沉浸永远等不到计时结束。
+                    val scrolled = event.changes.any { it.scrollDelta != Offset.Zero }
+                    val meaningful = pressed ||
+                        event.type == PointerEventType.Press ||
+                        event.type == PointerEventType.Release ||
+                        scrolled
+                    if (meaningful) {
+                        event.changes.firstOrNull { it.pressed }?.let { touchPoint = it.position }
+                        lastInteraction = now
+                        lastTouchEventAt = now
+                    }
+                    // 歌词/列表 AOD 下控件全部隐藏：第一次触摸只负责唤醒，避免误触隐藏按钮。
+                    // 封面 AOD 保留了操作按钮，不拦截触摸，按钮可直接点击并同时唤醒。
+                    if (simulatedAod && meaningful && !coverMode) {
+                        event.changes.forEach { it.consume() }
+                    }
+                    touching = pressed
                 }
             }
         }
         .playerDismissGesture(swipeEnabled, p > .5f, headerBottom, onSwipeStart, onSwipeDelta, onSwipeRelease, onSwipeCancel)
         .clickable(indication = null, interactionSource = remember { MutableInteractionSource() },
             enabled = collapsed, onClick = onExpand)) {
+        var landscapeIdle by remember { mutableStateOf(false) }
+        LaunchedEffect(
+            active,
+            expansionSettled,
+            lyricsOpen,
+            queueOpen,
+            shareActive,
+            controlsUnobscured,
+            qualityMenuOpen,
+            lastInteraction,
+            touching,
+            maxWidth,
+            maxHeight,
+        ) {
+            landscapeIdle = false
+            val landscape = maxWidth > maxHeight
+            if (!landscape || !active || !expansionSettled || touching ||
+                shareActive || !controlsUnobscured || qualityMenuOpen
+            ) {
+                return@LaunchedEffect
+            }
+            // 横屏普通播放页不立即锁帧；连续 10s 无触摸/拖动后再进入低刷新率。
+            delay(PLAYER_IDLE_REFRESH_DELAY_MS)
+            landscapeIdle = true
+        }
+        var lyricsIdle by remember { mutableStateOf(false) }
+        LaunchedEffect(
+            active, lyricsOpen, queueOpen, p >= .999f, expansionSettled, touching,
+            controlsUnobscured, qualityMenuOpen, shareActive,
+        ) {
+            lyricsIdle = false
+            if (active && lyricsOpen && !queueOpen && p >= .999f && expansionSettled &&
+                !touching && controlsUnobscured && !qualityMenuOpen && !shareActive
+            ) {
+                // 歌词页静置一小段时间后再降到 60Hz，给翻页/甩动留出完整高刷尾段。
+                delay(PLAYER_LYRICS_IDLE_DELAY_MS)
+                lyricsIdle = true
+            }
+        }
+        val lyricsLowRefresh = lyricsIdle && lyricsOpen && !queueOpen && p >= .999f &&
+            expansionSettled && !touching && controlsUnobscured && !qualityMenuOpen
+        val lowRefreshRate = active && expansionSettled && !shareActive && !touching &&
+            controlsUnobscured && !qualityMenuOpen &&
+            (immersive || lyricsLowRefresh || landscapeIdle)
+        val simulatedAodActive = simulatedAod && active && expansionSettled && !shareActive
+        val refreshScene = when {
+            simulatedAodActive -> PlayerRefreshScene.SIMULATED_AOD
+            // 沉浸歌词低功耗档：30Hz；关闭低功耗开关后恢复完整动效，并按设置的 120/90/60/40Hz 档位限制。
+            lowRefreshRate && immersive && appearance.immersiveLowPower -> PlayerRefreshScene.IMMERSIVE_LOW_POWER
+            lowRefreshRate && immersive -> PlayerRefreshScene.IMMERSIVE
+            lowRefreshRate && lyricsLowRefresh -> PlayerRefreshScene.LYRICS_IDLE
+            lowRefreshRate -> PlayerRefreshScene.LANDSCAPE_IDLE
+            else -> PlayerRefreshScene.ACTIVE
+        }
+        PlayerRefreshRateEffect(
+            targetFps = playerRefreshTargetForScene(refreshScene, appearance.immersiveRefreshRateHz.toFloat()),
+        )
+
         val m = rememberFullPlayerMetrics(
             w = maxWidth,
             h = maxHeight,
@@ -935,15 +1575,12 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
             effectiveStatus = effectiveStatus,
             effectiveRightInset = effectiveRightInset,
             effectiveBottomInset = effectiveBottomInset,
-            miniWidth = miniWidth,
-            miniHeight = miniHeight,
             miniSwipe = miniSwipe,
-            miniControlClearance = miniControlClearance,
             queueCount = model.queue.size,
             queueBlend = queueBlend,
             motionVideoPath = motionVideoPath,
-            spatialTilt = if (spatialCoverRequested) spatialTilt.value else Offset.Zero,
-            spatialCoverRequested = spatialCoverRequested,
+            spatialTilt = { spatialTilt.value },
+            spatialCoverRequested = spatialCoverRequested && !(simulatedAod && coverMode),
             spatialCoverState = spatialCoverState,
             mixVisual = mixVisual,
             shareTransition = shareTransition,
@@ -966,6 +1603,21 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
             tiledChromeVis.animateTo(target, tween(180))
         }
 
+        // 模拟 AOD 纯黑底：盖住外层的主题/模糊背景，位于封面与歌词之下。
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = aodProgress }
+                .background(Color.Black),
+        )
+
+        // AOD 防烧屏位移容器：只移动前景（封面、歌词、控件、元数据），纯黑底保持满屏不动。
+        // 只在模拟 AOD 下挂 graphicsLayer，普通播放页不额外生成图层。
+        Box(Modifier.fillMaxSize().then(if (simulatedAod) Modifier.graphicsLayer {
+            translationX = aodBurnInShift.x.toPx()
+            translationY = aodBurnInShift.y.toPx()
+        } else Modifier)) {
+        CompositionLocalProvider(LocalStaticAod provides (simulatedAod && coverMode)) {
         if (m.glassCardRect != null && chromeVisible) {
             FullPlayerGlassCardLayer(
                 m = m,
@@ -981,23 +1633,28 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
             )
         }
 
-        FullPlayerArtworkLayer(
-            m = m,
-            song = song,
-            onCoverLongPress = onCoverLongPress,
-            appearance = appearance,
-            coverPalette = coverPalette,
-            expressive = expressive,
-            oneUi = oneUi,
-            active = active,
-            mixVisual = mixVisual,
-            spatialCoverState = spatialCoverState,
-            motionVideoPath = motionVideoPath,
-            motionVideoAllowed = motionVideoAllowed,
-            model = model,
-        )
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - 0.24f * aodProgress }) {
+            FullPlayerArtworkLayer(
+                m = m,
+                miniMetrics = miniMetrics,
+                song = song,
+                onCoverLongPress = onCoverLongPress,
+                appearance = appearance,
+                coverPalette = coverPalette,
+                expressive = expressive,
+                oneUi = oneUi,
+                active = active,
+                mixVisual = mixVisual,
+                spatialCoverState = spatialCoverState,
+                motionVideoPath = motionVideoPath,
+                motionVideoAllowed = motionVideoAllowed && !lowPowerLyrics,
+                model = model,
+                lowPower = lowPowerLyrics,
+            )
+        }
 
         if (m.coverflowActive && (stageVisible || prepareStage)) {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - 0.24f * aodProgress }) {
             FullPlayerCoverThemeStageLayer(
                 m = m,
                 model = model,
@@ -1013,8 +1670,8 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                 spatialCoverState = spatialCoverState,
                 spatialTilt = spatialTilt,
                 motionVideoPath = motionVideoPath,
-                motionVideoAllowed = motionVideoAllowed,
-                active = active,
+                motionVideoAllowed = motionVideoAllowed && !lowPowerLyrics,
+                active = active && !simulatedAod,
                 stageVisible = stageVisible,
                 lyricsOpen = lyricsOpen,
                 queueOpen = queueOpen,
@@ -1023,7 +1680,10 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                 onQualityMenuExpanded = onQualityMenuExpandedCb,
                 onDragActiveChange = onDragActiveChangeCb,
                 onCoverLongPress = onCoverLongPress,
+                onCoverflowExit = onCoverflowExit,
+                headerBackVisible = headerBackVisible,
             )
+            }
         }
 
         if (chromeVisible) {
@@ -1041,10 +1701,13 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
                 queueOpen = queueOpen,
                 queueBlend = queueBlend,
                 immersive = immersive,
+                simulatedAod = simulatedAod,
+                aodProgress = aodProgress,
+                lowPowerLyrics = lowPowerLyrics,
                 isMultiWindow = isMultiWindow,
                 tiledChromeAlpha = tiledChromeVis.value,
                 textHeight = textHeight,
-                spatialTilt = if (appearance.spatialLyrics && p > 0f) spatialTilt.value else Offset.Zero,
+                spatialTilt = { if (appearance.spatialLyrics) spatialTilt.value else Offset.Zero },
                 shareTransition = shareTransition,
                 onClose = onClose,
                 onLyrics = onLyrics,
@@ -1054,28 +1717,37 @@ private fun FullPlayer(model: AuraViewModel, progress: Float, expansion: State<F
             )
         }
 
-        FullPlayerMetadataAndActionsLayer(
-            m = m,
-            model = model,
-            song = song,
-            appearance = appearance,
-            expressive = expressive,
-            oneUi = oneUi,
-            miuixBackdrop = miuixBackdrop,
-            menuTint = menuTint,
-            miniColor = miniColor,
-            mixVisual = mixVisual,
-            spatialCoverRequested = spatialCoverRequested,
-            spatialCoverState = spatialCoverState,
-            tiledChromeAlpha = tiledChromeVis.value,
-            tiledWallDragging = tiledWallDragging,
-            textHeight = textHeight,
-            onTextHeightChange = { textHeight = it },
-            queueBlend = queueBlend,
-            onToggleSpatialCover = onToggleSpatialCover,
-            onMore = onMore,
-            onLyricMenuExpanded = onLyricMenuExpanded,
-        )
+        // 封面模式 AOD 保留顶部返回/更多与标题操作栏（压暗到与封面一致的 76% 亮度）；
+        // 歌词/列表模式 AOD 仍隐藏元数据层。
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            alpha = if (simulatedAod && coverMode) 1f - 0.24f * aodProgress else 1f - aodProgress
+        }) {
+            FullPlayerMetadataAndActionsLayer(
+                m = m,
+                miniMetrics = miniMetrics,
+                model = model,
+                song = song,
+                appearance = appearance,
+                expressive = expressive,
+                oneUi = oneUi,
+                miuixBackdrop = miuixBackdrop,
+                menuTint = menuTint,
+                miniColor = miniColor,
+                mixVisual = mixVisual,
+                spatialCoverRequested = spatialCoverRequested,
+                spatialCoverState = spatialCoverState,
+                tiledChromeAlpha = tiledChromeVis.value,
+                tiledWallDragging = tiledWallDragging,
+                textHeight = textHeight,
+                onTextHeightChange = { textHeight = it },
+                queueBlend = queueBlend,
+                onToggleSpatialCover = onToggleSpatialCover,
+                onMore = onMore,
+                onLyricMenuExpanded = onLyricMenuExpanded,
+            )
+        }
+        }
+        }
     }
 }
 
@@ -1127,13 +1799,6 @@ private class FullPlayerMetrics(
     val fullCoverSize: Dp,
     val targetCoverX: Dp,
     val targetCoverY: Dp,
-    val miniScale: Float,
-    val miniCoverSize: Dp,
-    val miniCoverX: Dp,
-    val miniCoverY: Dp,
-    val miniWidth: Dp,
-    val miniHeight: Dp,
-    val miniControlClearance: Dp,
     val miniShift: Float,
     val miniAlpha: Float,
     val baseCoverRadius: Dp,
@@ -1144,7 +1809,8 @@ private class FullPlayerMetrics(
     val coverThemeHeaderTopPad: Dp,
     val coverThemeHeaderTop: Dp,
     private val spatialCoverRequested: Boolean,
-    private val requestedSpatialTilt: Offset,
+    private val requestedSpatialTilt: () -> Offset,
+    private val spatialCoverSensitivity: Float,
     private val spatialCoverReady: Boolean,
     val effLyricsProgress: Float,
     private val mixActive: Boolean,
@@ -1166,7 +1832,11 @@ private class FullPlayerMetrics(
     val stageHeroContentAlpha: Float get() = if (coverflowActive) smoothstep01(.68f, .90f, coverflowReveal) else 1f
     val coverflowSharedVis: Float get() = if (coverflowActive) 1f - smoothstep01(.76f, .97f, coverflowReveal) else 1f
     val spatialCoverRendering: Boolean get() = spatialCoverAllowed && spatialCoverRequested && p < .99f && e > .25f
-    val spatialCoverTilt: Offset get() = if (spatialCoverRendering) requestedSpatialTilt else Offset.Zero
+    val spatialCoverTilt: Offset get() = if (spatialCoverRendering) {
+        scaleSpatialParallaxTilt(requestedSpatialTilt(), spatialCoverSensitivity)
+    } else {
+        Offset.Zero
+    }
     val motionOverlayAlpha: Float get() = computeMotionCoverOverlayAlpha(
         expansion = e,
         lyricsProgress = effLyricsProgress,
@@ -1192,14 +1862,11 @@ private fun rememberFullPlayerMetrics(
     effectiveStatus: Dp,
     effectiveRightInset: Dp,
     effectiveBottomInset: Dp,
-    miniWidth: Dp,
-    miniHeight: Dp,
     miniSwipe: Float,
-    miniControlClearance: Dp,
     queueCount: Int,
     queueBlend: Float,
     motionVideoPath: String?,
-    spatialTilt: Offset,
+    spatialTilt: () -> Offset,
     spatialCoverRequested: Boolean,
     spatialCoverState: SpatialCoverResolveState,
     mixVisual: btm.m.auraplayer.auramix.AuraMixVisualTransition?,
@@ -1222,7 +1889,7 @@ private fun rememberFullPlayerMetrics(
     } else {
         resolveActiveCoverTheme(appearance.coverTheme, landscape, appearance.landscapeAutoCoverflow)
     }
-    val coverflowActive = activeCoverTheme != CoverTheme.SQUARE
+    val coverflowActive = activeCoverTheme == CoverTheme.COVERFLOW || activeCoverTheme == CoverTheme.TILED
     val squareCardFullscreen = fullscreen && !coverflowActive
     val usesStageDock = coverflowActive && landscape
     val compactWindow = isCompactPlayerWindow(w, h, isMultiWindow)
@@ -1276,7 +1943,7 @@ private fun rememberFullPlayerMetrics(
     }
     val coverInset = playerCoverInset(w, coverSize, normalMargin)
     val coverX = normalMargin + coverInset
-    val immersiveCover = shouldUseImmersiveCover(
+    val immersiveCover = activeCoverTheme == CoverTheme.SQUARE && shouldUseImmersiveCover(
         immersiveCoverSetting = appearance.immersiveCover,
         appleMusicAnimatedCoverEnabled = appearance.appleMusicAnimatedCover,
         appleMusicAnimatedCoverAvailable = !motionVideoPath.isNullOrBlank(),
@@ -1380,10 +2047,6 @@ private fun rememberFullPlayerMetrics(
     } else {
         stageCoverHeroY + (smallY - stageCoverHeroY) * p
     }
-    val miniScale = miniHeight / PlayerNavigationGeometry.miniHeight
-    val miniCoverSize = 44.dp * miniScale
-    val miniCoverX = 12.dp * miniScale
-    val miniCoverY = (miniHeight - miniCoverSize) / 2
     val miniShift = miniSwipe / density.density
     val miniAlpha = (1f - abs(miniSwipe) / fullWidthPx.coerceAtLeast(1f) * .35f).coerceIn(.55f, 1f)
     val baseCoverRadius = when {
@@ -1400,10 +2063,10 @@ private fun rememberFullPlayerMetrics(
     val cubeGap = CoverThemeSpatialCubeGap
     val coverThemeHeaderTopPad = coverThemeHeaderTopPadding(landscape || compactWindow)
     val coverThemeHeaderTop = effectiveStatus + coverThemeHeaderTopPad
-    val requestedSpatialTilt = if (spatialCoverAllowed && spatialCoverRequested && p < .99f) {
-        scaleSpatialParallaxTilt(spatialTilt, appearance.spatialCoverSensitivity)
+    val requestedSpatialTilt: () -> Offset = if (spatialCoverAllowed && spatialCoverRequested && p < .99f) {
+        spatialTilt
     } else {
-        Offset.Zero
+        { Offset.Zero }
     }
     val effLyricsProgress = if (landscapeGeom != null) showSmallLandscapeCover else p
     val shareActive = shareTransition?.active == true
@@ -1466,13 +2129,6 @@ private fun rememberFullPlayerMetrics(
         fullCoverSize = fullCoverSize,
         targetCoverX = targetCoverX,
         targetCoverY = targetCoverY,
-        miniScale = miniScale,
-        miniCoverSize = miniCoverSize,
-        miniCoverX = miniCoverX,
-        miniCoverY = miniCoverY,
-        miniWidth = miniWidth,
-        miniHeight = miniHeight,
-        miniControlClearance = miniControlClearance,
         miniShift = miniShift,
         miniAlpha = miniAlpha,
         baseCoverRadius = baseCoverRadius,
@@ -1484,6 +2140,7 @@ private fun rememberFullPlayerMetrics(
         coverThemeHeaderTop = coverThemeHeaderTop,
         spatialCoverRequested = spatialCoverRequested,
         requestedSpatialTilt = requestedSpatialTilt,
+        spatialCoverSensitivity = appearance.spatialCoverSensitivity,
         spatialCoverReady = spatialCoverState is SpatialCoverResolveState.Ready,
         effLyricsProgress = effLyricsProgress,
         mixActive = mixVisual != null,
@@ -1577,6 +2234,7 @@ private fun FullPlayerGlassCardLayer(
 @Composable
 private fun FullPlayerArtworkLayer(
     m: FullPlayerMetrics,
+    miniMetrics: PlayerMiniMetrics,
     song: btm.m.auraplayer.data.Song,
     onCoverLongPress: () -> Unit = {},
     appearance: NowPlayingConfig,
@@ -1589,12 +2247,32 @@ private fun FullPlayerArtworkLayer(
     motionVideoPath: String?,
     motionVideoAllowed: Boolean,
     model: AuraViewModel,
+    lowPower: Boolean = false,
 ) {
     val immGeom = m.immGeom
+    val miniScale = miniMetrics.scale
+    val miniCoverSize = miniMetrics.coverSize
+    val miniCoverX = miniMetrics.coverX
+    val miniCoverY = miniMetrics.coverY
+    val aodStatic = LocalStaticAod.current
     val pausedScale by animateFloatAsState(
-        if (model.playbackRequested) 1f else 0.92f,
-        tween(220, easing = FastOutSlowInEasing), label = "coverPauseScale",
+        if (aodStatic || model.playbackRequested) 1f else 0.92f,
+        if (aodStatic) snap() else tween(220, easing = FastOutSlowInEasing), label = "coverPauseScale",
     )
+    // 切歌淡入/回弹只保留一份状态，横竖屏/沉浸分支切换时封面动效不会重新起跳。
+    val miniArtFade = remember { Animatable(1f) }
+    val miniArtScale = remember { Animatable(1f) }
+    LaunchedEffect(song.key, aodStatic) {
+        if (!aodStatic && m.e < .45f) {
+            miniArtFade.snapTo(.30f)
+            miniArtScale.snapTo(.86f)
+            launch { miniArtScale.animateTo(1f, spring(dampingRatio = .78f, stiffness = 520f)) }
+            miniArtFade.animateTo(1f, tween(280, easing = FastOutSlowInEasing))
+        } else if (aodStatic) {
+            miniArtFade.snapTo(1f)
+            miniArtScale.snapTo(1f)
+        }
+    }
     if (immGeom != null) {
         val topLeftDisplayCorner = rememberBottomScreenCornerRadius(0.dp, android.view.RoundedCorner.POSITION_TOP_LEFT)
         val topRightDisplayCorner = rememberBottomScreenCornerRadius(0.dp, android.view.RoundedCorner.POSITION_TOP_RIGHT)
@@ -1614,11 +2292,11 @@ private fun FullPlayerArtworkLayer(
         val immTargetH = lerp(immGeom.coverHeight, m.small, m.effLyricsProgress)
         val immTargetX = lerp(immGeom.coverX, immCompactX, m.effLyricsProgress)
         val immTargetY = lerp(immGeom.coverY, immCompactY, m.effLyricsProgress)
-        val immCurW = lerp(m.miniCoverSize, immTargetW, m.e)
-        val immCurH = lerp(m.miniCoverSize, immTargetH, m.e)
-        val immCurX = lerp(m.miniCoverX, immTargetX, m.e)
-        val immCurY = lerp(m.miniCoverY, immTargetY, m.e)
-        val miniCorner = 13.dp * m.miniScale
+        val immCurW = lerp(miniCoverSize, immTargetW, m.e)
+        val immCurH = lerp(miniCoverSize, immTargetH, m.e)
+        val immCurX = lerp(miniCoverX, immTargetX, m.e)
+        val immCurY = lerp(miniCoverY, immTargetY, m.e)
+        val miniCorner = 13.dp * miniScale
         val immCurTopStartRadius = lerp(
             miniCorner,
             lerp(if (landscapeGeom != null) landscapeLeftTopCorner else portraitTopCorner, 9.dp, m.effLyricsProgress),
@@ -1636,17 +2314,6 @@ private fun FullPlayerArtworkLayer(
         }
         val immCurBottomEndRadius = immersiveCoverBottomCornerRadius(miniCorner, 9.dp, m.e, m.effLyricsProgress)
         val immFeather = (m.e * (1f - m.effLyricsProgress)).coerceIn(0f, 1f)
-        // 迷你态切歌：封面淡入 + 轻微回弹放大，和文字那套淡入位移保持同一个节奏。
-        val miniArtFade = remember { Animatable(1f) }
-        val miniArtScale = remember { Animatable(1f) }
-        LaunchedEffect(song.key) {
-            if (m.e < .45f) {
-                miniArtFade.snapTo(.30f)
-                miniArtScale.snapTo(.86f)
-                launch { miniArtScale.animateTo(1f, spring(dampingRatio = .78f, stiffness = 520f)) }
-                miniArtFade.animateTo(1f, tween(280, easing = FastOutSlowInEasing))
-            }
-        }
         Cover(
             uri = song.artwork,
             modifier = Modifier
@@ -1654,10 +2321,10 @@ private fun FullPlayerArtworkLayer(
                 .size(immCurW, immCurH)
                 .graphicsLayer {
                     transformOrigin = TransformOrigin(0.5f, 0.5f)
-                    scaleX = pausedScale * miniArtScale.value
-                    scaleY = pausedScale * miniArtScale.value
+                    scaleX = pausedScale * if (aodStatic) 1f else miniArtScale.value
+                    scaleY = pausedScale * if (aodStatic) 1f else miniArtScale.value
                     translationX = m.miniShift
-                    this.alpha = m.miniAlpha * miniArtFade.value * (1f - m.coverflowReveal) * m.shareChromeAlpha
+                    this.alpha = m.miniAlpha * (if (aodStatic) 1f else miniArtFade.value) * (1f - m.coverflowReveal) * m.shareChromeAlpha
                 }
                 .then(if (m.shareChromeBlur > 0.dp) Modifier.blur(m.shareChromeBlur, BlurredEdgeTreatment.Unbounded) else Modifier)
                 .playerTrackSwipe(appearance.swipeTracks && active && m.p < .01f && !m.coverflowActive, model::next, model::previous),
@@ -1668,7 +2335,10 @@ private fun FullPlayerArtworkLayer(
             onClick = { if (!m.shareActive && m.coverflowReveal < 0.5f) m.sharedClick() },
             onLongClick = { if (!m.shareActive) onCoverLongPress() },
             animation = appearance.coverAnimation,
-            animate = active && m.e > .99f && m.coverflowReveal < 0.5f,
+            animate = active && !lowPower && m.e > .99f && m.coverflowReveal < 0.5f,
+            vinylSpin = appearance.coverTheme == CoverTheme.VINYL,
+            spinActive = model.playing && !aodStatic && !lowPower && m.coverflowReveal < 0.5f &&
+                ((active && m.e > .99f) || m.e < .45f),
             transitionKey = song.key,
             mixVisual = mixVisual,
             placeholderTint = m.activeInk.copy(alpha = .3f),
@@ -1678,7 +2348,7 @@ private fun FullPlayerArtworkLayer(
             immersiveFeather = immFeather,
             immersiveHorizontal = landscapeGeom != null,
             motionVideoPath = motionVideoPath,
-            motionPlaying = motionVideoAllowed && m.motionOverlayAlpha > 0.01f && m.coverflowReveal < 0.5f && mixVisual == null,
+            motionPlaying = motionVideoAllowed && model.playing && m.motionOverlayAlpha > 0.01f && m.coverflowReveal < 0.5f && mixVisual == null,
             motionOverlayAlpha = m.motionOverlayAlpha * (1f - m.coverflowReveal),
         )
         val immScrimStrength = m.alpha * (1f - m.effLyricsProgress) * (1f - m.coverflowReveal)
@@ -1736,27 +2406,49 @@ private fun FullPlayerArtworkLayer(
             }
         }
     } else {
-        val sharedSize = lerp(m.miniCoverSize, m.fullCoverSize, m.e)
-        val sharedX = lerp(m.miniCoverX, m.targetCoverX, m.e)
-        val sharedY = lerp(m.miniCoverY, m.targetCoverY, m.e)
-        val sharedScale = sharedSize / m.coverSize
         val stageCoverHeroRadius = when {
             m.coverflowMetrics != null -> (m.coverflowMetrics.cardSize * 0.088f).coerceIn(16.dp, 26.dp)
             m.tiledWallMetrics != null -> m.tiledWallMetrics.cornerRadius * 1.825f
             else -> m.baseCoverRadius
         }
-        val cornerProgress = if (m.landscapeGeom != null) m.showSmallLandscapeCover else m.p
-        val sharedRadius = lerp(13.dp * m.miniScale, stageCoverHeroRadius + (9.dp - stageCoverHeroRadius) * cornerProgress, m.e)
-        // 迷你态切歌：封面淡入 + 轻微回弹，和标题/歌手的淡入位移同一节奏。
-        val miniArtFade = remember { Animatable(1f) }
-        val miniArtScale = remember { Animatable(1f) }
-        LaunchedEffect(song.key) {
-            if (m.e < .45f) {
-                miniArtFade.snapTo(.35f)
-                miniArtScale.snapTo(.88f)
-                launch { miniArtScale.animateTo(1f, spring(dampingRatio = .78f, stiffness = 520f)) }
-                miniArtFade.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
+        // 展开/收起全程在 layout、draw、layer 阶段读取连续进度，避免封面层逐帧重组。
+        // 每次图层失效时返回新的形状实例，确保 RenderNode 重新计算圆角轮廓。
+        val sharedShapeProvider: () -> Shape = {
+            val e = m.e
+            val sharedSize = lerp(miniCoverSize, m.fullCoverSize, e)
+            val sharedScale = (sharedSize / m.coverSize).coerceAtLeast(0.001f)
+            val cornerProgress = if (m.landscapeGeom != null) m.showSmallLandscapeCover else m.p
+            val sharedRadius = lerp(
+                13.dp * miniScale,
+                stageCoverHeroRadius + (9.dp - stageCoverHeroRadius) * cornerProgress,
+                e,
+            )
+            RoundedCornerShape(sharedRadius / sharedScale)
+        }
+        val animateCover by remember(m, active, lowPower) {
+            derivedStateOf { active && !lowPower && m.e > .99f && m.coverflowSharedVis > 0.05f }
+        }
+        val spinCover by remember(m, active, lowPower, aodStatic) {
+            derivedStateOf {
+                model.playing && !aodStatic && !lowPower && m.coverflowSharedVis > 0.05f &&
+                    ((active && m.e > .99f) || m.e < .45f)
             }
+        }
+        val spatialActive by remember(m) {
+            derivedStateOf { m.spatialCoverRendering && m.coverflowSharedVis > 0.05f }
+        }
+        val hasMotionVideo = !motionVideoPath.isNullOrBlank()
+        val motionPlaying by remember(m, hasMotionVideo, motionVideoAllowed, mixVisual, aodStatic) {
+            derivedStateOf {
+                hasMotionVideo && motionVideoAllowed && model.playing && m.motionOverlayAlpha > 0.01f &&
+                    m.coverflowSharedVis > 0.05f && mixVisual == null
+            }
+        }
+        val motionAlpha by remember(m, hasMotionVideo) {
+            derivedStateOf { if (hasMotionVideo) m.motionOverlayAlpha * m.coverflowSharedVis else 0f }
+        }
+        val trackSwipeEnabled by remember(m, active, appearance.swipeTracks) {
+            derivedStateOf { appearance.swipeTracks && active && m.p < .01f && !m.fullscreen && !m.coverflowActive }
         }
         val portraitSlideDistancePx = if (m.landscapeGeom == null) {
             with(m.density) { (m.w - m.coverX).toPx() }
@@ -1766,9 +2458,16 @@ private fun FullPlayerArtworkLayer(
         Cover(
             uri = song.artwork,
             modifier = Modifier
-                .offset(sharedX, sharedY)
+                .offset {
+                    val e = m.e
+                    val sharedX = lerp(miniCoverX, m.targetCoverX, e)
+                    val sharedY = lerp(miniCoverY, m.targetCoverY, e)
+                    IntOffset(sharedX.roundToPx(), sharedY.roundToPx())
+                }
                 .size(m.coverSize)
                 .graphicsLayer {
+                    val e = m.e
+                    val sharedScale = (lerp(miniCoverSize, m.fullCoverSize, e) / m.coverSize).coerceAtLeast(0.001f)
                     transformOrigin = TransformOrigin(0f, 0f)
                     scaleX = sharedScale
                     scaleY = sharedScale
@@ -1782,31 +2481,35 @@ private fun FullPlayerArtworkLayer(
                     // 竖屏也一样：整段展开/收起都由这一份封面承载。竖屏全屏布局里
                     // 没有再画一张封面，这里一旦中途归零，屏幕就直接变成没有封面。
                     val sharedCoverHold = 1f
-                    this.alpha = sharedCoverHold * (if (portraitFullscreenHidden) 1f - m.e * (1f - m.p) else 1f) * m.coverflowSharedVis * m.shareChromeAlpha * miniArtFade.value
+                    this.alpha = sharedCoverHold * (if (portraitFullscreenHidden) 1f - e * (1f - m.p) else 1f) *
+                        m.coverflowSharedVis * m.shareChromeAlpha * (if (aodStatic) 1f else miniArtFade.value)
                 }
                 // 暂停缩小始终以封面中心为基准，不改变封面位置。
                 .graphicsLayer {
                     transformOrigin = TransformOrigin(0.5f, 0.5f)
-                    scaleX = pausedScale * miniArtScale.value
-                    scaleY = pausedScale * miniArtScale.value
+                    scaleX = pausedScale * if (aodStatic) 1f else miniArtScale.value
+                    scaleY = pausedScale * if (aodStatic) 1f else miniArtScale.value
                 }
                 .then(if (m.shareChromeBlur > 0.dp) Modifier.blur(m.shareChromeBlur, BlurredEdgeTreatment.Unbounded) else Modifier)
-                .playerTrackSwipe(appearance.swipeTracks && active && m.p < .01f && !m.fullscreen && !m.coverflowActive, model::next, model::previous),
-            radius = sharedRadius / sharedScale,
+                .playerTrackSwipe(trackSwipeEnabled, model::next, model::previous),
+            radius = stageCoverHeroRadius,
+            coverShapeProvider = sharedShapeProvider,
             onClick = { if (!m.shareActive && m.coverflowSharedVis > 0.5f) m.sharedClick() },
             onLongClick = { if (!m.shareActive) onCoverLongPress() },
             animation = appearance.coverAnimation,
-            animate = active && m.e > .99f && m.coverflowSharedVis > 0.05f,
+            animate = animateCover,
+            vinylSpin = appearance.coverTheme == CoverTheme.VINYL,
+            spinActive = spinCover,
             transitionKey = song.key,
             slideDistancePx = portraitSlideDistancePx,
             mixVisual = mixVisual,
             placeholderTint = m.activeInk.copy(alpha = .3f),
             spatialState = spatialCoverState,
-            spatialActive = m.spatialCoverRendering && m.coverflowSharedVis > 0.05f,
-            spatialTilt = m.spatialCoverTilt,
+            spatialActive = spatialActive,
+            spatialTiltProvider = { m.spatialCoverTilt },
             motionVideoPath = motionVideoPath,
-            motionPlaying = motionVideoAllowed && m.motionOverlayAlpha > 0.01f && m.coverflowSharedVis > 0.05f && mixVisual == null,
-            motionOverlayAlpha = m.motionOverlayAlpha * m.coverflowSharedVis,
+            motionPlaying = motionPlaying,
+            motionOverlayAlpha = motionAlpha,
         )
     }
 
@@ -1838,6 +2541,8 @@ private fun FullPlayerCoverThemeStageLayer(
     onQualityMenuExpanded: (Boolean) -> Unit,
     onDragActiveChange: (Boolean) -> Unit,
     onCoverLongPress: () -> Unit,
+    onCoverflowExit: () -> Unit,
+    headerBackVisible: Boolean,
 ) {
     val metrics by rememberUpdatedState(m)
     val stageVisibleState = rememberUpdatedState(stageVisible)
@@ -1903,11 +2608,13 @@ private fun FullPlayerCoverThemeStageLayer(
         onQualityMenuExpanded = onQualityMenuExpanded,
         onDragActiveChange = onDragActiveChange,
         onCoverLongPress = onCoverLongPress,
+        onCoverflowExit = onCoverflowExit,
+        headerBackVisible = headerBackVisible,
     )
     when (m.activeCoverTheme) {
         CoverTheme.COVERFLOW -> PlayerCoverflowStage(params = stageParams, modifier = stageMod)
         CoverTheme.TILED -> PlayerTiledStage(params = stageParams, modifier = stageMod)
-        CoverTheme.SQUARE -> Unit
+        CoverTheme.SQUARE, CoverTheme.VINYL -> Unit
     }
 }
 
@@ -1926,10 +2633,13 @@ private fun FullPlayerChromeAndLyricsLayer(
     queueOpen: Boolean,
     queueBlend: Float,
     immersive: Boolean,
+    simulatedAod: Boolean,
+    aodProgress: Float,
+    lowPowerLyrics: Boolean,
     isMultiWindow: Boolean,
     tiledChromeAlpha: Float,
     textHeight: Int,
-    spatialTilt: Offset,
+    spatialTilt: () -> Offset,
     shareTransition: LyricShareTransitionState?,
     onClose: () -> Unit,
     onLyrics: () -> Unit,
@@ -1944,16 +2654,17 @@ private fun FullPlayerChromeAndLyricsLayer(
         Modifier
             .fillMaxSize()
             .graphicsLayer {
-                val morphAlpha = m.alpha
-                this.alpha = morphAlpha * m.shareChromeAlpha
-                setPlayerLayerBlur(((1f - morphAlpha) * 14f).dp + m.shareChromeBlur)
+                // 各控件组分别按波浪阈值淡入；外层只负责分享转场透明度。
+                this.alpha = m.shareChromeAlpha
+                setPlayerLayerBlur(m.shareChromeBlur)
             },
     ) {
-        val handleAlpha = when {
+        val handleBase = when {
             m.landscape && immersive -> 0.48f
             immGeom != null && m.p < 0.5f -> 0.48f + 0.52f * (m.p / 0.5f)
             else -> 1f
         }
+        val handleAlpha = handleBase * (1f - aodProgress)
         val handleY = when {
             m.coverflowActive -> m.coverThemeHeaderTop + (m.buttonSize - 28.dp) / 2f
             m.landscape || m.compactWindow -> m.effectiveStatus + 2.dp
@@ -1965,7 +2676,7 @@ private fun FullPlayerChromeAndLyricsLayer(
                 .align(Alignment.TopCenter)
                 .offset(y = handleY)
                 .size(104.dp, 28.dp)
-                .graphicsLayer { this.alpha = handleAlpha * tiledChromeAlpha }
+                .graphicsLayer { this.alpha = handleAlpha * tiledChromeAlpha * m.alpha }
                 .clip(RoundedCornerShape(50))
                 .semantics { contentDescription = tr("collapse_player", "收起播放器") }
                 .playerSurfaceClick(onClose),
@@ -2006,7 +2717,10 @@ private fun FullPlayerChromeAndLyricsLayer(
                 expressive = expressive,
                 oneUi = oneUi,
                 modifier = queueMod
-                    .graphicsLayer { this.alpha = m.p * queueBlend; translationY = (1f - m.p) * 24.dp.toPx() }
+                    .graphicsLayer {
+                        this.alpha = m.alpha * m.p * queueBlend * (1f - 0.38f * aodProgress)
+                        translationY = (1f - m.p) * 24.dp.toPx()
+                    }
                     .blur(((1f - m.p) * 12f + queueBlend * (1f - queueBlend) * 20f).dp),
             )
         }
@@ -2028,8 +2742,7 @@ private fun FullPlayerChromeAndLyricsLayer(
                     Modifier
                         .offset(x = landscapeGeom.rightPaneX, y = rightCtrlTop)
                         .size(landscapeGeom.rightPaneWidth, rightCtrlHeight)
-                        .graphicsLayer { this.alpha = normalCtrlAlpha }
-                        .blur(((1f - normalCtrlAlpha) * 12f).dp, BlurredEdgeTreatment.Unbounded),
+                        .graphicsLayer { this.alpha = normalCtrlAlpha },
                 ) {
                     PlayerProgressSection(
                         model = model,
@@ -2046,7 +2759,9 @@ private fun FullPlayerChromeAndLyricsLayer(
                         footerHeight = (26.dp * lScale.coerceAtLeast(0.88f)).coerceAtLeast(24.dp),
                         horizontalInset = 0.dp,
                         onQualityMenuExpanded = onQualityMenuExpanded,
-                        modifier = Modifier.graphicsLayer { this.alpha = 1f - queueBlend },
+                        modifier = Modifier.graphicsLayer {
+                            this.alpha = (1f - queueBlend) * playerChromeWaveAlpha(m.e, 0f)
+                        },
                     )
                     Spacer(Modifier.weight(1f))
                     PlayerTransportSection(
@@ -2055,6 +2770,7 @@ private fun FullPlayerChromeAndLyricsLayer(
                         oneUi = oneUi,
                         scale = lScale.coerceIn(0.80f, 1.0f),
                         rowHeight = (74.dp * lScale).coerceIn(54.dp, 82.dp),
+                        modifier = Modifier.graphicsLayer { this.alpha = playerChromeWaveAlpha(m.e, .06f) },
                     )
                     Spacer(Modifier.weight(1f))
                     if (appearance.showVolume) {
@@ -2062,6 +2778,7 @@ private fun FullPlayerChromeAndLyricsLayer(
                             expressive = expressive,
                             oneUi = oneUi,
                             height = (38.dp * lScale).coerceIn(30.dp, 42.dp),
+                            modifier = Modifier.graphicsLayer { this.alpha = playerChromeWaveAlpha(m.e, .12f) },
                         )
                     }
                     PlayerBottomActionsSection(
@@ -2076,6 +2793,7 @@ private fun FullPlayerChromeAndLyricsLayer(
                         bottomIcon = (28.dp * lScale).coerceIn(22.dp, 31.dp),
                         onLyrics = onLyrics,
                         onQueue = onQueue,
+                        modifier = Modifier.graphicsLayer { this.alpha = playerChromeWaveAlpha(m.e, .18f) },
                     )
                 }
             }
@@ -2091,8 +2809,7 @@ private fun FullPlayerChromeAndLyricsLayer(
                     Modifier
                         .offset(x = landscapeGeom.leftPaneX, y = leftCtrlTop)
                         .size(landscapeGeom.leftPaneWidth, leftCtrlHeight)
-                        .graphicsLayer { this.alpha = leftCtrlAlpha }
-                        .blur(((1f - leftCtrlAlpha) * 12f).dp, BlurredEdgeTreatment.Unbounded),
+                        .graphicsLayer { this.alpha = leftCtrlAlpha },
                     verticalArrangement = if (tabletControls != null) {
                         Arrangement.spacedBy(TabletPlayerControlGap, Alignment.Bottom)
                     } else {
@@ -2114,7 +2831,9 @@ private fun FullPlayerChromeAndLyricsLayer(
                         footerHeight = tabletControls?.progressFooterHeight ?: (20.dp * clScale.coerceAtLeast(0.84f)),
                         horizontalInset = 0.dp,
                         onQualityMenuExpanded = onQualityMenuExpanded,
-                        modifier = Modifier.graphicsLayer { this.alpha = 1f - queueBlend },
+                        modifier = Modifier.graphicsLayer {
+                            this.alpha = (1f - queueBlend) * playerChromeWaveAlpha(m.e, 0f)
+                        },
                     )
                     if (tabletControls == null) Spacer(Modifier.weight(1f))
                     PlayerTransportSection(
@@ -2123,6 +2842,7 @@ private fun FullPlayerChromeAndLyricsLayer(
                         oneUi = oneUi,
                         scale = if (tabletControls != null) .84f else clScale.coerceIn(0.72f, 0.88f),
                         rowHeight = if (tabletControls != null) TabletPlayerTransportHeight else (58.dp * clScale).coerceIn(46.dp, 64.dp),
+                        modifier = Modifier.graphicsLayer { this.alpha = playerChromeWaveAlpha(m.e, .06f) },
                     )
                     if (showLeftVolume) {
                         if (tabletControls == null) Spacer(Modifier.weight(0.6f))
@@ -2130,6 +2850,7 @@ private fun FullPlayerChromeAndLyricsLayer(
                             expressive = expressive,
                             oneUi = oneUi,
                             height = if (tabletControls != null) TabletPlayerVolumeHeight else (32.dp * clScale).coerceIn(26.dp, 36.dp),
+                            modifier = Modifier.graphicsLayer { this.alpha = playerChromeWaveAlpha(m.e, .12f) },
                         )
                     }
                     if (tabletControls == null) Spacer(Modifier.weight(0.6f))
@@ -2145,6 +2866,7 @@ private fun FullPlayerChromeAndLyricsLayer(
                         bottomIcon = if (tabletControls != null) 28.dp else (26.dp * clScale).coerceIn(20.dp, 29.dp),
                         onLyrics = onLyrics,
                         onQueue = onQueue,
+                        modifier = Modifier.graphicsLayer { this.alpha = playerChromeWaveAlpha(m.e, .18f) },
                     )
                 }
             }
@@ -2156,7 +2878,6 @@ private fun FullPlayerChromeAndLyricsLayer(
                         .offset(y = m.seekY)
                         .fillMaxWidth()
                         .graphicsLayer { this.alpha = portraitCtrlVis * tiledChromeAlpha }
-                        .blur(((1f - portraitCtrlVis) * 14f).dp, BlurredEdgeTreatment.Unbounded)
                         .height(
                             m.controlSize(
                                 (m.fullCard.height - 76.dp).coerceAtLeast(1.dp),
@@ -2190,7 +2911,9 @@ private fun FullPlayerChromeAndLyricsLayer(
                         footerHeight = m.controlSize(20.dp * m.portraitControlsScale, 26.dp * m.compactScale),
                         horizontalInset = 0.dp,
                         onQualityMenuExpanded = onQualityMenuExpanded,
-                        modifier = Modifier.graphicsLayer { this.alpha = 1f - queueBlend },
+                        modifier = Modifier.graphicsLayer {
+                            this.alpha = (1f - queueBlend) * playerChromeWaveAlpha(m.e, 0f)
+                        },
                     )
                     Spacer(Modifier.weight(1f))
                     PlayerTransportSection(
@@ -2199,6 +2922,7 @@ private fun FullPlayerChromeAndLyricsLayer(
                         oneUi = oneUi,
                         scale = m.portraitControlsScale,
                         rowHeight = m.controlSize(64.dp * m.portraitControlsScale, 100.dp * m.compactScale),
+                        modifier = Modifier.graphicsLayer { this.alpha = playerChromeWaveAlpha(m.e, .06f) },
                     )
                     Spacer(Modifier.weight(1f))
                     if (appearance.showVolume) {
@@ -2206,6 +2930,7 @@ private fun FullPlayerChromeAndLyricsLayer(
                             expressive = expressive,
                             oneUi = oneUi,
                             height = m.controlSize(32.dp * m.portraitControlsScale, 44.dp * m.compactScale),
+                            modifier = Modifier.graphicsLayer { this.alpha = playerChromeWaveAlpha(m.e, .12f) },
                         )
                     }
                     PlayerBottomActionsSection(
@@ -2220,6 +2945,7 @@ private fun FullPlayerChromeAndLyricsLayer(
                         bottomIcon = m.controlSize(27.dp * m.portraitControlsScale, 32.dp * m.compactScale),
                         onLyrics = onLyrics,
                         onQueue = onQueue,
+                        modifier = Modifier.graphicsLayer { this.alpha = playerChromeWaveAlpha(m.e, .18f) },
                     )
                 }
             }
@@ -2261,7 +2987,6 @@ private fun FullPlayerChromeAndLyricsLayer(
                     val morphAlpha = m.alpha
                     val shareExitAlpha = if (m.shareActive) 1f - lyricShareSmoothStep(.06f, .62f, m.shareP) else 1f
                     this.alpha = morphAlpha * m.p * (1f - queueBlend) * shareExitAlpha
-                    setPlayerLayerBlur(((1f - morphAlpha) * 14f + (1f - m.p) * 12f + queueBlend * (1f - queueBlend) * 20f).dp)
                     var tx = 0f
                     var ty = (1f - m.p) * 24.dp.toPx()
                     if (m.shareActive && shareTransition != null) {
@@ -2304,15 +3029,21 @@ private fun FullPlayerChromeAndLyricsLayer(
                         factory = { PlayerLyricView(it, uiScale) },
                         update = {
                             val lyricTilt = if (appearance.spatialLyrics) {
-                                scaleSpatialParallaxTilt(spatialTilt, appearance.spatialLyricsSensitivity)
+                                scaleSpatialParallaxTilt(spatialTilt(), appearance.spatialLyricsSensitivity)
                             } else {
                                 Offset.Zero
                             }
                             it.lyricTheme(appearance.lyricTheme)
                             it.tokyoLandmark(appearance.tokyoSceneLandmark)
-                            it.spatialLyrics(appearance.spatialLyrics)
-                            it.spatialTilt(lyricTilt.x, lyricTilt.y)
-                            it.inkColor(lyricInk.toArgb())
+                            it.spatialLyrics(appearance.spatialLyrics && !lowPowerLyrics)
+                            it.spatialTilt(if (lowPowerLyrics) 0f else lyricTilt.x, if (lowPowerLyrics) 0f else lyricTilt.y)
+                            // 模拟 AOD 不再用刺眼的纯白，压低到约 72% 亮度；低功耗与 AOD 仍走 30/10Hz 专属限制，
+                            // 关闭低功耗时按设置的 120/90/60/40Hz 档位限制歌词帧订阅。
+                            it.inkColor(if (simulatedAod) 0xFFB8B8B8.toInt() else lyricInk.toArgb())
+                            it.setLowPowerMode(lowPower = lowPowerLyrics, aod = simulatedAod)
+                            it.setFrameRateCap(
+                                if (immersive && !appearance.immersiveLowPower) appearance.immersiveRefreshRateHz else 0,
+                            )
                             it.submit(
                                 lines = model.lyrics,
                                 translation = model.showTranslation,
@@ -2321,11 +3052,13 @@ private fun FullPlayerChromeAndLyricsLayer(
                                 horizontalPaddingDp = lyricHorizontalPadDp,
                                 bgTextScale = bgLyricScale,
                             )
+                            it.setPlaybackSpeed(model.playbackSpeed)
                             it.position(model.position, model.playing)
-                            it.doubleTapSeek = true
+                            it.requestRedraw()
+                            it.doubleTapSeek = appearance.lyricDoubleTapSeek
                             it.onSeek = model::seekTo
                             it.onLongPress = { index -> openSharePage(index, it.rowBoundsInWindow(index)?.toComposeRect(), it.viewportBoundsInWindow().toComposeRect()) }
-                            it.keepScreenOn = appearance.keepLyricsAwake && active && lyricsOpen
+                            it.keepScreenOn = appearance.keepLyricsAwake && active && lyricsOpen && !simulatedAod
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -2335,9 +3068,119 @@ private fun FullPlayerChromeAndLyricsLayer(
     }
 }
 
+private data class PlayerMetadataMorphGeometry(
+    val x: Dp,
+    val y: Dp,
+    val width: Dp,
+    val scale: Float,
+)
+
+/** 在 layout / graphicsLayer 阶段读取连续展开进度，避免元数据层逐帧重组。 */
+private fun resolvePlayerMetadataMorphGeometry(
+    m: FullPlayerMetrics,
+    miniTextX: Dp,
+    miniTextY: Dp,
+    miniTextWidth: Dp,
+    measuredTextHeight: Dp,
+    miniScale: Float,
+    landscapeGeom: LandscapePlayerGeometry?,
+    coverThemeDockLayout: CoverThemeDockLayout?,
+    dockMetaX: Dp,
+    dockMetaY: Dp,
+    dockMetaW: Dp,
+    dockMetaRowW: Dp,
+): PlayerMetadataMorphGeometry {
+    val e = m.e
+    val p = m.p
+    val immGeom = m.immGeom
+    val tabletControls = landscapeGeom?.tabletControls
+    val compactTargetTextScale = 1f - (if (landscapeGeom != null) .14f else .22f)
+    val dockMetaScale = coverThemeDockLayout?.let { it.titleSizeSp / 20f }
+    val expandedTextScale = dockMetaScale?.let { it + (compactTargetTextScale - it) * p }
+        ?: (1f - (if (landscapeGeom != null) .14f else .22f) * p)
+    val textScale = .7f * miniScale + (expandedTextScale - .7f * miniScale) * e
+    val metadataSize = if (m.squareCardFullscreen && !m.landscape) 1f - .12f * e * (1f - p) else 1f
+    val fullTextX = if (landscapeGeom != null) {
+        val normalMetaX = if (coverThemeDockLayout != null) dockMetaX else landscapeGeom.rightPaneX
+        val compactMetaX = if (tabletControls != null) landscapeGeom.leftPaneX
+        else landscapeGeom.lyricsCompactCoverX + landscapeGeom.lyricsCompactCoverSize + 12.dp
+        lerp(normalMetaX, compactMetaX, p)
+    } else {
+        val compactTextX = m.smallX + m.small + 12.dp * PlayerPaddingScale
+        val expandedTextX = when {
+            coverThemeDockLayout != null -> dockMetaX
+            m.squareCardFullscreen -> m.fullCard.left + 16.dp
+            else -> m.portraitColX
+        }
+        expandedTextX + (compactTextX - expandedTextX) * p
+    }
+    val fullTextY = if (landscapeGeom != null) {
+        val normalMetaY = if (coverThemeDockLayout != null) dockMetaY else landscapeGeom.controlStackTop
+        val compactMetaY = if (tabletControls != null) {
+            tabletControls.top - TabletPlayerControlGap - measuredTextHeight * .86f
+        } else {
+            landscapeGeom.lyricsCompactCoverY + (landscapeGeom.lyricsCompactCoverSize - measuredTextHeight * .86f) / 2
+        }
+        lerp(normalMetaY, compactMetaY, p)
+    } else {
+        val compactTextY = m.smallY + (m.small - measuredTextHeight * .78f) / 2
+        val expandedTextY = if (coverThemeDockLayout != null) dockMetaY else m.titleY
+        expandedTextY + (compactTextY - expandedTextY) * p
+    }
+    val fullTextWidth = if (landscapeGeom != null) {
+        val cubeReserve = if (m.hasCubeOnTitleRow) m.buttonSize + m.cubeGap else 0.dp
+        val normalMetaW = if (coverThemeDockLayout != null) {
+            dockMetaW
+        } else {
+            (landscapeGeom.rightPaneWidth - 52.dp - cubeReserve).coerceAtLeast(24.dp)
+        }
+        val compactMetaW = if (tabletControls != null) landscapeGeom.leftPaneWidth else
+            (landscapeGeom.leftPaneWidth - landscapeGeom.lyricsCompactCoverSize - 12.dp - 48.dp).coerceAtLeast(24.dp)
+        lerp(normalMetaW, compactMetaW, p)
+    } else {
+        val compactTextX = m.smallX + m.small + 12.dp * PlayerPaddingScale
+        val cubeReserve = if (m.hasCubeOnTitleRow) m.buttonSize + m.cubeGap else 0.dp
+        val expandedTextWidth = when {
+            coverThemeDockLayout != null -> dockMetaW
+            m.squareCardFullscreen -> (m.fullCard.width - 84.dp - cubeReserve).coerceAtLeast(24.dp)
+            immGeom != null -> (m.portraitColW - m.buttonSize - 8.dp - cubeReserve).coerceAtLeast(24.dp)
+            else -> (m.portraitColW - cubeReserve).coerceAtLeast(24.dp)
+        }
+        expandedTextWidth + ((m.w - compactTextX - 68.dp).coerceAtLeast(24.dp) - expandedTextWidth) * p
+    }
+    val visualWidth = miniTextWidth + (fullTextWidth - miniTextWidth) * e
+    val combinedScale = (textScale * metadataSize).coerceAtLeast(0.01f)
+    return PlayerMetadataMorphGeometry(
+        x = lerp(miniTextX, fullTextX, e),
+        y = miniTextY + (fullTextY - miniTextY) * e,
+        width = (visualWidth / combinedScale).coerceAtLeast(1.dp),
+        scale = combinedScale,
+    )
+}
+
+@Composable
+private fun PlayerMetadataArtistLine(
+    model: AuraViewModel,
+    songArtist: String,
+    overrideText: String?,
+    color: Color,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    lineHeight: androidx.compose.ui.unit.TextUnit,
+    static: Boolean,
+) {
+    MiniLyricLine(
+        text = overrideText?.ifBlank { songArtist } ?: model.currentLyricLine.ifBlank { songArtist },
+        color = color,
+        fontSize = fontSize,
+        lineHeight = lineHeight,
+        static = static,
+    )
+}
+
 @Composable
 private fun FullPlayerMetadataAndActionsLayer(
     m: FullPlayerMetrics,
+    miniMetrics: PlayerMiniMetrics,
     model: AuraViewModel,
     song: btm.m.auraplayer.data.Song,
     appearance: NowPlayingConfig,
@@ -2359,19 +3202,13 @@ private fun FullPlayerMetadataAndActionsLayer(
     onLyricMenuExpanded: (Boolean) -> Unit,
 ) {
     val landscapeGeom = m.landscapeGeom
-    val tabletControls = landscapeGeom?.tabletControls
-    val tabletActionCenterX = if (landscapeGeom != null && tabletControls != null) {
-        landscapeGeom.leftPaneX + landscapeGeom.leftPaneWidth - 8.dp - m.buttonSize / 2
-    } else {
-        null
-    }
-    val tabletActionTop = landscapeGeom?.usableTop?.plus(2.dp) ?: 0.dp
     val immGeom = m.immGeom
-    val metadataSize = if (m.squareCardFullscreen && !m.landscape) 1f - .12f * m.e * (1f - m.p) else 1f
-    val measuredTextHeight = with(m.density) { if (textHeight > 0) textHeight.toDp() else (50.sp * metadataSize).toDp() }
-    val miniTextX = 66.dp * m.miniScale
-    val miniTextWidth = (m.miniWidth - miniTextX - m.miniControlClearance).coerceAtLeast(24.dp)
-    val miniTextY = (m.miniHeight - measuredTextHeight * .7f * m.miniScale) / 2
+    val measuredTextHeight = with(m.density) { if (textHeight > 0) textHeight.toDp() else 50.sp.toDp() }
+    val miniScale = miniMetrics.scale
+    val miniHeight = miniMetrics.height
+    val miniTextX = miniMetrics.textX
+    val miniTextWidth = miniMetrics.textWidth
+    val miniTextY = (miniHeight - measuredTextHeight * .7f * miniScale) / 2
     val coverThemeDockLayout = if (m.usesStageDock) {
         resolveCoverThemeDockLayout(
             isLandscape = landscapeGeom != null,
@@ -2385,11 +3222,7 @@ private fun FullPlayerMetadataAndActionsLayer(
     } else {
         null
     }
-    val compactTargetTextScale = 1f - (if (landscapeGeom != null) .14f else .22f)
     val dockMetaScale = coverThemeDockLayout?.let { it.titleSizeSp / 20f }
-    val expandedTextScale = dockMetaScale?.let { it + (compactTargetTextScale - it) * m.p }
-        ?: (1f - (if (landscapeGeom != null) .14f else .22f) * m.p)
-    val textScale = .7f * m.miniScale + (expandedTextScale - .7f * m.miniScale) * m.e
     val dockHorizontalMargin = m.coverflowMetrics?.dockHorizontalMargin ?: m.tiledWallMetrics?.dockHorizontalMargin ?: 0.dp
     val dockBottomPadding = m.coverflowMetrics?.dockBottomPadding ?: m.tiledWallMetrics?.dockBottomPadding ?: 0.dp
     val dockIncludeVolume = m.coverflowMetrics?.includeVolumeInDock ?: m.tiledWallMetrics?.includeVolumeInDock ?: false
@@ -2438,87 +3271,99 @@ private fun FullPlayerMetadataAndActionsLayer(
     } else {
         0.dp
     }
-    val fullTextX = if (landscapeGeom != null) {
-        val normalMetaX = if (coverThemeDockLayout != null) dockMetaX else landscapeGeom.rightPaneX
-        val compactMetaX = if (tabletControls != null) landscapeGeom.leftPaneX
-            else landscapeGeom.lyricsCompactCoverX + landscapeGeom.lyricsCompactCoverSize + 12.dp
-        lerp(normalMetaX, compactMetaX, m.p)
-    } else {
-        val compactTextX = m.smallX + m.small + 12.dp * PlayerPaddingScale
-        val expandedTextX = when {
-            coverThemeDockLayout != null -> dockMetaX
-            m.squareCardFullscreen -> m.fullCard.left + 16.dp
-            else -> m.portraitColX
-        }
-        expandedTextX + (compactTextX - expandedTextX) * m.p
-    }
-    val fullTextY = if (landscapeGeom != null) {
-        val normalMetaY = if (coverThemeDockLayout != null) dockMetaY else landscapeGeom.controlStackTop
-        val compactMetaY = if (tabletControls != null) {
-            tabletControls.top - TabletPlayerControlGap - measuredTextHeight * .86f
-        } else {
-            landscapeGeom.lyricsCompactCoverY + (landscapeGeom.lyricsCompactCoverSize - measuredTextHeight * .86f) / 2
-        }
-        lerp(normalMetaY, compactMetaY, m.p)
-    } else {
-        val compactTextY = m.smallY + (m.small - measuredTextHeight * .78f) / 2
-        val expandedTextY = if (coverThemeDockLayout != null) dockMetaY else m.titleY
-        expandedTextY + (compactTextY - expandedTextY) * m.p
-    }
-    val fullTextWidth = if (landscapeGeom != null) {
-        val cubeReserve = if (m.hasCubeOnTitleRow) m.buttonSize + m.cubeGap else 0.dp
-        val normalMetaW = if (coverThemeDockLayout != null) {
-            dockMetaW
-        } else {
-            (landscapeGeom.rightPaneWidth - 52.dp - cubeReserve).coerceAtLeast(24.dp)
-        }
-        val compactMetaW = if (tabletControls != null) landscapeGeom.leftPaneWidth else
-            (landscapeGeom.leftPaneWidth - landscapeGeom.lyricsCompactCoverSize - 12.dp - 48.dp).coerceAtLeast(24.dp)
-        lerp(normalMetaW, compactMetaW, m.p)
-    } else {
-        val compactTextX = m.smallX + m.small + 12.dp * PlayerPaddingScale
-        val cubeReserve = if (m.hasCubeOnTitleRow) m.buttonSize + m.cubeGap else 0.dp
-        val expandedTextWidth = when {
-            coverThemeDockLayout != null -> dockMetaW
-            m.squareCardFullscreen -> (m.fullCard.width - 84.dp - cubeReserve).coerceAtLeast(24.dp)
-            immGeom != null -> (m.portraitColW - m.buttonSize - 8.dp - cubeReserve).coerceAtLeast(24.dp)
-            else -> (m.portraitColW - cubeReserve).coerceAtLeast(24.dp)
-        }
-        expandedTextWidth + ((m.w - compactTextX - 68.dp).coerceAtLeast(24.dp) - expandedTextWidth) * m.p
-    }
-    val textWidth = (miniTextWidth + (fullTextWidth - miniTextWidth) * m.e) / textScale
-    val textColor = lerp(miniColor, m.lyricInk, m.e)
     val baseArtistColor = oneUi?.subText ?: expressive?.secondaryInk ?: m.secondaryInk
-    val artistColor = lerp(
-        miniColor.copy(alpha = .8f),
-        if (m.lyricChromeBlend > 0f) lerp(baseArtistColor, m.lyricSubInk, m.lyricChromeBlend) else baseArtistColor,
-        m.e,
-    )
+    val artistColor = if (m.lyricChromeBlend > 0f) lerp(baseArtistColor, m.lyricSubInk, m.lyricChromeBlend) else baseArtistColor
     val mixProgress = mixVisual?.progress?.coerceIn(0f, 1f)
     val mixFromAlpha = mixProgress?.let { (1f - it).coerceIn(0f, 1f) } ?: 0f
     val mixToAlpha = mixProgress?.coerceIn(0f, 1f) ?: 0f
-    val sharedMetaVis = if (m.usesStageDock) m.coverflowSharedVis else 1f
-    val landscapeMetaChrome = (if (landscapeGeom != null) 1f - m.e * m.p * (1f - m.controlsVisibility) else 1f) * sharedMetaVis
+    val aodStatic = LocalStaticAod.current
+    val metaInteractive by remember(m, tiledWallDragging, landscapeGeom) {
+        derivedStateOf {
+            val e = m.e
+            val p = m.p
+            val sharedMetaVis = if (m.usesStageDock) m.coverflowSharedVis else 1f
+            val landscapeMetaChrome = (if (landscapeGeom != null) 1f - e * p * (1f - m.controlsVisibility) else 1f) * sharedMetaVis
+            !m.shareActive && !tiledWallDragging && landscapeMetaChrome > 0.1f &&
+                (!m.usesStageDock || m.coverflowSharedVis > 0.5f)
+        }
+    }
+    val showMiniArtist by remember(m) { derivedStateOf { m.e < .985f } }
+    val actionsVisible by remember(m) { derivedStateOf { m.alpha > 0f } }
+    val cubeVisible by remember(m, aodStatic) {
+        derivedStateOf {
+            val cubeModeVis = (1f - (m.p / 0.72f).coerceIn(0f, 1f))
+            val cubeRevealVis = if (m.usesStageDock) m.stageRevealAlpha else 1f
+            !aodStatic && m.hasCubeOnTitleRow && cubeModeVis * cubeRevealVis > 0.001f
+        }
+    }
+    val moreVisible by remember(m, aodStatic, landscapeGeom) {
+        derivedStateOf {
+            val moreVis = if (landscapeGeom != null) 1f - m.p * (1f - m.controlsVisibility) else 1f
+            !aodStatic && moreVis > 0.001f
+        }
+    }
+    val singVisible by remember(m, aodStatic, queueBlend) {
+        derivedStateOf { !aodStatic && m.alpha > 0f && m.p > 0f && queueBlend < .01f && m.controlsVisibility > .001f }
+    }
+    fun morphGeometry() = resolvePlayerMetadataMorphGeometry(
+        m = m,
+        miniTextX = miniTextX,
+        miniTextY = miniTextY,
+        miniTextWidth = miniTextWidth,
+        measuredTextHeight = measuredTextHeight,
+        miniScale = miniScale,
+        landscapeGeom = landscapeGeom,
+        coverThemeDockLayout = coverThemeDockLayout,
+        dockMetaX = dockMetaX,
+        dockMetaY = dockMetaY,
+        dockMetaW = dockMetaW,
+        dockMetaRowW = dockMetaRowW,
+    )
     val trackFade = remember { Animatable(1f) }
     val trackShift = remember { Animatable(0f) }
-    LaunchedEffect(song.key) {
-        if (mixVisual == null) {
+    LaunchedEffect(song.key, aodStatic) {
+        if (mixVisual == null && !aodStatic) {
             trackFade.snapTo(0f)
             trackShift.snapTo(10f)
             launch { trackShift.animateTo(0f, tween(560, easing = FastOutSlowInEasing)) }
             trackFade.animateTo(1f, tween(560, easing = FastOutSlowInEasing))
+        } else if (aodStatic) {
+            trackFade.snapTo(1f)
+            trackShift.snapTo(0f)
         }
     }
     Box(
         Modifier
-            .offset(lerp(miniTextX, fullTextX, m.e), miniTextY + (fullTextY - miniTextY) * m.e)
-            .width(textWidth)
-            .wrapContentHeight(Alignment.Top, unbounded = true)
+            .offset {
+                val geometry = morphGeometry()
+                IntOffset(geometry.x.roundToPx(), geometry.y.roundToPx())
+            }
+            .layout { measurable, constraints ->
+                val geometry = morphGeometry()
+                // 文字列按 1/scale 反推未缩放宽度；宽屏平板竖屏迷你态下该值可能大于父约束（例如 800dp 屏
+                // 反推 851dp）。必须按父约束限幅，避免测量尺寸越界后影响放置/裁切（旧实现 Modifier.width 会自动限幅）。
+                val targetWidth = geometry.width.roundToPx()
+                    .coerceAtLeast(1)
+                    .coerceAtMost(constraints.maxWidth.coerceAtLeast(1))
+                val placeable = measurable.measure(
+                    Constraints(
+                        minWidth = targetWidth,
+                        maxWidth = targetWidth,
+                        minHeight = 0,
+                        maxHeight = Constraints.Infinity,
+                    ),
+                )
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            }
             .graphicsLayer {
+                val e = m.e
+                val p = m.p
+                val sharedMetaVis = if (m.usesStageDock) m.coverflowSharedVis else 1f
+                val landscapeMetaChrome = (if (landscapeGeom != null) 1f - e * p * (1f - m.controlsVisibility) else 1f) * sharedMetaVis
                 translationX = m.miniShift
                 this.alpha = m.miniAlpha * m.shareChromeAlpha * landscapeMetaChrome * tiledChromeAlpha
-            }
-            .blur(m.shareChromeBlur + if (landscapeGeom != null || m.usesStageDock) ((1f - landscapeMetaChrome) * (if (m.coverflowActive) 6f else 14f)).dp else 0.dp),
+                setPlayerLayerBlur(m.shareChromeBlur)
+            },
     ) {
         Column(
             Modifier
@@ -2526,65 +3371,98 @@ private fun FullPlayerMetadataAndActionsLayer(
                 .wrapContentHeight()
                 .onSizeChanged { onTextHeightChange(it.height) }
                 .graphicsLayer {
+                    val scale = morphGeometry().scale
                     transformOrigin = TransformOrigin(0f, 0f)
-                    scaleX = textScale
-                    scaleY = textScale
-                    translationY = if (mixVisual == null) trackShift.value.dp.toPx() else 0f
-                    this.alpha = m.miniAlpha * if (mixVisual == null) trackFade.value else mixFromAlpha
-                }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    enabled = !m.shareActive && !tiledWallDragging && landscapeMetaChrome > 0.1f && (!m.usesStageDock || m.coverflowSharedVis > 0.5f),
-                    onClick = m.sharedClick,
-                ),
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = if (mixVisual == null && !aodStatic) trackShift.value.dp.toPx() else 0f
+                    this.alpha = m.miniAlpha * if (aodStatic) 1f else if (mixVisual == null) trackFade.value else mixFromAlpha
+                },
         ) {
-            Text(
-                mixVisual?.fromTitle ?: song.title,
-                color = textColor,
-                fontSize = 20.sp * metadataSize,
-                lineHeight = 25.sp * metadataSize,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            MiniLyricLine(
-                text = mixVisual?.fromArtist ?: if (m.e < 0.5f) model.currentLyricLine.ifBlank { song.artist } else song.artist,
-                color = artistColor,
-                fontSize = 16.sp * metadataSize,
-                lineHeight = 21.sp * metadataSize,
-            )
-        }
-        if (mixVisual != null) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .wrapContentHeight()
-                    .graphicsLayer {
-                        transformOrigin = TransformOrigin(0f, 0f)
-                        scaleX = textScale
-                        scaleY = textScale
-                        this.alpha = m.miniAlpha * mixToAlpha
-                    },
-            ) {
+            Box(Modifier.fillMaxWidth()) {
                 Text(
-                    mixVisual.toTitle,
-                    color = textColor,
-                    fontSize = 20.sp * metadataSize,
-                    lineHeight = 25.sp * metadataSize,
+                    mixVisual?.fromTitle ?: song.title,
+                    color = miniColor,
+                    fontSize = 20.sp,
+                    lineHeight = 25.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    mixVisual.toArtist,
+                    mixVisual?.fromTitle ?: song.title,
+                    color = m.lyricInk,
+                    fontSize = 20.sp,
+                    lineHeight = 25.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.graphicsLayer { alpha = m.e.coerceIn(0f, 1f) },
+                )
+            }
+            Box(Modifier.fillMaxWidth()) {
+                if (showMiniArtist) {
+                    Box(
+                        Modifier.graphicsLayer {
+                            alpha = (1f - m.e * 2f).coerceIn(0f, 1f)
+                        },
+                    ) {
+                        PlayerMetadataArtistLine(
+                            model = model,
+                            songArtist = song.artist,
+                            overrideText = mixVisual?.fromArtist,
+                            color = miniColor.copy(alpha = .8f),
+                            fontSize = 16.sp,
+                            lineHeight = 21.sp,
+                            static = aodStatic,
+                        )
+                    }
+                }
+                Text(
+                    song.artist,
                     color = artistColor,
-                    fontSize = 16.sp * metadataSize,
-                    lineHeight = 21.sp * metadataSize,
+                    fontSize = 16.sp,
+                    lineHeight = 21.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = ((m.e - .5f) * 2f).coerceIn(0f, 1f)
+                    },
                 )
+            }
+            if (mixVisual != null) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .wrapContentHeight()
+                        .graphicsLayer {
+                            val scale = morphGeometry().scale
+                            transformOrigin = TransformOrigin(0f, 0f)
+                            scaleX = scale
+                            scaleY = scale
+                            this.alpha = m.miniAlpha * mixToAlpha
+                        },
+                ) {
+                    Text(
+                        mixVisual.toTitle,
+                        color = m.lyricInk,
+                        fontSize = 20.sp,
+                        lineHeight = 25.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        mixVisual.toArtist,
+                        color = artistColor,
+                        fontSize = 16.sp,
+                        lineHeight = 21.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         Box(
@@ -2593,61 +3471,69 @@ private fun FullPlayerMetadataAndActionsLayer(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    enabled = !m.shareActive && !tiledWallDragging && landscapeMetaChrome > 0.1f && (!m.usesStageDock || m.coverflowSharedVis > 0.5f),
+                    enabled = metaInteractive,
                     onClick = m.sharedClick,
                 ),
         )
     }
 
-    if (m.alpha > 0f) {
+    if (actionsVisible) {
         val compactX = m.w - (if (m.compactWindow) m.normalMargin + m.buttonSize else 68.dp)
         val compactY = m.smallY + (m.small - m.buttonSize) / 2
-        val moreX: Dp
-        val moreY: Dp
-        if (landscapeGeom != null) {
-            val normalMoreX = if (m.coverflowActive) {
-                m.w - m.effectiveRightInset - 20.dp - m.buttonSize
+        fun moreButtonPosition(): DpOffset {
+            val p = m.p
+            val tabletControls = landscapeGeom?.tabletControls
+            val tabletActionCenterX = if (landscapeGeom != null && tabletControls != null) {
+                landscapeGeom.leftPaneX + landscapeGeom.leftPaneWidth - 8.dp - m.buttonSize / 2
             } else {
-                landscapeGeom.rightPaneX + landscapeGeom.rightPaneWidth - m.buttonSize
+                null
             }
-            val compactMoreX = tabletActionCenterX?.minus(m.buttonSize / 2)
-                ?: (landscapeGeom.leftPaneX + landscapeGeom.leftPaneWidth - m.buttonSize)
-            val normalMoreY = if (m.coverflowActive) {
-                m.coverThemeHeaderTop
-            } else {
-                landscapeGeom.controlStackTop + (measuredTextHeight - m.buttonSize) / 2
-            }
-            val compactMoreY = if (tabletControls != null) tabletActionTop
+            val tabletActionTop = landscapeGeom?.usableTop?.plus(2.dp) ?: 0.dp
+            val moreX: Dp
+            val moreY: Dp
+            if (landscapeGeom != null) {
+                val normalMoreX = if (m.coverflowActive) {
+                    m.w - m.effectiveRightInset - 20.dp - m.buttonSize
+                } else {
+                    landscapeGeom.rightPaneX + landscapeGeom.rightPaneWidth - m.buttonSize
+                }
+                val compactMoreX = tabletActionCenterX?.minus(m.buttonSize / 2)
+                    ?: (landscapeGeom.leftPaneX + landscapeGeom.leftPaneWidth - m.buttonSize)
+                val normalMoreY = if (m.coverflowActive) {
+                    m.coverThemeHeaderTop
+                } else {
+                    landscapeGeom.controlStackTop + (measuredTextHeight - m.buttonSize) / 2
+                }
+                val compactMoreY = if (tabletControls != null) tabletActionTop
                 else landscapeGeom.lyricsCompactCoverY + (landscapeGeom.lyricsCompactCoverSize - m.buttonSize) / 2
-            moreX = lerp(normalMoreX, compactMoreX, m.p)
-            moreY = lerp(normalMoreY, compactMoreY, m.p)
-        } else {
-            val useRightCornerAnchor = m.squareCardFullscreen || m.compactWindow || m.coverSize < m.w * .66f
-            val bigX = if (m.coverflowActive) {
-                m.w - m.effectiveRightInset - 20.dp - m.buttonSize
-            } else if (m.squareCardFullscreen) {
-                m.fullCard.left + m.fullCard.width - 16.dp - m.buttonSize
-            } else if (immGeom != null) {
-                m.portraitColX + m.portraitColW - m.buttonSize
-            } else if (useRightCornerAnchor) {
-                maxOf(m.w / 2 + 52.dp, m.w - m.normalMargin - m.buttonSize).coerceAtMost(m.w - m.buttonSize - 6.dp)
+                moreX = lerp(normalMoreX, compactMoreX, p)
+                moreY = lerp(normalMoreY, compactMoreY, p)
             } else {
-                m.coverX + m.coverSize - m.buttonSize
+                val useRightCornerAnchor = m.squareCardFullscreen || m.compactWindow || m.coverSize < m.w * .66f
+                val bigX = if (m.coverflowActive) {
+                    m.w - m.effectiveRightInset - 20.dp - m.buttonSize
+                } else if (m.squareCardFullscreen) {
+                    m.fullCard.left + m.fullCard.width - 16.dp - m.buttonSize
+                } else if (immGeom != null) {
+                    m.portraitColX + m.portraitColW - m.buttonSize
+                } else if (useRightCornerAnchor) {
+                    maxOf(m.w / 2 + 52.dp, m.w - m.normalMargin - m.buttonSize).coerceAtMost(m.w - m.buttonSize - 6.dp)
+                } else {
+                    m.coverX + m.coverSize - m.buttonSize
+                }
+                val bigY = if (m.coverflowActive) {
+                    m.coverThemeHeaderTop
+                } else if (m.squareCardFullscreen || immGeom != null) {
+                    m.titleY + (measuredTextHeight - m.buttonSize) / 2
+                } else {
+                    m.effectiveStatus + (if (m.compactWindow) 2.dp else 8.dp)
+                }
+                moreX = bigX + (compactX - bigX) * p
+                moreY = bigY + (compactY - bigY) * p
             }
-            val bigY = if (m.coverflowActive) {
-                m.coverThemeHeaderTop
-            } else if (m.squareCardFullscreen || immGeom != null) {
-                m.titleY + (measuredTextHeight - m.buttonSize) / 2
-            } else {
-                m.effectiveStatus + (if (m.compactWindow) 2.dp else 8.dp)
-            }
-            moreX = bigX + (compactX - bigX) * m.p
-            moreY = bigY + (compactY - bigY) * m.p
+            return DpOffset(moreX, moreY)
         }
-        val cubeModeVis = (1f - (m.p / 0.72f).coerceIn(0f, 1f))
-        val cubeRevealVis = if (m.usesStageDock) m.stageRevealAlpha else 1f
-        val cubeCombinedVis = cubeModeVis * cubeRevealVis
-        if (m.hasCubeOnTitleRow && cubeCombinedVis > 0.001f) {
+        if (cubeVisible) {
             val cubeX: Dp
             val cubeY: Dp
             if (coverThemeDockLayout != null) {
@@ -2666,7 +3552,6 @@ private fun FullPlayerMetadataAndActionsLayer(
                 cubeX = m.portraitColX + m.portraitColW - m.buttonSize
                 cubeY = m.titleY + (measuredTextHeight - m.buttonSize) / 2
             }
-            val cubeBlur = ((1f - cubeCombinedVis) * 14f).dp + m.shareChromeBlur
             val cubeGenerating = spatialCoverState is SpatialCoverResolveState.Generating
             PlayerSpatialCubeButton(
                 active = spatialCoverRequested,
@@ -2676,46 +3561,49 @@ private fun FullPlayerMetadataAndActionsLayer(
                 miuixBackdrop = miuixBackdrop,
                 menuTint = menuTint,
                 inkColor = m.activeInk,
-                enabled = !m.shareActive && !tiledWallDragging && cubeCombinedVis > 0.1f,
+                enabled = metaInteractive && cubeVisible,
                 onClick = onToggleSpatialCover,
                 modifier = Modifier
                     .offset(cubeX, cubeY)
                     .size(m.buttonSize)
                     .graphicsLayer {
+                        val cubeModeVis = (1f - (m.p / 0.72f).coerceIn(0f, 1f))
+                        val cubeRevealVis = if (m.usesStageDock) m.stageRevealAlpha else 1f
+                        val cubeCombinedVis = cubeModeVis * cubeRevealVis
                         val visScale = cubeCombinedVis * tiledChromeAlpha
                         this.alpha = m.alpha * m.shareChromeAlpha * visScale
                         scaleX = 0.84f + 0.16f * visScale
                         scaleY = scaleX
-                    }
-                    .blur(cubeBlur, BlurredEdgeTreatment.Unbounded),
+                        setPlayerLayerBlur(m.shareChromeBlur)
+                    },
             )
         }
-        val moreVis = if (landscapeGeom != null) (1f - m.p * (1f - m.controlsVisibility)) else 1f
-        if (moreVis > 0.001f) {
+        if (moreVisible) {
             PlayerMoreActionButton(
                 expressive = expressive,
                 oneUi = oneUi,
                 miuixBackdrop = miuixBackdrop,
                 menuTint = menuTint,
-                enabled = !m.shareActive && !tiledWallDragging && moreVis > 0.1f,
+                enabled = metaInteractive && moreVisible,
                 onMore = onMore,
                 modifier = Modifier
-                    .offset(moreX, moreY)
+                    .offset {
+                        val pos = moreButtonPosition()
+                        IntOffset(pos.x.roundToPx(), pos.y.roundToPx())
+                    }
                     .size(m.buttonSize)
                     .graphicsLayer {
+                        val moreVis = if (landscapeGeom != null) 1f - m.p * (1f - m.controlsVisibility) else 1f
                         this.alpha = m.alpha * m.shareChromeAlpha * moreVis * tiledChromeAlpha
                         scaleX = 1f - .08f * m.p
                         scaleY = scaleX
-                    }
-                    .blur(
-                        m.shareChromeBlur + if (landscapeGeom != null) ((1f - moreVis) * 14f).dp else 0.dp,
-                        BlurredEdgeTreatment.Unbounded,
-                    ),
+                        setPlayerLayerBlur(m.shareChromeBlur)
+                    },
             )
         }
     }
 
-    if (m.alpha > 0f && m.p > 0f && queueBlend < .01f && m.controlsVisibility > .001f) {
+    if (singVisible && !appearance.singAndTranslationInMoreSheet) {
         val lowerMenuAnchorX = if (landscapeGeom != null) {
             landscapeGeom.rightPaneX
         } else if (m.squareCardFullscreen) {
@@ -2728,9 +3616,24 @@ private fun FullPlayerMetadataAndActionsLayer(
         } else {
             m.seekY - 50.dp
         }
-        // The small floating lyric-options puck was removed; lyric size and
-        // translation live in the player's overflow sheet now.
         val menuMaxTop = if (landscapeGeom != null) landscapeGeom.usableTop else m.effectiveStatus + 8.dp
+        // Restore the lyric options puck above the seek bar: translation / pronunciation /
+        // translation source (and lyric size when it is not hosted by the overflow sheet).
+        LyricOptionsMenu(
+            model = model,
+            backdrop = miuixBackdrop,
+            monetTint = menuTint,
+            anchorX = lowerMenuAnchorX,
+            anchorY = lowerMenuAnchorY,
+            screenWidth = m.w,
+            topInset = menuMaxTop,
+            showLyricSize = !appearance.lyricSizeInMoreSheet,
+            onExpandedChange = onLyricMenuExpanded,
+            modifier = Modifier.graphicsLayer {
+                this.alpha = m.alpha * m.p * m.controlsVisibility * m.shareChromeAlpha
+                setPlayerLayerBlur(m.shareChromeBlur)
+            },
+        )
         val singAnchorX = if (landscapeGeom != null) {
             landscapeGeom.rightPaneX + landscapeGeom.rightPaneWidth - 44.dp
         } else {
@@ -2744,10 +3647,147 @@ private fun FullPlayerMetadataAndActionsLayer(
             topInset = menuMaxTop,
             paneLeftX = lowerMenuAnchorX,
             modifier = Modifier
-                .graphicsLayer { this.alpha = m.alpha * m.p * m.controlsVisibility * m.shareChromeAlpha }
-                .blur(((1f - m.p + 1f - m.controlsVisibility) * 14f).dp + m.shareChromeBlur),
+                .graphicsLayer {
+                    this.alpha = m.alpha * m.p * m.controlsVisibility * m.shareChromeAlpha
+                    setPlayerLayerBlur(m.shareChromeBlur)
+                },
         )
     }
+}
+
+@Composable
+private fun PlayerProgressSliderHost(
+    model: AuraViewModel,
+    songKey: String,
+    appearance: NowPlayingConfig,
+    coverPalette: CorePalettes,
+    expressive: PlayerExpressiveColors?,
+    oneUi: PlayerOneUiColors?,
+    active: Boolean,
+    queueOpen: Boolean,
+    controlsVisibility: Float,
+    duration: Long,
+    scrub: Float?,
+    sliderMod: Modifier,
+    onScrub: (Float) -> Unit,
+    onFinish: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    // 高频 position 只在这个小叶子组合里读取，进度区其余部分与底部信息不再随 100ms 轮询重组。
+    val position = model.position
+    val value = scrub ?: if (duration > 0) position.toFloat() / duration else 0f
+    // 缓冲段比例：只在进度条叶子组合里读，缓冲位置仅在数值变化时才写入状态，不额外增加重组。
+    val bufferedFraction = if (appearance.showBufferedProgress && duration > 0) (model.bufferedPosition.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    val playing = model.playing && scrub == null
+    val surfaceStyle = LocalPlayerSurfaceStyle.current
+    val aodStatic = LocalStaticAod.current
+    // 切歌时重建滑块及其手势状态，避免旧歌的 dragging/dragFraction 残留到新歌。
+    key(songKey) {
+        when {
+            // 封面模拟 AOD：固定平面进度条，取消 HYPER/ONE 炫光、波纹与发光拖尾。
+            aodStatic -> PillSlider(
+                value = value,
+                label = tr("playback_progress", "播放进度"),
+                modifier = sliderMod,
+                onChange = onScrub,
+                onFinished = onFinish,
+                onCancelled = onCancel,
+                enabled = duration > 0 && !queueOpen,
+                inkColor = surfaceStyle.activeInk,
+                staticOnly = true,
+                buffered = bufferedFraction,
+            )
+            appearance.glowProgress != GlowProgressStyle.OFF -> {
+                val isLightGlowSurface = (expressive?.dark == false) || (oneUi?.dark == false) ||
+                    (!surfaceStyle.isDark && expressive == null && oneUi == null)
+                val glowAccent = oneUi?.accentDeep
+                    ?: expressive?.primary
+                    ?: surfaceStyle.glowAccent
+                    ?: vibrantCoverGlowColor(coverPalette, isLightSurface = isLightGlowSurface)
+                val glowTrack = when {
+                    oneUi != null -> oneUi.track.copy(alpha = if (oneUi.dark) .75f else .85f)
+                    expressive != null -> expressive.surfaceContainerHighest.copy(alpha = if (expressive.dark) .55f else .85f)
+                    else -> surfaceStyle.activeInk.copy(alpha = if (isLightGlowSurface) .18f else .28f)
+                }
+                GlowProgressSlider(
+                    style = appearance.glowProgress,
+                    value = value,
+                    playing = playing,
+                    label = tr("playback_progress", "播放进度"),
+                    accentColor = glowAccent,
+                    trackColor = glowTrack,
+                    isLightSurface = isLightGlowSurface,
+                    waveform = model.app.effects.outputWaveform,
+                    active = active && !queueOpen && controlsVisibility > .01f,
+                    modifier = sliderMod,
+                    onChange = onScrub,
+                    onFinished = onFinish,
+                    onCancelled = onCancel,
+                    enabled = duration > 0 && !queueOpen,
+                    buffered = bufferedFraction,
+                )
+            }
+            expressive != null -> MaterialWavyProgressSlider(
+                value = value,
+                playing = playing,
+                label = tr("playback_progress", "播放进度"),
+                activeColor = expressive.primary,
+                trackColor = expressive.surfaceContainerHighest.copy(alpha = if (expressive.dark) .55f else .85f),
+                modifier = sliderMod,
+                onChange = onScrub,
+                onFinished = onFinish,
+                onCancelled = onCancel,
+                enabled = duration > 0 && !queueOpen,
+                buffered = bufferedFraction,
+            )
+            oneUi != null -> OneUiPlayerProgressSlider(
+                value = value,
+                label = tr("playback_progress", "播放进度"),
+                colors = oneUi,
+                modifier = sliderMod,
+                onChange = onScrub,
+                onFinished = onFinish,
+                onCancelled = onCancel,
+                enabled = duration > 0 && !queueOpen,
+                buffered = bufferedFraction,
+            )
+            else -> PillSlider(
+                value = value,
+                label = tr("playback_progress", "播放进度"),
+                modifier = sliderMod,
+                onChange = onScrub,
+                onFinished = onFinish,
+                onCancelled = onCancel,
+                enabled = duration > 0 && !queueOpen,
+                inkColor = surfaceStyle.activeInk,
+                buffered = bufferedFraction,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerProgressStartTimeText(
+    model: AuraViewModel,
+    duration: Long,
+    scrub: Float?,
+    color: Color,
+    style: androidx.compose.ui.text.TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    // 时间文本 1Hz 更新：snapshotFlow 在协程里观察 position，只在秒数变化时写入状态。
+    val liveSecond by produceState(initialValue = model.position / 1000L, model) {
+        snapshotFlow { model.position / 1000L }.distinctUntilChanged().collect { value = it }
+    }
+    val displayMs = scrub?.let { (it * duration).toLong() } ?: (liveSecond * 1000L)
+    Text(
+        timeText(displayMs),
+        color = color,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        style = style,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -2769,7 +3809,16 @@ internal fun PlayerProgressSection(
     modifier: Modifier = Modifier,
 ) {
     var scrub by remember(song.key) { mutableStateOf<Float?>(null) }
-    val value = scrub ?: if (model.duration > 0) model.position.toFloat() / model.duration else 0f
+    val duration = model.duration
+    val finish: () -> Unit = {
+        val targetFraction = scrub
+        val total = model.duration
+        if (targetFraction != null && total > 0) {
+            model.seekTo((targetFraction * total).toLong())
+        }
+        scrub = null
+    }
+    val cancel: () -> Unit = { scrub = null }
     val sliderMod = Modifier
         .padding(horizontal = horizontalInset)
         .fillMaxWidth()
@@ -2777,64 +3826,23 @@ internal fun PlayerProgressSection(
         .then(if (queueOpen) Modifier.clearAndSetSemantics {} else Modifier)
     Column(modifier) {
         val surfaceStyle = LocalPlayerSurfaceStyle.current
-        when {
-            appearance.glowProgress != GlowProgressStyle.OFF -> {
-                val isLightGlowSurface = (expressive?.dark == false) || (oneUi?.dark == false) || (!surfaceStyle.isDark && expressive == null && oneUi == null)
-                val glowAccent = oneUi?.accentDeep
-                    ?: expressive?.primary
-                    ?: surfaceStyle.glowAccent
-                    ?: vibrantCoverGlowColor(coverPalette, isLightSurface = isLightGlowSurface)
-                val glowTrack = when {
-                    oneUi != null -> oneUi.track.copy(alpha = if (oneUi.dark) .75f else .85f)
-                    expressive != null -> expressive.surfaceContainerHighest.copy(alpha = if (expressive.dark) .55f else .85f)
-                    else -> surfaceStyle.activeInk.copy(alpha = if (isLightGlowSurface) .18f else .28f)
-                }
-                GlowProgressSlider(
-                    style = appearance.glowProgress,
-                    value = value,
-                    playing = model.playing && scrub == null,
-                    label = tr("playback_progress", "播放进度"),
-                    accentColor = glowAccent,
-                    trackColor = glowTrack,
-                    isLightSurface = isLightGlowSurface,
-                    waveform = model.app.effects.outputWaveform,
-                    active = active && !queueOpen && controlsVisibility > .01f,
-                    modifier = sliderMod,
-                    onChange = { scrub = it },
-                    onFinished = { model.seekTo(((scrub ?: value) * model.duration).toLong()); scrub = null },
-                    enabled = model.duration > 0 && !queueOpen,
-                )
-            }
-            expressive != null -> MaterialWavyProgressSlider(
-                value = value,
-                playing = model.playing && scrub == null,
-                label = tr("playback_progress", "播放进度"),
-                activeColor = expressive.primary,
-                trackColor = expressive.surfaceContainerHighest.copy(alpha = if (expressive.dark) .55f else .85f),
-                modifier = sliderMod,
-                onChange = { scrub = it },
-                onFinished = { model.seekTo(((scrub ?: value) * model.duration).toLong()); scrub = null },
-                enabled = model.duration > 0 && !queueOpen,
-            )
-            oneUi != null -> OneUiPlayerProgressSlider(
-                value = value,
-                label = tr("playback_progress", "播放进度"),
-                colors = oneUi,
-                modifier = sliderMod,
-                onChange = { scrub = it },
-                onFinished = { model.seekTo(((scrub ?: value) * model.duration).toLong()); scrub = null },
-                enabled = model.duration > 0 && !queueOpen,
-            )
-            else -> PillSlider(
-                value = value,
-                label = tr("playback_progress", "播放进度"),
-                modifier = sliderMod,
-                onChange = { scrub = it },
-                onFinished = { model.seekTo(((scrub ?: value) * model.duration).toLong()); scrub = null },
-                enabled = model.duration > 0 && !queueOpen,
-                inkColor = surfaceStyle.activeInk,
-            )
-        }
+        PlayerProgressSliderHost(
+            model = model,
+            songKey = song.key,
+            appearance = appearance,
+            coverPalette = coverPalette,
+            expressive = expressive,
+            oneUi = oneUi,
+            active = active,
+            queueOpen = queueOpen,
+            controlsVisibility = controlsVisibility,
+            duration = duration,
+            scrub = scrub,
+            sliderMod = sliderMod,
+            onScrub = { scrub = it },
+            onFinish = finish,
+            onCancel = cancel,
+        )
         Box(
             Modifier
                 .padding(horizontal = horizontalInset)
@@ -2847,16 +3855,16 @@ internal fun PlayerProgressSection(
             } else {
                 androidx.compose.ui.text.TextStyle.Default
             }
-            Text(
-                timeText(((scrub?.let { it * model.duration } ?: model.position.toFloat())).toLong()),
+            PlayerProgressStartTimeText(
+                model = model,
+                duration = duration,
+                scrub = scrub,
                 color = timeColor,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
                 style = timeStyle,
                 modifier = Modifier.align(Alignment.CenterStart),
             )
             Text(
-                timeText(model.duration),
+                timeText(duration),
                 color = timeColor,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -3004,8 +4012,9 @@ internal fun PlayerVolumeSection(
     expressive: PlayerExpressiveColors?,
     oneUi: PlayerOneUiColors?,
     height: Dp,
+    modifier: Modifier = Modifier,
 ) {
-    val volMod = Modifier.fillMaxWidth().height(height)
+    val volMod = Modifier.then(modifier).fillMaxWidth().height(height)
     when {
         expressive != null -> MaterialExpressiveVolumeSlider(colors = expressive, modifier = volMod)
         oneUi != null -> OneUiPlayerVolumeSlider(colors = oneUi, modifier = volMod)
@@ -3026,9 +4035,10 @@ private fun PlayerBottomActionsSection(
     bottomIcon: Dp,
     onLyrics: () -> Unit,
     onQueue: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().height(rowHeight),
+        modifier = modifier.fillMaxWidth().height(rowHeight),
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -3287,9 +4297,12 @@ internal fun computeMotionCoverOverlayAlpha(
 @Composable
 internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp = radius,
                   topEndRadius: Dp = radius, bottomEndRadius: Dp = bottomRadius,
+                  coverShapeOverride: Shape? = null,
+                  coverShapeProvider: (() -> Shape)? = null,
                   onClick: (() -> Unit)? = null,
                   onLongClick: (() -> Unit)? = null,
                   animation: CoverAnimation = CoverAnimation.DEFAULT, animate: Boolean = false, transitionKey: String = uri,
+                  vinylSpin: Boolean = false, spinActive: Boolean = false,
                   slideDistancePx: Float? = null,
                   mixVisual: btm.m.auraplayer.auramix.AuraMixVisualTransition? = null,
                   placeholderTint: Color = Color.White.copy(alpha = .3f),
@@ -3297,6 +4310,7 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
                   spatialState: SpatialCoverResolveState = SpatialCoverResolveState.Idle,
                   spatialActive: Boolean = false,
                   spatialTilt: Offset = Offset.Zero,
+                  spatialTiltProvider: (() -> Offset)? = null,
                   immersiveFeather: Float = 0f,
                   immersiveHorizontal: Boolean = false,
                   motionVideoPath: String? = null,
@@ -3326,7 +4340,8 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
         animationSpec = tween(320, easing = FastOutSlowInEasing),
         label = "spatialCoverCrossfade",
     )
-    val feather = immersiveFeather.coerceIn(0f, 1f)
+    // 黑胶是圆形唱片，不需要矩形封面的羽化玻璃背板/底部模糊层，否则圆形外会露出圆角矩形。
+    val feather = if (vinylSpin) 0f else immersiveFeather.coerceIn(0f, 1f)
     val coverBackdrop = rememberMiuixBackdrop { drawContent() }
     val featherMask = if (feather > 0.001f) {
         Modifier
@@ -3356,12 +4371,31 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
     } else {
         Modifier
     }
-    val coverShape = RoundedCornerShape(topStart = radius, topEnd = topEndRadius, bottomStart = bottomRadius, bottomEnd = bottomEndRadius)
+    val coverShape: Shape = coverShapeOverride ?: RoundedCornerShape(
+        topStart = radius,
+        topEnd = topEndRadius,
+        bottomStart = bottomRadius,
+        bottomEnd = bottomEndRadius,
+    )
+    val resolvedCoverShape: () -> Shape = { coverShapeProvider?.invoke() ?: coverShape }
+    val artShape: Shape = if (vinylSpin) CircleShape else coverShape
+    val resolvedArtShape: () -> Shape = { if (vinylSpin) CircleShape else resolvedCoverShape() }
     val placeholderColor = if (showPlaceholderBackground) Color.White.copy(alpha = .12f * (1f - feather)) else Color.Transparent
-    val adaptIrregular = LocalAdaptIrregularCovers.current && feather <= 0.001f && !immersiveHorizontal && uri.isNotBlank()
+    val adaptIrregular = LocalAdaptIrregularCovers.current && feather <= 0.001f && !immersiveHorizontal && !vinylSpin && uri.isNotBlank()
     val cachedRatio = rememberCoverAspectRatio(uri, enabled = adaptIrregular)
     var measuredRatio by remember(uri, adaptIrregular) { mutableStateOf<Float?>(null) }
     val coverAspectRatio = measuredRatio ?: cachedRatio
+    var spinAngle by remember { mutableFloatStateOf(0f) }
+    var spinLastAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(spinActive) { if (!spinActive) spinLastAt = 0L }
+    PlayerFrameEffect(enabled = vinylSpin && spinActive, fps = PLAYER_FRAME_30_FPS) { now ->
+        val last = spinLastAt
+        spinLastAt = now
+        if (last != 0L) {
+            val dt = ((now - last) / 1000f).coerceAtMost(.05f)
+            spinAngle = (spinAngle + dt * 20f) % 360f
+        }
+    }
     Box(
         modifier,
         contentAlignment = Alignment.Center,
@@ -3371,7 +4405,7 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
                 .then(if (adaptIrregular) Modifier.fitCoverAspectRatio(coverAspectRatio) else Modifier.fillMaxSize())
                 .then(
                     if (onClick == null) Modifier
-                    else Modifier.playerSurfaceClick(onClick, coverShape, onLongClick),
+                    else Modifier.playerSurfaceClick(onClick, if (vinylSpin) CircleShape else coverShape, onLongClick),
                 )
                 .then(featherMask),
             contentAlignment = Alignment.Center,
@@ -3382,7 +4416,7 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
                     .fillMaxSize()
                     .then(
                         if (coverBlurDp > 0.01f) {
-                            Modifier.clip(coverShape).blur(coverBlurDp.dp, BlurredEdgeTreatment(coverShape))
+                            Modifier.playerDynamicClip(resolvedCoverShape).blur(coverBlurDp.dp, BlurredEdgeTreatment(coverShape))
                         } else {
                             Modifier
                         },
@@ -3394,41 +4428,235 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
                         .fillMaxSize()
                         .then(if (feather > 0.001f && advancedMaterial) Modifier.miuixLayerBackdrop(coverBackdrop) else Modifier),
                 ) {
-                    if (uri.isNotBlank()) {
-                        AnimatedPlayerArtwork(
-                            artwork = uri,
-                            transitionKey = transitionKey,
-                            animation = animation,
-                            enabled = animate,
-                            shape = coverShape,
-                            placeholderBackgroundColor = placeholderColor,
-                            slideDistancePx = slideDistancePx,
-                            onAspectRatioResolved = if (adaptIrregular) ({ measuredRatio = it }) else null,
-                        )
-                    } else if (showPlaceholderBackground) {
+                    if (vinylSpin) {
+                        val spinNow = spinAngle
+                        // 黑胶唱片：旋转的沟槽盘面 + 固定高光层 + 旋转的中央封面标签 + 静止中心轴孔。
+                        // 高光不随盘面旋转，接近真实黑胶在固定光源下的反光效果。
                         Box(
                             Modifier
                                 .fillMaxSize()
-                                .clip(coverShape)
-                                .background(placeholderColor),
+                                .clip(CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Image(painterResource(R.drawable.ic_player_queue), null, Modifier.fillMaxSize(.3f * PlayerIconScale), colorFilter = ColorFilter.tint(placeholderTint))
+                            Canvas(
+                                Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { rotationZ = spinNow },
+                            ) {
+                                val r = min(size.width, size.height) / 2f
+                                val c = Offset(size.width / 2f, size.height / 2f)
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            Color(0xFF29292C),
+                                            Color(0xFF161618),
+                                            Color(0xFF0B0B0D),
+                                            Color(0xFF030304),
+                                        ),
+                                        center = Offset(size.width * 0.42f, size.height * 0.36f),
+                                        radius = r * 1.25f,
+                                    ),
+                                    radius = r,
+                                    center = c,
+                                )
+                                // 外圈倒角与亮边。
+                                drawCircle(
+                                    color = Color(0xFF2D2D31),
+                                    radius = r * 0.986f,
+                                    center = c,
+                                    style = Stroke(width = (r * 0.028f).coerceAtLeast(1f)),
+                                )
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.13f),
+                                    radius = r * 0.966f,
+                                    center = c,
+                                    style = Stroke(width = (r * 0.006f).coerceAtLeast(1f)),
+                                )
+                                // 细密同心沟槽：亮暗交替，让唱片质感更接近实体黑胶。
+                                val grooveStart = 0.61f
+                                val grooveEnd = 0.956f
+                                val grooveCount = 28
+                                for (i in 0 until grooveCount) {
+                                    val fraction = grooveStart + (grooveEnd - grooveStart) * i / (grooveCount - 1)
+                                    val alpha = when {
+                                        i % 7 == 0 -> 0.075f
+                                        i % 2 == 0 -> 0.040f
+                                        else -> 0.022f
+                                    }
+                                    drawCircle(
+                                        color = Color.White.copy(alpha = alpha),
+                                        radius = r * fraction,
+                                        center = c,
+                                        style = Stroke(width = (r * 0.0036f).coerceAtLeast(1f)),
+                                    )
+                                }
+                                // 音轨分隔环。
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.10f),
+                                    radius = r * 0.878f,
+                                    center = c,
+                                    style = Stroke(width = (r * 0.0052f).coerceAtLeast(1f)),
+                                )
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.08f),
+                                    radius = r * 0.742f,
+                                    center = c,
+                                    style = Stroke(width = (r * 0.0044f).coerceAtLeast(1f)),
+                                )
+                                // 两道很淡的弧形划痕，旋转时提供微弱的运动参照。
+                                drawArc(
+                                    color = Color.White.copy(alpha = 0.10f),
+                                    startAngle = 202f,
+                                    sweepAngle = 42f,
+                                    useCenter = false,
+                                    topLeft = Offset(c.x - r * 0.84f, c.y - r * 0.84f),
+                                    size = Size(r * 1.68f, r * 1.68f),
+                                    style = Stroke(width = (r * 0.004f).coerceAtLeast(1f), cap = StrokeCap.Round),
+                                )
+                                drawArc(
+                                    color = Color.White.copy(alpha = 0.06f),
+                                    startAngle = 24f,
+                                    sweepAngle = 26f,
+                                    useCenter = false,
+                                    topLeft = Offset(c.x - r * 0.905f, c.y - r * 0.905f),
+                                    size = Size(r * 1.81f, r * 1.81f),
+                                    style = Stroke(width = (r * 0.003f).coerceAtLeast(1f), cap = StrokeCap.Round),
+                                )
+                            }
+                            // 静止高光与边缘环：固定光源反射，不随唱片转动。
+                            Canvas(Modifier.fillMaxSize()) {
+                                val r = min(size.width, size.height) / 2f
+                                val c = Offset(size.width / 2f, size.height / 2f)
+                                drawCircle(
+                                    brush = Brush.sweepGradient(
+                                        0f to Color.Transparent,
+                                        0.055f to Color.White.copy(alpha = 0.145f),
+                                        0.135f to Color.White.copy(alpha = 0.035f),
+                                        0.21f to Color.Transparent,
+                                        0.50f to Color.Transparent,
+                                        0.555f to Color.White.copy(alpha = 0.10f),
+                                        0.635f to Color.White.copy(alpha = 0.022f),
+                                        0.71f to Color.Transparent,
+                                        1f to Color.Transparent,
+                                        center = c,
+                                    ),
+                                    radius = r,
+                                    center = c,
+                                )
+                                // 标签外圈凹槽和暗边。
+                                drawCircle(
+                                    color = Color.Black.copy(alpha = 0.68f),
+                                    radius = r * 0.585f,
+                                    center = c,
+                                    style = Stroke(width = (r * 0.022f).coerceAtLeast(1f)),
+                                )
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.10f),
+                                    radius = r * 0.558f,
+                                    center = c,
+                                    style = Stroke(width = (r * 0.007f).coerceAtLeast(1f)),
+                                )
+                                // 封面标签内侧细环，让圆形封面更像唱片贴标。
+                                drawCircle(
+                                    color = Color.Black.copy(alpha = 0.24f),
+                                    radius = r * 0.30f,
+                                    center = c,
+                                    style = Stroke(width = (r * 0.008f).coerceAtLeast(1f)),
+                                )
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.08f),
+                                    radius = r * 0.992f,
+                                    center = c,
+                                    style = Stroke(width = (r * 0.012f).coerceAtLeast(1f)),
+                                )
+                            }
+                            // 中央圆形专辑封面作为唱片标签（随唱片一起旋转）。
+                            if (uri.isNotBlank()) {
+                                Box(
+                                    Modifier
+                                        .fillMaxSize(.54f)
+                                        .graphicsLayer { rotationZ = spinNow }
+                                        .clip(CircleShape),
+                                ) {
+                                    AnimatedPlayerArtwork(
+                                        artwork = uri,
+                                        transitionKey = transitionKey,
+                                        animation = animation,
+                                        enabled = animate,
+                                        shape = CircleShape,
+                                        placeholderBackgroundColor = placeholderColor,
+                                        slideDistancePx = null,
+                                        onAspectRatioResolved = null,
+                                    )
+                                }
+                            } else if (showPlaceholderBackground) {
+                                Box(
+                                    Modifier
+                                        .fillMaxSize(.54f)
+                                        .graphicsLayer { rotationZ = spinNow }
+                                        .clip(CircleShape)
+                                        .background(placeholderColor),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(painterResource(R.drawable.ic_player_queue), null, Modifier.fillMaxSize(.3f * PlayerIconScale), colorFilter = ColorFilter.tint(placeholderTint))
+                                }
+                            }
+                            // 中心轴孔：深色孔洞 + 一圈金属垫片高光。
+                            Box(
+                                Modifier
+                                    .fillMaxSize(.075f)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF1B1B1D)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxSize(.46f)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF040405)),
+                                )
+                            }
+                        }
+                    } else {
+                        Box(Modifier.fillMaxSize()) {
+                            if (uri.isNotBlank()) {
+                                AnimatedPlayerArtwork(
+                                    artwork = uri,
+                                    transitionKey = transitionKey,
+                                    animation = animation,
+                                    enabled = animate,
+                                    shape = artShape,
+                                    shapeProvider = resolvedArtShape,
+                                    placeholderBackgroundColor = placeholderColor,
+                                    slideDistancePx = slideDistancePx,
+                                    onAspectRatioResolved = if (adaptIrregular) ({ measuredRatio = it }) else null,
+                                )
+                            } else if (showPlaceholderBackground) {
+                                Box(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .playerDynamicClip(resolvedArtShape)
+                                        .background(placeholderColor),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(painterResource(R.drawable.ic_player_queue), null, Modifier.fillMaxSize(.3f * PlayerIconScale), colorFilter = ColorFilter.tint(placeholderTint))
+                                }
+                            }
+                            if (!motionVideoPath.isNullOrBlank()) {
+                                AnimatedMotionCoverVideo(
+                                    videoPath = motionVideoPath,
+                                    playing = motionPlaying && !(spatialActive && spatialAssets != null),
+                                    visibleAlpha = motionOverlayAlpha,
+                                    modifier = Modifier.fillMaxSize().playerDynamicClip(resolvedArtShape),
+                                )
+                            }
                         }
                     }
-                    if (!motionVideoPath.isNullOrBlank()) {
-                        AnimatedMotionCoverVideo(
-                            videoPath = motionVideoPath,
-                            playing = motionPlaying && !(spatialActive && spatialAssets != null),
-                            visibleAlpha = motionOverlayAlpha,
-                            modifier = Modifier.fillMaxSize().clip(coverShape),
-                        )
-                    }
                     if (spatialAssets != null && showSpatial > 0.001f) {
-                        Box(Modifier.fillMaxSize().clip(coverShape).graphicsLayer { this.alpha = showSpatial }) {
+                        Box(Modifier.fillMaxSize().playerDynamicClip(resolvedArtShape).graphicsLayer { this.alpha = showSpatial }) {
                             SpatialCoverRenderer(
                                 assets = spatialAssets,
-                                tiltProvider = { spatialTilt },
+                                tiltProvider = spatialTiltProvider ?: { spatialTilt },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -3438,7 +4666,7 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
                     Box(
                         Modifier
                             .matchParentSize()
-                            .clip(coverShape)
+                            .playerDynamicClip(resolvedCoverShape)
                             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                             .progressiveTextureBlur(
                                 backdrop = coverBackdrop,
@@ -3465,7 +4693,7 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .clip(coverShape)
+                        .playerDynamicClip(resolvedCoverShape)
                         .background(Color.Black.copy(alpha = 0.36f * progressOverlayAlpha))
                         .graphicsLayer { this.alpha = progressOverlayAlpha },
                     contentAlignment = Alignment.Center,
@@ -3511,16 +4739,16 @@ internal fun Cover(uri: String, modifier: Modifier, radius: Dp, bottomRadius: Dp
             val toAlpha = progress
             val context = LocalContext.current
             val fromReq = remember(mixVisual.fromArtwork, context) {
-                if (mixVisual.fromArtwork.isNotBlank()) ImageRequest.Builder(context).data(mixVisual.fromArtwork).size(1600).precision(Precision.INEXACT).build() else null
+                if (mixVisual.fromArtwork.isNotBlank()) ImageRequest.Builder(context).data(mixVisual.fromArtwork.kugouArtworkAt(1024)).size(1600).precision(Precision.INEXACT).build() else null
             }
             val toReq = remember(mixVisual.toArtwork, context) {
-                if (mixVisual.toArtwork.isNotBlank()) ImageRequest.Builder(context).data(mixVisual.toArtwork).size(1600).precision(Precision.INEXACT).build() else null
+                if (mixVisual.toArtwork.isNotBlank()) ImageRequest.Builder(context).data(mixVisual.toArtwork.kugouArtworkAt(1024)).size(1600).precision(Precision.INEXACT).build() else null
             }
-            Box(Modifier.fillMaxSize().clip(coverShape).graphicsLayer { alpha = fromAlpha }.blur((progress * 26f).dp)) {
+            Box(Modifier.fillMaxSize().playerDynamicClip(resolvedCoverShape).graphicsLayer { alpha = fromAlpha }.blur((progress * 14f).dp)) {
                 if (fromReq != null) AsyncImage(fromReq, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                else if (uri.isNotBlank()) AnimatedPlayerArtwork(uri, transitionKey, animation, animate, shape = coverShape, placeholderBackgroundColor = placeholderColor)
+                else if (uri.isNotBlank()) AnimatedPlayerArtwork(uri, transitionKey, animation, animate, shape = coverShape, shapeProvider = resolvedCoverShape, placeholderBackgroundColor = placeholderColor)
             }
-            Box(Modifier.fillMaxSize().clip(coverShape).graphicsLayer { alpha = toAlpha }.blur(((1f - progress) * 26f).dp)) {
+            Box(Modifier.fillMaxSize().playerDynamicClip(resolvedCoverShape).graphicsLayer { alpha = toAlpha }.blur(((1f - progress) * 14f).dp)) {
                 if (toReq != null) AsyncImage(toReq, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
         }
@@ -3710,6 +4938,21 @@ private fun PlayerQueue(
 
     val currentItems by rememberUpdatedState(displayItems)
 
+    // 当前曲目变化（自动切歌 / 外部播放 / 历史回退）时自动把队列滚回当前项并居中。
+    LaunchedEffect(model.queueIndex, displayItems) {
+        if (draggingId != null || settlingId != null) return@LaunchedEffect
+        val target = displayItems.indexOfFirst { it.originalIndex == model.queueIndex }
+        if (target < 0) return@LaunchedEffect
+        delay(60L)
+        if (draggingId != null || settlingId != null) return@LaunchedEffect
+        val visible = list.layoutInfo.visibleItemsInfo
+        if (visible.none { it.index == target }) {
+            val rowPx = with(density) { 56.dp.toPx() }.toInt()
+            val centerOffset = -((list.layoutInfo.viewportSize.height - rowPx) / 2).coerceAtLeast(0)
+            list.animateScrollToItem(target, centerOffset)
+        }
+    }
+
     fun startDrag(id: String) {
         val startIdx = currentItems.indexOfFirst { it.id == id }
         if (startIdx < 0) return
@@ -3774,14 +5017,14 @@ private fun PlayerQueue(
             settlingId = id
             scope.launch {
                 settlingOffset.snapTo(settledFrom)
-                settlingOffset.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 420f))
+                settlingOffset.animateTo(0f, AuraMotion.settle())
                 if (settlingId == id) settlingId = null
             }
         }
     }
 
     Box(modifier) {
-    LazyColumn(
+    WheelLazyColumn(
         state = list,
         modifier = Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
             drawContent()
@@ -3809,7 +5052,7 @@ private fun PlayerQueue(
             }
             val dragScale by animateFloatAsState(
                 targetValue = if (isDragging) 1.02f else 1f,
-                animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+                animationSpec = AuraMotion.sheet(),
                 label = "queue_drag_scale_${item.id}",
             )
             val dragAlpha by animateFloatAsState(
@@ -3983,8 +5226,20 @@ internal fun PlayerButton(icon: Int, label: String, color: Color, iconSize: Dp, 
 }
 
 @Composable
-private fun MiniLyricLine(text: String, color: Color, fontSize: androidx.compose.ui.unit.TextUnit, lineHeight: androidx.compose.ui.unit.TextUnit) {
-    // 单行歌词：进出都是小幅上滑 + 柔和淡入淡出，模糊只做轻微柔化。
+private fun MiniLyricLine(text: String, color: Color, fontSize: androidx.compose.ui.unit.TextUnit, lineHeight: androidx.compose.ui.unit.TextUnit, static: Boolean = false) {
+    if (static) {
+        Text(
+            text,
+            color = color,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        return
+    }
+    // 单行歌词：进出都是小幅上滑 + 柔和淡出，模糊只做轻微柔化。
     // 位移过大会和整块淡入叠加，看起来像两个图层在互相推挤。
     AnimatedContent(
         targetState = text,
@@ -4012,31 +5267,43 @@ private fun MiniLyricLine(text: String, color: Color, fontSize: androidx.compose
 }
 
 @Composable
-private fun PillSlider(value: Float, label: String, modifier: Modifier, onChange: (Float) -> Unit,
-                       onFinished: () -> Unit, enabled: Boolean = true,
-                       inkColor: Color = LocalPlayerSurfaceStyle.current.activeInk) {
+internal fun PillSlider(value: Float, label: String, modifier: Modifier, onChange: (Float) -> Unit,
+                       onFinished: () -> Unit, onCancelled: () -> Unit = onFinished, enabled: Boolean = true,
+                       inkColor: Color = LocalPlayerSurfaceStyle.current.activeInk,
+                       staticOnly: Boolean = false,
+                       buffered: Float = 0f) {
     val isDark = LocalPlayerSurfaceStyle.current.isDark
-    val change by rememberUpdatedState(onChange); val finish by rememberUpdatedState(onFinished)
+    val change by rememberUpdatedState(onChange); val finish by rememberUpdatedState(onFinished); val cancel by rememberUpdatedState(onCancelled)
     var dragging by remember { mutableStateOf(false) }
-    val hyperGlow by animateFloatAsState(if (dragging) 1f else 0f, tween(160, easing = FastOutSlowInEasing), label = "volumeHyperGlow")
+    val hyperGlow by animateFloatAsState(
+        if (!staticOnly && dragging) 1f else 0f,
+        if (staticOnly) snap() else tween(160, easing = FastOutSlowInEasing),
+        label = "volumeHyperGlow",
+    )
     Canvas(modifier.semantics {
         contentDescription = label; progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(0f, 1f), 0f..1f)
         if (enabled) setProgress { change(it.coerceIn(0f, 1f)); finish(); true } else disabled()
     }.pointerInput(enabled) {
         if (enabled) awaitEachGesture {
-            val down = awaitFirstDown(); down.consume(); dragging = true; change((down.position.x / size.width).coerceIn(0f, 1f))
-            var pressed = true
-            while (pressed) {
-                val event = awaitPointerEvent(); val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
-                pointer.consume(); change((pointer.position.x / size.width).coerceIn(0f, 1f)); pressed = pointer.pressed
+            val down = awaitFirstDown(); down.consume(); dragging = true
+            var released = false
+            try {
+                change((down.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f))
+                var pressed = true
+                while (pressed) {
+                    val event = awaitPointerEvent(); val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                    pointer.consume(); change((pointer.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)); pressed = pointer.pressed
+                    if (!pressed) released = true
+                }
+            } finally {
+                dragging = false
+                if (released) finish() else cancel()
             }
-            dragging = false
-            finish()
         }
     }) {
         val thickness = min(8.dp.toPx(), size.height)
         val top = (size.height - thickness) / 2
-        if (hyperGlow > 0.02f) {
+        if (!staticOnly && hyperGlow > 0.02f) {
             // 拖动时套用歌曲进度条同款 HYPER 炫光。
             drawHyperGlowProgress(
                 fraction = value.coerceIn(0f, 1f),
@@ -4048,6 +5315,11 @@ private fun PillSlider(value: Float, label: String, modifier: Modifier, onChange
             )
         } else {
             drawRoundRect(inkColor.copy(alpha = if (isDark) .32f else .18f), Offset(0f, top), Size(size.width, thickness), CornerRadius(thickness / 2))
+            // 缓冲段：已下载/已缓存到但还没播放到的部分，介于轨道与播放填充之间的不透明度。
+            val bufferedWidth = size.width * buffered.coerceIn(0f, 1f)
+            if (bufferedWidth > 1f && buffered > value) {
+                drawRoundRect(inkColor.copy(alpha = if (isDark) .50f else .40f), Offset(0f, top), Size(bufferedWidth, thickness), CornerRadius(thickness / 2))
+            }
             val fill = size.width * value.coerceIn(0f, 1f)
             if (fill > 0) drawRoundRect(inkColor.copy(alpha = if (isDark) .82f else .78f), Offset(0f, top), Size(fill, thickness), CornerRadius(thickness / 2))
         }
@@ -4083,18 +5355,15 @@ private fun VolumeControl(modifier: Modifier) {
     val usbStatus by effects.usbStatus.collectAsState()
     val effectsState by effects.state.collectAsState()
     val usbActive = usbStatus is UsbExclusiveStatus.Active
-    val manager = remember(context) { context.getSystemService(AudioManager::class.java) }
-    val max = remember(manager) { manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
-    var volume by remember { mutableFloatStateOf(manager.getStreamVolume(AudioManager.STREAM_MUSIC) / max.toFloat()) }
+    val volumeController = rememberMediaVolumeController()
+    var dragVolume by remember { mutableFloatStateOf(volumeController.systemFraction) }
     var adjusting by remember { mutableStateOf(false) }
-    LaunchedEffect(manager, usbActive) {
-        while (true) {
-            if (!adjusting && !usbActive) volume = manager.getStreamVolume(AudioManager.STREAM_MUSIC) / max.toFloat()
-            delay(300)
-        }
+    val displayedVolume = when {
+        usbActive -> if (adjusting) dragVolume else effectsState.usbVolume
+        adjusting -> dragVolume
+        else -> volumeController.systemFraction
     }
-    val displayedVolume = if (usbActive) (if (adjusting) volume else effectsState.usbVolume) else volume
-    val sliderEnabled = usbActive || !manager.isVolumeFixed
+    val sliderEnabled = usbActive || !volumeController.isVolumeFixed
     val volumeDownInteraction = remember { MutableInteractionSource() }
     val volumeUpInteraction = remember { MutableInteractionSource() }
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
@@ -4105,21 +5374,24 @@ private fun VolumeControl(modifier: Modifier) {
             enabled = sliderEnabled,
             onClick = {
                 if (usbActive) {
-                    volume = effects.stepUsbVolume(increase = false, showHud = false)
+                    dragVolume = effects.stepUsbVolume(increase = false, showHud = false)
                 } else {
-                    volume = stepMediaVolume(manager, max, increase = false)
+                    dragVolume = volumeController.step(increase = false)
                 }
             },
         )
-        PillSlider(displayedVolume, tr("media_volume", "媒体音量"), Modifier.weight(1f).height(44.dp), onChange = {
+        PillSlider(displayedVolume, tr("media_volume", "媒体音量"), Modifier.weight(1f).height(44.dp), staticOnly = LocalStaticAod.current, onChange = {
             adjusting = true
-            volume = it
+            dragVolume = it
             if (usbActive) {
                 effects.setUsbVolume(it, showHud = false)
             } else {
-                manager.setStreamVolume(AudioManager.STREAM_MUSIC, (it * max).roundToInt(), 0)
+                volumeController.set(it)
             }
-        }, onFinished = { adjusting = false }, enabled = sliderEnabled)
+        }, onFinished = {
+            adjusting = false
+            if (!usbActive) volumeController.refresh()
+        }, enabled = sliderEnabled)
         Speaker(
             loud = true,
             modifier = Modifier.size(40.dp),
@@ -4127,9 +5399,9 @@ private fun VolumeControl(modifier: Modifier) {
             enabled = sliderEnabled,
             onClick = {
                 if (usbActive) {
-                    volume = effects.stepUsbVolume(increase = true, showHud = false)
+                    dragVolume = effects.stepUsbVolume(increase = true, showHud = false)
                 } else {
-                    volume = stepMediaVolume(manager, max, increase = true)
+                    dragVolume = volumeController.step(increase = true)
                 }
             },
         )
@@ -4219,4 +5491,3 @@ private fun localAudioText(model: AuraViewModel): String = model.localAudioDetai
         if (detail.bitrate > 0) add("${(detail.bitrate / 1000.0).roundToInt()} ${tr("kbps", "kb/s")}")
     }.joinToString(" · ")
 }?.takeIf(String::isNotBlank) ?: tr("audio_details_loading", "正在读取音频信息…")
-

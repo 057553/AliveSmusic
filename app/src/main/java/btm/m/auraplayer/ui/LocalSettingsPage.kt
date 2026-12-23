@@ -139,7 +139,7 @@ fun LocalSettingsPage(model: AuraViewModel, padding: PaddingValues) {
         }
     }
 
-    LazyColumn(
+    WheelLazyColumn(
         pageContentModifier(),
         state = listState,
         contentPadding = padding,

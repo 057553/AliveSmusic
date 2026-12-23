@@ -185,17 +185,19 @@ internal fun HomeSearchOverlay(
         val filterRows = (if (showScopeTabs) 1 else 0) + (if (showCategoryTabs) 1 else 0)
         val hasFilters = filterContent != null && filterRows > 0
         val auraLayout = LocalAuraLayout.current
-        // 平板宽横屏：第一行「搜索框 + 取消」，第二行筛选条；三者（含结果列表）统一宽度对齐。
-        val inlineFilters = hasFilters && auraLayout.tablet && auraLayout.landscape && maxWidth >= 820.dp
-        val fieldTop = if (inlineFilters) topInset + 10.dp else topInset + 64.dp
+        // 平板横屏，以及手机横屏（左侧挂 Rail 时）统一成同一套宽横屏布局：
+        // 第一行「搜索框 + 取消」，第二行筛选条；三者（含结果列表）统一宽度并从 Rail 右侧对齐。
+        val landscapeLayout = auraLayout.landscape && (auraLayout.tablet || railInset > 0.dp) && maxWidth >= 820.dp
+        val inlineFilters = hasFilters && landscapeLayout
+        val fieldTop = if (landscapeLayout) topInset + 10.dp else topInset + 64.dp
         val filtersHeight = when {
             !hasFilters -> 0.dp
-            inlineFilters -> 56.dp
+            landscapeLayout -> 56.dp
             filterRows == 1 -> 58.dp
             else -> 116.dp
         }
-        // 平板上筛选条独占一行，结果列表从「搜索框行 + 间距 + 筛选行 + 间距」之后开始。
-        val resultsTop = if (inlineFilters) fieldTop + 56.dp + 8.dp + filtersHeight + 12.dp
+        // 横屏宽布局下筛选条独占一行，结果列表从「搜索框行 + 间距 + 筛选行 + 间距」之后开始。
+        val resultsTop = if (landscapeLayout) fieldTop + 56.dp + 8.dp + filtersHeight + 12.dp
         else fieldTop + 76.dp + filtersHeight
         val resultsFadeEnd = resultsTop - 4.dp
         val source = anchorInWindow.translate(-origin)
@@ -205,14 +207,14 @@ internal fun HomeSearchOverlay(
         val buttonGap = 8.dp
         val contentStart = railInset + fieldMargin
         val availableWidth = maxWidth - contentStart - fieldMargin
-        val rowWidth = if (inlineFilters) minOf(availableWidth, 1080.dp) else minOf(availableWidth, 720.dp)
+        val rowWidth = if (landscapeLayout) minOf(availableWidth, 1080.dp) else minOf(availableWidth, 720.dp)
         val fieldHeight = 56.dp
         val targetLeft: Dp
         val fieldLeft: Dp
         val fieldWidth: Dp
         val filterLeft: Dp
         val filterWidth: Dp
-        if (inlineFilters) {
+        if (landscapeLayout) {
             // 第一行整行宽 rowWidth；搜索框占满除取消钮外的部分，取消钮贴右缘。
             // 筛选条与结果列表都直接用 rowWidth，三者左右边缘完全对齐。
             targetLeft = contentStart + rowWidth - buttonSize
@@ -221,17 +223,17 @@ internal fun HomeSearchOverlay(
             filterLeft = contentStart
             filterWidth = rowWidth
         } else {
-            // 手机端保持原有布局：搜索框贴右、上限 560dp，取消钮紧跟其右，不受平板单行改造影响。
+            // 手机竖屏保持原有布局：搜索框贴右、上限 560dp，取消钮紧跟其右。
             fieldWidth = minOf(maxWidth - fieldMargin * 2 - buttonSize - buttonGap, 560.dp)
             fieldLeft = maxWidth - fieldMargin - buttonSize - buttonGap - fieldWidth
             targetLeft = fieldLeft + fieldWidth + buttonGap
             filterLeft = 0.dp
             filterWidth = maxWidth
         }
-        val filterTop = if (inlineFilters) fieldTop + 56.dp + 8.dp else fieldTop + 64.dp
+        val filterTop = if (landscapeLayout) fieldTop + 56.dp + 8.dp else fieldTop + 64.dp
         val targetTop = fieldTop + (fieldHeight - buttonSize) / 2
         // 结果列表在单行模式下与整行（含筛选区）左对齐，宽度用满，避免右列溢出屏幕。
-        val listLeft = if (inlineFilters) contentStart else fieldLeft
+        val listLeft = if (landscapeLayout) contentStart else fieldLeft
         val listWidth = rowWidth
         val sourceLeft = with(density) { source.center.x.toDp() } - buttonSize / 2
         val sourceTop = with(density) { source.center.y.toDp() } - buttonSize / 2
@@ -281,12 +283,12 @@ internal fun HomeSearchOverlay(
                 }, label = "searchResults",
             ) { snapshot ->
                 val listState = rememberLazyListState()
-                val resultColumns = if (LocalAuraLayout.current.tablet) 2 else 1
-                LazyColumn(
+                val resultColumns = if (LocalAuraLayout.current.tablet || landscapeLayout) 2 else 1
+                WheelLazyColumn(
                     Modifier.fillMaxSize().imePadding(),
                     state = listState,
                     userScrollEnabled = expanded && contentAlpha > .98f,
-                    contentPadding = if (inlineFilters) PaddingValues(start = contentStart, end = fieldMargin,
+                    contentPadding = if (landscapeLayout) PaddingValues(start = contentStart, end = fieldMargin,
                         top = resultsTop, bottom = 144.dp)
                     else PaddingValues(start = fieldLeft, end = fieldLeft,
                         top = resultsTop, bottom = 144.dp),
@@ -402,7 +404,7 @@ internal fun HomeSearchOverlay(
                     ),
             )
         }
-        if (!inlineFilters) {
+        if (!landscapeLayout) {
             Text(searchTitle,
                 modifier = Modifier.offset(y = topInset + 12.dp).fillMaxWidth().height(40.dp)
                     .searchContentMotion(contentAlpha).wrapContentSize(Alignment.Center),
@@ -438,7 +440,7 @@ internal fun HomeSearchOverlay(
         // Draw the elevation at the overlay root, above the field and below the button.
         // The glass button records its own layer and can swallow a child shadow; a
         // sibling canvas keeps the falloff on screen exactly like the navigation bar.
-        SearchButtonShadow(buttonLeft, buttonTop, buttonSize, dark)
+        if (navigationStyle != NavigationStyle.SMOOTH.preferenceValue) SearchButtonShadow(buttonLeft, buttonTop, buttonSize, dark)
         SearchRoundButton(
             backdrop = foregroundBackdrop, size = buttonSize, primary = primaryButton, navigationStyle = navigationStyle,
             miuixBackdrop = if (navigationStyle == NavigationStyle.HYPER_OS.preferenceValue && config.material == SearchMaterial.FOLLOW_GLOBAL) {
@@ -766,6 +768,51 @@ internal fun SearchRoundButton(
     drawShadow: Boolean = true,
     onClick: () -> Unit,
 ) {
+    if (!forceSoftSurface && !useSearchMaterial && navigationStyle == NavigationStyle.SMOOTH.preferenceValue) {
+        // 流畅材质：纯色半透明圆钮，不做实时模糊采样、不做阴影/内晕光/图标模糊。
+        val scheme = MiuixTheme.colorScheme
+        val branchDark = scheme.surface.luminance() < .5f
+        val fill = when {
+            primary -> scheme.primary.copy(alpha = .88f)
+            branchDark -> Color(0xFF1E1E1E).copy(alpha = .86f)
+            else -> Color(0xFFF7F7F7).copy(alpha = .90f)
+        }
+        val ink = if (primary) scheme.onPrimary else scheme.onSurface
+        Box(
+            modifier
+                .requiredSize(size)
+                .graphicsLayer { alpha = motionAlpha }
+                .clip(CircleShape)
+                .background(fill, CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = enabled,
+                    onClick = onClick,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (iconRes != null) {
+                androidx.compose.foundation.Image(
+                    painterResource(iconRes), tr("next_track", "下一曲"),
+                    Modifier.size(24.dp).graphicsLayer { alpha = 1f - closeProgress },
+                    colorFilter = ColorFilter.tint(ink),
+                )
+            } else {
+                Icon(
+                    icon ?: MiuixIcons.Symbol.Search.toImageVector(),
+                    if (closeProgress < .5f) tr("category_search_open", "搜索音乐") else null,
+                    Modifier.size(24.dp).graphicsLayer { alpha = 1f - closeProgress }, tint = ink,
+                )
+            }
+            Icon(
+                MiuixIcons.Symbol.Close1.toImageVector(),
+                if (closeProgress >= .5f) tr("category_search_close", "关闭搜索") else null,
+                Modifier.size(24.dp).graphicsLayer { alpha = closeProgress }, tint = ink,
+            )
+        }
+        return
+    }
     if (!forceSoftSurface && !useSearchMaterial && navigationStyle == NavigationStyle.HYPER_OS.preferenceValue) {
         val hostDark = MiuixTheme.colorScheme.surface.luminance() < .5f
         SearchActionShadowHost(size, hostDark, modifier, drawShadow) { buttonModifier ->
@@ -954,6 +1001,10 @@ private fun Modifier.searchGlass(
     colorStyle: Boolean,
     shadow: (() -> Shadow?)? = { SearchMaterialTokens.shadow(SearchMaterialTokens.Card, dark) },
 ): Modifier {
+    // 流畅材质：纯色半透明表面，无实时模糊采样、无阴影/内晕光。
+    if (navigationStyle == NavigationStyle.SMOOTH.preferenceValue) {
+        return background(surfaceColor.copy(alpha = if (dark) .86f else .90f), shape)
+    }
     if (LocalAdvancedMaterialEnabled.current && isRuntimeShaderSupported()) {
         return softGlassSurface(
             backdrop = backdrop,
@@ -1006,15 +1057,16 @@ private fun SearchGlassCard(
     plain: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val smoothCard = navigationStyle == NavigationStyle.SMOOTH.preferenceValue
     if (plain) {
         val shape = RoundedCornerShape(18.dp)
         Card(
             modifier = Modifier.fillMaxWidth()
-                .materialSurfaceShadow(
+                .then(if (smoothCard) Modifier else Modifier.materialSurfaceShadow(
                     shape,
                     SearchMaterialTokens.shadow(SearchMaterialTokens.Card, dark),
                     material.shadowScale(),
-                )
+                ))
                 .border(0.8.dp, MiuixTheme.colorScheme.outline.copy(alpha = .12f), shape),
             cornerRadius = 18.dp,
             colors = CardDefaults.defaultColors(
@@ -1031,11 +1083,11 @@ private fun SearchGlassCard(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .materialSurfaceShadow(
+                .then(if (smoothCard) Modifier else Modifier.materialSurfaceShadow(
                     oneShape,
                     SearchMaterialTokens.shadow(SearchMaterialTokens.Card, dark),
                     material.shadowScale(),
-                )
+                ))
                 .border(BorderStroke(0.75.dp, Color(palette.divider)), oneShape),
             cornerRadius = OneUiCardRadius,
             colors = CardDefaults.defaultColors(color = Color(palette.card)),
@@ -1049,11 +1101,11 @@ private fun SearchGlassCard(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .materialSurfaceShadow(
+                .then(if (smoothCard) Modifier else Modifier.materialSurfaceShadow(
                     m3Shape,
                     SearchMaterialTokens.shadow(SearchMaterialTokens.Card, dark),
                     material.shadowScale(),
-                )
+                ))
                 .border(BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = .28f)), m3Shape),
             cornerRadius = 24.dp,
             colors = CardDefaults.defaultColors(color = scheme.surfaceContainerLow),
@@ -1068,11 +1120,11 @@ private fun SearchGlassCard(
     } }
     val surface = MiuixTheme.colorScheme.surfaceContainer
     Card(modifier = Modifier.fillMaxWidth()
-        .materialSurfaceShadow(
+        .then(if (smoothCard) Modifier else Modifier.materialSurfaceShadow(
             shape,
             SearchMaterialTokens.shadow(SearchMaterialTokens.Card, dark),
             material.shadowScale(),
-        )
+        ))
         .searchGlass(backdrop, shape, surface, navigationStyle, material, dark, colorStyle, shadow = null)
         .clip(shape).then(highlight.gestureModifier).then(highlight.modifier),
         cornerRadius = 22.5.dp, colors = CardDefaults.defaultColors(color = Color.Transparent), content = content)

@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import btm.m.auraplayer.ui.AuraRoot
+import btm.m.auraplayer.ui.player.PlayerRefreshRateController
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -20,6 +21,8 @@ class MainActivity : ComponentActivity() {
     }
     var mediaPlayerRequest by mutableIntStateOf(0); private set
     var floatingLyricsSettingsRequest by mutableIntStateOf(0); private set
+    /** 首页卡片等入口请求展开全屏播放器。 */
+    fun requestOpenPlayer() { mediaPlayerRequest++ }
     private val model by viewModels<AuraViewModel>()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,6 +35,7 @@ class MainActivity : ComponentActivity() {
         mediaPlayerRequest = savedInstanceState?.getInt("mediaPlayerRequest", 0) ?: 0
         floatingLyricsSettingsRequest = savedInstanceState?.getInt("floatingLyricsSettingsRequest", 0) ?: 0
         if (savedInstanceState == null) acceptMediaIntent(intent)
+        PlayerRefreshRateController.reapply(this)
         setContent { AuraRoot(model) }
     }
     override fun onNewIntent(intent: Intent) {
@@ -41,8 +45,14 @@ class MainActivity : ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
+        // 回前台时重新应用当前场景的刷新率偏好，避免被 ROM 降回 60Hz 后未恢复。
+        PlayerRefreshRateController.reapply(this)
         // 回前台时校验登录态：Cookie 过期后能主动提示，而不是等接口 401 才显示空列表。
         model.validateSessions()
+    }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) PlayerRefreshRateController.reapply(this)
     }
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("mediaPlayerRequest", mediaPlayerRequest)

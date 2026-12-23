@@ -18,6 +18,9 @@ internal fun normalizeHomeContent(value: String?) = when (value) {
 
 internal val NAVIGATION_OFFSET_DP_RANGE = -64..96
 internal val UI_SCALE_PERCENT_HUNDREDTHS_RANGE = 4_000..20_000
+internal val SEAMLESS_SPEED_RANGE = 0.5f..2.0f
+internal val SEAMLESS_DIM_RANGE = 0f..0.6f
+internal const val DEFAULT_SEAMLESS_DIM = 0.32f
 internal const val DEFAULT_UI_SCALE_PERCENT = 100
 internal val LOCAL_BANNER_HEIGHT_DP_RANGE = 80..360
 internal val HOME_BACKGROUND_BLUR_DP_RANGE = 8..120
@@ -190,6 +193,32 @@ enum class HomeBackgroundStyle {
     COLOR_BLUR,
 }
 
+/** 设置页与底栏页面的背景色来源。 */
+enum class PageBackgroundMode(val prefValue: String) {
+    DEFAULT("default"),
+    CUSTOM("custom"),
+    COVER_COLOR("cover_color"),
+    COVER_COLOR_BLUR("cover_color_blur"),
+    COVER_BLUR("cover_blur");
+
+    companion object {
+        fun fromPreference(raw: String?): PageBackgroundMode =
+            entries.firstOrNull { it.prefValue == raw } ?: DEFAULT
+    }
+}
+
+/** 底栏导航页顶部标题的显示方式。 */
+enum class NavigationTitleMode(val prefValue: String) {
+    COLLAPSED("collapsed"),
+    NORMAL("normal"),
+    HIDDEN("hidden");
+
+    companion object {
+        fun fromPreference(raw: String?): NavigationTitleMode =
+            entries.firstOrNull { it.prefValue == raw } ?: NORMAL
+    }
+}
+
 enum class ColorExtractionMode(val prefValue: String) {
     OFF("off"),
     OKLAB("oklab"),
@@ -225,8 +254,25 @@ enum class HomeSectionTarget {
     KUGOU,
 }
 
+/** 媒体通知左右两个自定义按钮可执行的动作。 */
+enum class NotificationButtonAction(val prefValue: String) {
+    NONE("none"),
+    FAVORITE("favorite"),
+    PLAYBACK_MODE("playback_mode"),
+    FLOATING_LYRICS("floating_lyrics"),
+    SLEEP_TIMER("sleep_timer"),
+    SHARE("share");
+
+    companion object {
+        fun fromPreference(raw: String?, default: NotificationButtonAction = NONE): NotificationButtonAction =
+            entries.firstOrNull { it.prefValue == raw } ?: default
+    }
+}
+
 internal val NETEASE_HOME_SECTION_IDS = listOf(
     "daily_radar",
+    "personal_fm",
+    "shuffle_pick",
     "singles",
     "recent",
     "recommend",
@@ -238,6 +284,7 @@ internal val NETEASE_HOME_SECTION_IDS = listOf(
 
 internal val QQ_HOME_SECTION_IDS = listOf(
     "daily_radar",
+    "shuffle_pick",
     "singles",
     "playlists",
     "charts",
@@ -246,6 +293,9 @@ internal val QQ_HOME_SECTION_IDS = listOf(
 
 internal val KUGOU_HOME_SECTION_IDS = listOf(
     "daily_radar",
+    "today_pick",
+    "personal_fm",
+    "shuffle_pick",
     "singles",
     "playlists",
     "charts",
@@ -344,6 +394,8 @@ enum class AppGlassMaterial(val preferenceValue: String) {
          */
         fun forNavigation(navigation: String?): AppGlassMaterial = when (navigation) {
             "liquid_glass" -> GLASS
+            // 流畅材质：关闭全部实时模糊采样与高级材质，由底部栏/迷你播放器等自带的纯色半透明表面接管。
+            "smooth" -> SOLID
             else -> SOFT_GLASS
         }
     }
@@ -410,6 +462,18 @@ data class Appearance(
     val labels: String = "icon_and_text",
     val predictive: Boolean = true,
     val maxBackProgress: Float = .9f,
+    /** 一镜展开动画总开关；关闭后回到经典的滑动+淡入页面切换。 */
+    val seamlessAnimationEnabled: Boolean = true,
+    /** 一镜展开动画速率倍率（1=默认），作用于展开/收起弹簧刚度。 */
+    val seamlessSpeed: Float = 1f,
+    /** 一镜展开背景压暗强度（0..0.6）。 */
+    val seamlessDim: Float = DEFAULT_SEAMLESS_DIM,
+    /** 一镜展开 3D 透视倾斜。 */
+    val seamlessTilt: Boolean = true,
+    /** 一镜展开/收起时对底层页面做渐变背景模糊。 */
+    val seamlessBackdropBlur: Boolean = true,
+    /** 仅一镜转场期间使用高刷，其余时间把窗口刷新率限制为 60Hz（省电）。 */
+    val limitIdleRefresh60: Boolean = false,
     val theme: String = "system",
     val uiStyle: String = "hyper",
     val colorExtractionMode: ColorExtractionMode = ColorExtractionMode.OFF,
@@ -417,6 +481,11 @@ data class Appearance(
     val customColor: Int = 0xFF7962D9.toInt(),
     val palette: Int = 0,
     val colorSpec: Int = 0,
+    /** 设置页与底栏页面的背景色来源；默认沿用原系统分组灰。 */
+    val pageBackgroundMode: PageBackgroundMode = PageBackgroundMode.DEFAULT,
+    val pageBackgroundColor: Int = 0xFFF2F2F7.toInt(),
+    /** 底栏导航页顶部标题：收缩（小标题单行）/ 正常（大标题可滚动收起）/ 隐藏。 */
+    val navigationTitleMode: NavigationTitleMode = NavigationTitleMode.NORMAL,
     val language: String = "zh",
     val homeContent: String = "kugou",
     val whitelist: Boolean = false,
@@ -469,6 +538,9 @@ data class Appearance(
     val bottomNavigationTabs: Set<BottomNavigationTab> = BottomNavigationTab.defaults,
     /** 用户拖动排序后的页签顺序；为空时按枚举默认顺序。 */
     val bottomNavigationOrder: List<BottomNavigationTab> = emptyList(),
+    /** 媒体通知左右两个自定义按钮动作；默认左=悬浮歌词（与旧行为一致），右=无。 */
+    val notificationLeftButton: NotificationButtonAction = NotificationButtonAction.FLOATING_LYRICS,
+    val notificationRightButton: NotificationButtonAction = NotificationButtonAction.NONE,
 ) {
     /** 全局玻璃材质跟随底部导航栏样式，设置里不再单独提供入口。 */
     val appGlassMaterial: AppGlassMaterial get() = AppGlassMaterial.forNavigation(navigation)
@@ -578,6 +650,8 @@ data class Appearance(
 class AuraSettings(context: Context) {
     private val appContext = context.applicationContext
     var previewColor by mutableStateOf<Int?>(null)
+    /** 页面背景色选择器拖动时的预览色，不写入设置。 */
+    var previewPageBackgroundColor by mutableStateOf<Int?>(null)
     private val prefs = context.getSharedPreferences("aura.settings", Context.MODE_PRIVATE)
     var value by mutableStateOf(read()); private set
     private fun read(): Appearance {
@@ -620,6 +694,12 @@ class AuraSettings(context: Context) {
             labels = prefs.getString("labels", "icon_and_text")!!,
             predictive = prefs.getBoolean("predictive", true),
             maxBackProgress = prefs.getFloat("backMaximum", .9f).coerceIn(.1f, 1f),
+            seamlessAnimationEnabled = prefs.getBoolean("seamlessAnimationEnabled", true),
+            seamlessSpeed = prefs.getFloat("seamlessSpeed", 1f).coerceIn(SEAMLESS_SPEED_RANGE),
+            seamlessDim = prefs.getFloat("seamlessDim", DEFAULT_SEAMLESS_DIM).coerceIn(SEAMLESS_DIM_RANGE),
+            seamlessTilt = prefs.getBoolean("seamlessTilt", true),
+            seamlessBackdropBlur = prefs.getBoolean("seamlessBackdropBlur", true),
+            limitIdleRefresh60 = prefs.getBoolean("limitIdleRefresh60", false),
             theme = prefs.getString("theme", "system")!!,
             uiStyle = normalizeUiStyle(prefs.getString("uiStyle", "hyper")),
             colorExtractionMode = ColorExtractionMode.fromPref(
@@ -629,6 +709,9 @@ class AuraSettings(context: Context) {
             color = prefs.getString("color", "system")!!,
             customColor = prefs.getInt("customColor", 0xFF7962D9.toInt()),
             palette = prefs.getInt("palette", 0), colorSpec = prefs.getInt("colorSpec", 0),
+            pageBackgroundMode = PageBackgroundMode.fromPreference(prefs.getString("pageBackgroundMode", null)),
+            pageBackgroundColor = prefs.getInt("pageBackgroundColor", 0xFFF2F2F7.toInt()),
+            navigationTitleMode = NavigationTitleMode.fromPreference(prefs.getString("navigationTitleMode", null)),
             language = prefs.getString("language", "zh")!!,
             homeContent = normalizeHomeContent(prefs.getString("homeContent", null)),
             whitelist = prefs.getBoolean("whitelist", false),
@@ -683,16 +766,14 @@ class AuraSettings(context: Context) {
             search = decodeSearchSettingsConfig(prefs.getString("searchSettingsConfig", null)),
             bottomNavigationOrder = prefs.getString("bottomNavigationOrder", null).orEmpty()
                 .split(',').mapNotNull { key -> BottomNavigationTab.entries.firstOrNull { it.key == key } },
-            bottomNavigationTabs = BottomNavigationTab.entries.filter { it.key in navigationTabKeys }.toSet()
-                .let { stored ->
-                    // 旧配置仍是「首页/云端/本地」默认组合时，视为未自定义，补上新增的「我的」页签。
-                    val storedKeys = stored.mapTo(mutableSetOf()) { it.key }
-                    if (stored.isEmpty() || BottomNavigationTab.legacyDefaultKeys.all { key -> key in storedKeys }) {
-                        BottomNavigationTab.defaults
-                    } else {
-                        stored
-                    }
-                },
+            bottomNavigationTabs = resolveBottomNavigationTabs(prefs, navigationTabKeys),
+            notificationLeftButton = NotificationButtonAction.fromPreference(
+                prefs.getString("notificationLeftButton", null),
+                NotificationButtonAction.FLOATING_LYRICS,
+            ),
+            notificationRightButton = NotificationButtonAction.fromPreference(
+                prefs.getString("notificationRightButton", null),
+            ),
         ).let { loaded ->
             val source = loaded.cloudSource.takeIf { it in setOf("netease", "qq", "kugou", "all") } ?: "kugou"
             loaded.copy(
@@ -706,6 +787,34 @@ class AuraSettings(context: Context) {
             )
         }
     }
+
+    /**
+     * 读取底栏页签。旧版迁移只在「真正的旧默认配置」上执行一次：
+     * 以前用 `legacyDefaultKeys.all { it in stored }` 判断，任何包含 首页/云端/本地 的
+     * 自定义组合（例如把「猜你喜欢」换成「本地」、或调过顺序）都会被强行重置回默认，
+     * 表现为重启后「本地」页签消失、顺序错乱。
+     */
+    private fun resolveBottomNavigationTabs(
+        prefs: android.content.SharedPreferences,
+        keys: Set<String>,
+    ): Set<BottomNavigationTab> {
+        val stored = BottomNavigationTab.entries.filter { it.key in keys }.toSet()
+        if (stored.isEmpty()) return BottomNavigationTab.defaults
+        val storedKeys = stored.mapTo(mutableSetOf()) { it.key }
+        val migrated = prefs.getBoolean("bottomNavigationLegacyMigrated", false)
+        val reordered = !prefs.getString("bottomNavigationOrder", null).isNullOrBlank()
+        if (!migrated && !reordered && storedKeys == BottomNavigationTab.legacyDefaultKeys) {
+            // 只迁一次并把结果写回，避免第二次启动又读回旧值把默认页签顶掉。
+            val defaults = BottomNavigationTab.defaults
+            prefs.edit()
+                .putStringSet("bottomNavigationTabs", defaults.mapTo(mutableSetOf()) { it.key })
+                .putBoolean("bottomNavigationLegacyMigrated", true)
+                .apply()
+            return defaults
+        }
+        return stored
+    }
+
     fun update(transform: (Appearance) -> Appearance) {
         val v = transform(value).let {
             val source = it.cloudSource.takeIf { s -> s in setOf("netease", "qq", "kugou", "all") } ?: "kugou"
@@ -718,6 +827,8 @@ class AuraSettings(context: Context) {
                 uiStyle = normalizeUiStyle(it.uiStyle),
                 neteaseShowCloudUpload = !it.cloudDisabled && it.neteaseShowCloudUpload,
                 navigationOffsetDp = it.navigationOffsetDp.coerceIn(NAVIGATION_OFFSET_DP_RANGE),
+                seamlessSpeed = it.seamlessSpeed.coerceIn(SEAMLESS_SPEED_RANGE),
+                seamlessDim = it.seamlessDim.coerceIn(SEAMLESS_DIM_RANGE),
                 customUiScalePercentHundredths = it.customUiScalePercentHundredths.coerceIn(UI_SCALE_PERCENT_HUNDREDTHS_RANGE),
                 bottomNavigationTabs = it.bottomNavigationTabs.ifEmpty { BottomNavigationTab.defaults },
                 homeContent = if (it.cloudDisabled) "local" else it.homeContent.takeIf { h -> h in homeContentSources } ?: source.takeIf { s -> s != "all" } ?: "kugou",
@@ -751,12 +862,21 @@ class AuraSettings(context: Context) {
             .putInt("customUiScalePercentHundredths", v.customUiScalePercentHundredths)
             .putStringSet("bottomNavigationTabs", v.bottomNavigationTabs.mapTo(mutableSetOf()) { it.key })
             .putString("bottomNavigationOrder", v.bottomNavigationOrder.joinToString(",") { it.key })
+            .putBoolean("bottomNavigationLegacyMigrated", true)
             .putBoolean("predictive", v.predictive).putFloat("backMaximum", v.maxBackProgress)
+            .putBoolean("seamlessAnimationEnabled", v.seamlessAnimationEnabled)
+            .putFloat("seamlessSpeed", v.seamlessSpeed).putFloat("seamlessDim", v.seamlessDim)
+            .putBoolean("seamlessTilt", v.seamlessTilt)
+            .putBoolean("seamlessBackdropBlur", v.seamlessBackdropBlur)
+            .putBoolean("limitIdleRefresh60", v.limitIdleRefresh60)
             .putString("theme", v.theme).putString("uiStyle", v.uiStyle)
             .putString("colorExtractionMode", v.colorExtractionMode.prefValue)
             .putBoolean("monet", v.colorExtractionMode == ColorExtractionMode.MONET)
             .putString("color", v.color)
             .putInt("customColor", v.customColor).putInt("palette", v.palette).putInt("colorSpec", v.colorSpec)
+            .putString("pageBackgroundMode", v.pageBackgroundMode.prefValue)
+            .putInt("pageBackgroundColor", v.pageBackgroundColor)
+            .putString("navigationTitleMode", v.navigationTitleMode.prefValue)
             .putString("language", v.language).putBoolean("whitelist", v.whitelist)
             .putString("homeContent", v.homeContent)
             .putBoolean("durationFilter", v.durationFilter).putInt("minimumSeconds", v.minimumSeconds)
@@ -798,6 +918,8 @@ class AuraSettings(context: Context) {
             .putBoolean("kugouShowVipBadge", v.kugouShowVipBadge)
             .putString("homeSidebarConfig", encodeHomeSidebarConfig(v.homeSidebar))
             .putString("searchSettingsConfig", encodeSearchSettingsConfig(v.search))
+            .putString("notificationLeftButton", v.notificationLeftButton.prefValue)
+            .putString("notificationRightButton", v.notificationRightButton.prefValue)
             .apply()
         value = v
         btm.m.auraplayer.widget.WidgetUpdateCoordinator.requestUpdate(appContext)
@@ -1090,12 +1212,46 @@ class LibraryHistory(context: Context) {
         revision++
     }
     fun favoriteAlbums(): Set<String> = prefs.getStringSet("favorite_albums", emptySet())!!.toSet()
-    fun setFavoriteAlbum(key: String, favorite: Boolean) {
+    fun setFavoriteAlbum(key: String, favorite: Boolean, album: CatalogAlbum? = null) {
         val old = favoriteAlbums()
         val updated = if (favorite) old + key else old - key
-        prefs.edit().putStringSet("favorite_albums", updated).apply()
+        val editor = prefs.edit().putStringSet("favorite_albums", updated)
+        val records = runCatching { JSONObject(prefs.getString("favorite_album_records", "{}") ?: "{}") }.getOrElse { JSONObject() }
+        if (favorite && album != null) {
+            records.put(key, JSONObject()
+                .put("id", album.id)
+                .put("title", album.title)
+                .put("artwork", album.artwork)
+                .put("artistId", album.artistId)
+                .put("artist", album.artist)
+                .put("published", album.published)
+                .put("count", album.count)
+                .put("provider", album.provider)
+                .put("remoteId", album.remoteId))
+        } else if (!favorite) {
+            records.remove(key)
+        }
+        editor.putString("favorite_album_records", records.toString()).apply()
         revision++
     }
+    fun favoriteAlbumRecords(): List<CatalogAlbum> = runCatching {
+        val records = JSONObject(prefs.getString("favorite_album_records", "{}") ?: "{}")
+        records.keys().asSequence().mapNotNull { key ->
+            records.optJSONObject(key)?.let { o ->
+                CatalogAlbum(
+                    id = o.optLong("id", 0L),
+                    title = o.optString("title", ""),
+                    artwork = o.optString("artwork", ""),
+                    artistId = o.optLong("artistId", 0L),
+                    artist = o.optString("artist", ""),
+                    published = o.optLong("published", 0L),
+                    count = o.optInt("count", 0),
+                    provider = o.optString("provider", ""),
+                    remoteId = o.optString("remoteId", ""),
+                )
+            }
+        }.toList()
+    }.getOrDefault(emptyList())
     fun record(song: Song) {
         prefs.edit().putLong("recent.${song.key}", System.currentTimeMillis())
             .putInt("count.${song.key}", count(song) + 1).apply()
